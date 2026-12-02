@@ -157,6 +157,11 @@ impl Pane {
     }
     pub(super) fn draw_main(&mut self, scene: &mut Scene, ctx: &mut Ctx, focused: bool) {
         let (width, height) = (self.rect.w, self.rect.h);
+        // The command wraps at the pane's right edge, one cell kept free
+        // for the caret at the end of a full row.
+        let cell = ctx.text.cell;
+        let room = (width - 2.0 * PAD_X - 2.0 * cell.width) / cell.width;
+        self.editor.wrap = (room.floor() as usize).saturating_sub(1).max(8);
         let input_height = self.input_height(&ctx.text);
         let welcome = self.welcome && self.session.blocks.is_empty();
         let welcome_height = if welcome { self.welcome_height(&ctx.text) } else { 0.0 };
@@ -585,7 +590,8 @@ impl Pane {
             },
             Phase::Prompt | Phase::Submitted => {}
             Phase::Ready | Phase::Continuation => {
-                let first_line = editor.position(editor.cursor).0.saturating_sub(MAX_EDITOR_LINES - 1);
+                let first_line = editor.first_row(MAX_EDITOR_LINES);
+                let rows = editor.rows();
                 if editor.text.is_empty() && !ctx.composing {
                     let hint = if phase == Phase::Continuation {
                         "The command needs more input; Ctrl+C cancels it"
@@ -611,7 +617,9 @@ impl Pane {
                         let to = if line == l1 {
                             c1
                         } else {
-                            editor.text.split('\n').nth(line).map_or(0, crate::editor::columns) + 1
+                            // The newline at a line's end is selected too.
+                            let newline = rows.get(line + 1).is_some_and(|r| r.0 != rows[line].1);
+                            editor.row_columns(line) + usize::from(newline)
                         };
                         let ly = editor_y + (line - first_line) as f32 * cell.height;
                         let rect = Rect::new(
@@ -632,20 +640,17 @@ impl Pane {
                         *slot = color;
                     }
                 }
-                let (mut line, mut column) = (0usize, 0usize);
-                for (offset, c) in editor.text.char_indices() {
-                    if c == '\n' {
-                        line += 1;
-                        column = 0;
-                        continue;
+                for (line, &(start, end)) in rows.iter().enumerate().skip(first_line).take(MAX_EDITOR_LINES) {
+                    let cy = editor_y + (line - first_line) as f32 * cell.height;
+                    let mut column = 0;
+                    for (i, c) in editor.text[start..end].char_indices() {
+                        let span = crate::editor::width(c);
+                        if span > 0 {
+                            let cx = text_x + column as f32 * cell.width;
+                            text.draw_cell(scene, c, cx, cy, Style::default(), colors[start + i], span);
+                        }
+                        column += span;
                     }
-                    let span = crate::editor::width(c);
-                    if line >= first_line && line < first_line + MAX_EDITOR_LINES && span > 0 {
-                        let cx = text_x + column as f32 * cell.width;
-                        let cy = editor_y + (line - first_line) as f32 * cell.height;
-                        text.draw_cell(scene, c, cx, cy, Style::default(), colors[offset], span);
-                    }
-                    column += span;
                 }
                 if let Some(rest) = hint.as_deref() {
                     let (sl, sc) = editor.position(editor.text.len());
