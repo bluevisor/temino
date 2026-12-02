@@ -67,6 +67,9 @@ public final class Remote {
     public internal(set) var pending: String?
     /// The desktop said no, or disconnected this device.
     public internal(set) var denied = false
+    /// The Mac's six digits weren't the ones this phone worked out: something
+    /// may sit in between, so the session was dropped until you try again.
+    public internal(set) var mismatch = false
     /// The handshake is done: end to end encrypted.
     public internal(set) var secure = false
     public internal(set) var windows: [Window] = []
@@ -162,6 +165,7 @@ public final class Remote {
         secure = false
         pending = nil
         denied = false
+        mismatch = false
         windows = []
         at = nil
         alerts = []
@@ -217,16 +221,18 @@ public final class Remote {
             prefs.set(String(Int64(beckon!.at)), forKey: "temino-beckon")
             prefs.set(called.id, forKey: "temino-machine")
             // Turned away by it before: showing the code again asks again.
-            if denied && called.id == machine {
+            if denied || mismatch, called.id == machine {
                 denied = false
+                mismatch = false
                 session = nil
             }
         }
         let wanted = prefs.string(forKey: "temino-machine")
         let pick = called ?? desktops.first { $0.id == machine && $0.online }
             ?? desktops.first { $0.id == wanted && $0.online } ?? desktops.first(where: \.online)
-        // Turned away by this desktop: wait to be told to ask again.
-        let away = denied && pick?.id == machine
+        // Turned away by this desktop, or its codes didn't match: wait to be
+        // told to ask again.
+        let away = (denied || mismatch) && pick?.id == machine
         if let pick, !away, pick.id != machine || session == nil { start(pick.id) }
         if pick == nil {
             machine = nil
@@ -261,6 +267,7 @@ public final class Remote {
         at = nil
         pending = nil
         denied = false
+        mismatch = false
         secure = false
         lineCache.clear()
         guard case let (fresh, first)? = try? NoiseSession.initiate(deviceKey) else { return }
@@ -281,10 +288,26 @@ public final class Remote {
         for frame in frames { relay.send(.send(to: machine, handshake: false, data: frame)) }
     }
 
+    /// The Mac's code isn't this phone's: possibly someone in the middle.
+    /// Drop the session and show no code.
+    func dropMismatched() {
+        session = nil
+        secure = false
+        pending = nil
+        mismatch = true
+        windows = []
+        at = nil
+    }
+
     func onMachine(_ message: HostMessage) {
         switch message {
-        case .pending(let code):
-            pending = code
+        case .pending(let theirs):
+            // Show the code this phone worked out, never the one the Mac sends:
+            // a relay in between, with a session to each side, could pass the
+            // Mac's code along and both screens would match.
+            guard let mine = session?.code else { return }
+            if !theirs.isEmpty, theirs != mine { return dropMismatched() }
+            pending = mine
         case .denied:
             pending = nil
             denied = true

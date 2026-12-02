@@ -15,7 +15,8 @@ struct RootView: View {
             case .signedOut: SignInView()
             case .paused: PausedView()
             case .connecting, .online:
-                if sizeClass == .regular, remote.at != nil, remote.pending == nil, !remote.denied, remote.level != .user {
+                if sizeClass == .regular, remote.at != nil, remote.pending == nil, !remote.denied, !remote.mismatch,
+                   remote.level != .user {
                     // Side by side in portrait too: the tabs stay in view, as on the Mac.
                     NavigationSplitView(columnVisibility: $columns) {
                         Sidebar().navigationTitle(remote.machineName)
@@ -75,20 +76,23 @@ struct MainStack: View {
     }
 
     private var connected: Bool {
-        remote.level != .user && remote.machine != nil && !remote.denied && remote.pending == nil && remote.at != nil
+        remote.level != .user && remote.machine != nil && !remote.denied && !remote.mismatch && remote.pending == nil
+            && remote.at != nil
     }
 
     private var showsTabs: Bool { connected && (remote.level == .pane || remote.level == .tab) }
     private var showsKeys: Bool { connected && remote.level == .pane && remote.currentPane != nil }
 }
 
-/// The screen for the level, or what stands before it (approval, denied, connecting).
+/// The screen for the level, or what stands before it (approval, denied, codes that don't match, connecting).
 struct LevelContent: View {
     @Environment(Remote.self) private var remote
 
     var body: some View {
         if remote.level == .user || remote.machine == nil {
             MachinesView()
+        } else if remote.mismatch {
+            MismatchView()
         } else if remote.denied {
             DeniedView()
         } else if let code = remote.pending {

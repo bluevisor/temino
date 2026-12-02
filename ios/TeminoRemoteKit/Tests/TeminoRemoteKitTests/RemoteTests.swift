@@ -45,6 +45,8 @@ final class FakeDesktop {
     var phoneKey: Data
     var session: NoiseSession?
     var approved = false
+    /// The code to send while asking for approval; nil sends its own.
+    var shownCode: String?
     var tabs = 3
     var received: [[String: Any]] = []
     var devices: [Device] {
@@ -61,7 +63,7 @@ final class FakeDesktop {
             do { reply = try session!.handshake(data) } catch { return [] }
             if let reply { return [(true, reply)] }
             return approved ? say(#"{"type":"hello","device":"Fake Mac","version":"test"}"#) + say(stateJSON(tabs: tabs))
-                : say(#"{"type":"pending","code":"\#(session!.code!)"}"#)
+                : say(#"{"type":"pending","code":"\#(shownCode ?? session!.code!)"}"#)
         }
         guard let plain = try? session?.openFrame(data),
               let message = try? JSONSerialization.jsonObject(with: plain) as? [String: Any] else { return [] }
@@ -99,6 +101,7 @@ func connected(approved: Bool = true) -> (Remote, FakeLink, FakeDesktop) {
     #expect(remote.machine == "mac")
     #expect(remote.secure)
     #expect(remote.pending == desktop.session?.code)
+    #expect(remote.pending == remote.session?.code)
     #expect(remote.pending?.count == 6)
 
     // Allowed on the Mac: the phone asks again and is let in.
@@ -185,4 +188,42 @@ func connected(approved: Bool = true) -> (Remote, FakeLink, FakeDesktop) {
     remote.onRelay(.closed(.signedOut))
     #expect(remote.phase == .signedOut)
     #expect(remote.credentials == nil)
+}
+
+@MainActor @Test func theCodeShownIsThePhonesOwn() throws {
+    // Codes that match: the phone shows the one it worked out itself.
+    let (remote, link, desktop) = connected(approved: false)
+    let mine = try #require(remote.session?.code)
+    #expect(remote.pending == mine)
+    #expect(desktop.session?.code == mine)
+
+    // A Mac that sends no code: the phone's own is still shown.
+    desktop.shownCode = ""
+    remote.askAgain()
+    link.pump()
+    #expect(remote.pending == remote.session?.code)
+    #expect(!remote.mismatch)
+}
+
+@MainActor @Test func codesThatDontMatchDropTheSession() throws {
+    let (remote, link, desktop) = connected(approved: false)
+    // A relay in between would pass on the Mac's code from its other session.
+    desktop.shownCode = "123456"
+    remote.askAgain()
+    link.pump()
+    #expect(remote.session?.code != "123456")
+    #expect(remote.mismatch)
+    #expect(remote.pending == nil)
+    #expect(remote.session == nil)
+    #expect(!remote.secure)
+
+    // The next device list doesn't quietly start over; Try Again does.
+    link.queue.append(.message(.devices(you: "phone", devices: desktop.devices, beckon: nil)))
+    link.pump()
+    #expect(remote.session == nil && remote.mismatch)
+    desktop.shownCode = nil
+    remote.askAgain()
+    link.pump()
+    #expect(!remote.mismatch)
+    #expect(remote.pending != nil && remote.pending == remote.session?.code)
 }

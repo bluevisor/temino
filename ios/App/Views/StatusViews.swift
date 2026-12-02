@@ -56,6 +56,17 @@ struct DeniedView: View {
     }
 }
 
+/// The Mac's six digits weren't this phone's: the session was dropped and no code is shown.
+struct MismatchView: View {
+    @Environment(Remote.self) private var remote
+
+    var body: some View {
+        CenterMessage(title: "Not connected", message: "The codes don't match: someone may be in between. Try again.") {
+            Button("Try Again") { remote.askAgain() }.buttonStyle(.borderedProminent)
+        }
+    }
+}
+
 struct ConnectingView: View {
     @Environment(Remote.self) private var remote
     @Environment(\.palette) private var palette
