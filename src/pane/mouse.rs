@@ -535,7 +535,8 @@ impl Pane {
         let line = ((y - self.layout.editor_y) / cell.height).floor().max(0.0) as usize;
         let column = (x - self.layout.editor_x) / cell.width;
         let column = if gap { column.round() } else { column.floor() }.max(0.0) as usize;
-        let line = line.min(self.editor.line_count() - 1);
+        // Rows scrolled out of view above, with the caret further down.
+        let line = (line + self.editor.first_row(MAX_EDITOR_LINES)).min(self.editor.line_count() - 1);
         Some(self.editor.offset(line, column))
     }
     pub(super) fn place_editor_cursor(&mut self, ctx: &Ctx, x: f32, y: f32, extend: bool) {

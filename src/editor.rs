@@ -13,6 +13,10 @@ pub struct Editor {
     /// The column Up/Down aims for, and where the caret was when it last
     /// moved that way: passing a shorter line doesn't lose the column.
     goal: Option<(usize, usize)>,
+    /// Cells a row holds before the text wraps onto the next one (0: no
+    /// limit). The pane sets it from its width; rows are what Up/Down,
+    /// clicks and drawing count.
+    pub wrap: usize,
 }
 
 /// A character that belongs to the one before it on screen: a combining
@@ -99,7 +103,7 @@ fn is_word(c: char) -> bool {
 
 impl Editor {
     pub fn new() -> Editor {
-        Editor { text: String::new(), cursor: 0, anchor: None, undo: Vec::new(), browsing: None, goal: None }
+        Editor { text: String::new(), cursor: 0, anchor: None, undo: Vec::new(), browsing: None, goal: None, wrap: 0 }
     }
 
     fn snapshot(&mut self) {
@@ -323,34 +327,70 @@ impl Editor {
         self.cursor = self.line_end(self.cursor);
     }
 
+    /// The rows the text takes on screen: each line, wrapped at `wrap`
+    /// cells, a wide character or emoji moving whole to the next row.
+    /// Each is (start, end) in bytes; `end` excludes the newline.
+    pub fn rows(&self) -> Vec<(usize, usize)> {
+        let mut rows = Vec::new();
+        let mut start = 0;
+        loop {
+            let end = self.line_end(start);
+            let (mut row, mut at, mut cells) = (start, start, 0);
+            while at < end {
+                let next = next_boundary(&self.text, at).min(end);
+                let span = columns(&self.text[at..next]);
+                if self.wrap > 0 && cells + span > self.wrap && at > row {
+                    rows.push((row, at));
+                    (row, cells) = (at, 0);
+                }
+                cells += span;
+                at = next;
+            }
+            rows.push((row, end));
+            if end == self.text.len() {
+                return rows;
+            }
+            start = end + 1;
+        }
+    }
+
     pub fn line_count(&self) -> usize {
-        self.text.split('\n').count()
+        self.rows().len()
     }
 
-    /// (line, column in cells) of a byte offset: CJK takes two cells.
+    /// The first row shown when at most `max` fit: the caret stays in view.
+    pub fn first_row(&self, max: usize) -> usize {
+        self.position(self.cursor).0.saturating_sub(max.max(1) - 1)
+    }
+
+    /// Cells row `line` takes.
+    pub fn row_columns(&self, line: usize) -> usize {
+        self.rows().get(line).map_or(0, |&(a, b)| columns(&self.text[a..b]))
+    }
+
+    /// (row, column in cells) of a byte offset: CJK takes two cells. Where
+    /// a line wraps, the offset is at the start of the next row.
     pub fn position(&self, at: usize) -> (usize, usize) {
-        let line = self.text[..at].matches('\n').count();
-        let start = self.line_start(at);
-        (line, columns(&self.text[start..at]))
+        let rows = self.rows();
+        let line = rows.iter().rposition(|&(start, _)| start <= at).unwrap_or(0);
+        let start = rows[line].0;
+        (line, columns(&self.text[start..at.min(rows[line].1).max(start)]))
     }
 
-    /// Byte offset of (line, column in cells), clamped; a column inside a
+    /// Byte offset of (row, column in cells), clamped; a column inside a
     /// wide character lands before it.
     pub fn offset(&self, line: usize, column: usize) -> usize {
-        let mut start = 0;
-        for _ in 0..line {
-            match self.text[start..].find('\n') {
-                Some(i) => start += i + 1,
-                None => return self.text.len(),
-            }
-        }
-        let end = self.line_end(start);
+        let rows = self.rows();
+        let Some(&(start, end)) = rows.get(line) else { return self.text.len() };
+        // Past the end of a wrapped row: before its last character, since
+        // its end is the next row's start.
+        let soft = rows.get(line + 1).is_some_and(|&(next, _)| next == end);
         let (mut at, mut cells) = (start, 0);
         while at < end {
             // A whole emoji sequence at a time, so the caret never lands inside one.
             let next = next_boundary(&self.text, at).min(end);
             cells += columns(&self.text[at..next]);
-            if cells > column {
+            if cells > column || (soft && next == end) {
                 return at;
             }
             at = next;
@@ -537,6 +577,36 @@ pub fn columns(text: &str) -> usize {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn long_text_wraps_into_rows() {
+        let mut e = Editor::new();
+        e.wrap = 4;
+        e.insert("abcdefghij\nxy");
+        assert_eq!(e.rows(), vec![(0, 4), (4, 8), (8, 10), (11, 13)]);
+        assert_eq!(e.line_count(), 4);
+        // At a wrap, the caret starts the next row.
+        assert_eq!(e.position(4), (1, 0));
+        assert_eq!(e.position(10), (2, 2));
+        // Past a wrapped row's end: before its last character.
+        assert_eq!(e.offset(0, 9), 3);
+        assert_eq!(e.offset(2, 9), 10);
+        // Up from the last line walks the wrapped rows.
+        e.cursor = 12;
+        assert!(e.vertical(false, false));
+        assert_eq!(e.cursor, 9);
+        assert!(e.vertical(false, false));
+        assert_eq!(e.cursor, 5);
+    }
+
+    #[test]
+    fn wide_characters_wrap_whole() {
+        let mut e = Editor::new();
+        e.wrap = 3;
+        e.insert("a你好");
+        // 你 fits after a; 好 would straddle the edge, so it moves down.
+        assert_eq!(e.rows(), vec![(0, 4), (4, 7)]);
+    }
 
     #[test]
     fn pop_grapheme_takes_whole_characters() {
