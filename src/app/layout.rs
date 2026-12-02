@@ -335,6 +335,7 @@ impl App {
     }
     pub(super) fn set_compact(&mut self, compact: bool) {
         self.compact = compact;
+        self.sidebar_reveal = true;
         self.relayout();
         self.save_sidebar();
     }

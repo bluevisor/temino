@@ -1,6 +1,34 @@
 use super::*;
 
 impl App {
+    /// A menu owns unmodified keys: Enter must never run a terminal command
+    /// underneath it. Command shortcuts dismiss it and keep working.
+    pub(super) fn menu_key(&mut self, key: &KeyEvent) -> bool {
+        let shift = key.shift();
+        let Some(menu) = &mut self.tab_menu else { return false };
+        if key.cmd() || key.ctrl() || key.option() {
+            self.tab_menu = None;
+            return false;
+        }
+        match key.named {
+            Some(Named::Escape) => self.tab_menu = None,
+            Some(Named::Enter) => {
+                if let Some((_, action)) = menu.focus.and_then(|i| self.menu_hits.get(i)).copied() {
+                    let tab = menu.tab;
+                    self.menu_action(tab, action);
+                }
+            }
+            Some(
+                key @ (Named::Up | Named::Down | Named::Left | Named::Right | Named::Home | Named::End | Named::Tab),
+            ) => {
+                menu.focus = menu_next(&self.menu_hits, menu.focus, key, shift);
+            }
+            _ => {}
+        }
+        self.dirty = true;
+        true
+    }
+
     /// How far along something that came up at `since` is: how opaque, and
     /// how many points short of its place. Keeps the frames coming until
     /// it has settled.
@@ -28,6 +56,13 @@ impl App {
         self.scene.set_fade(fade);
         self.scene.set_origin(0.0, if up { short } else { -short });
         self.draw_open_menu();
+        if let Some((row, _)) = self.tab_menu.as_ref().and_then(|menu| menu.focus).and_then(|i| self.menu_hits.get(i)) {
+            self.scene.set_layer(LAYER_OVERLAY);
+            self.scene.quad(
+                Quad::new(*row, self.ctx.theme.accent.alpha(0.18)).radius(5.0).border(1.0, self.ctx.theme.accent),
+            );
+            self.scene.set_layer(LAYER_CONTENT);
+        }
         self.scene.set_origin(0.0, 0.0);
         self.scene.set_fade(1.0);
     }
@@ -51,7 +86,7 @@ impl App {
         let x = menu.x.min(self.width - MENU_WIDTH - 8.0).max(4.0);
         let y = menu.y.min(self.height - h - 8.0).max(4.0);
         let rect = Rect::new(x, y, MENU_WIDTH, h);
-        let (mx, my) = self.mouse;
+        let (mx, my) = if menu.focus.is_some() { (-1.0, -1.0) } else { self.mouse };
         let Self { scene, ctx, menu_hits, menu_rect, .. } = self;
         let Ctx { text, theme, .. } = ctx;
         scene.set_layer(LAYER_OVERLAY);
@@ -147,7 +182,7 @@ impl App {
         let x = menu.x.min(self.width - MENU_WIDTH - 8.0).max(4.0);
         let y = (menu.y - h).max(4.0);
         let rect = Rect::new(x, y, MENU_WIDTH, h);
-        let (mx, my) = self.mouse;
+        let (mx, my) = if menu.focus.is_some() { (-1.0, -1.0) } else { self.mouse };
         let Self { scene, ctx, menu_hits, menu_rect, .. } = self;
         let Ctx { text, theme, .. } = ctx;
         scene.set_layer(LAYER_OVERLAY);
@@ -223,7 +258,7 @@ impl App {
         let x = menu.x.min(self.width - MENU_WIDTH - 8.0).max(4.0);
         let y = menu.y.min(self.height - h - 8.0).max(4.0);
         let rect = Rect::new(x, y, MENU_WIDTH, h);
-        let (mx, my) = self.mouse;
+        let (mx, my) = if menu.focus.is_some() { (-1.0, -1.0) } else { self.mouse };
         let Self { scene, ctx, menu_hits, menu_rect, .. } = self;
         let Ctx { text, theme, .. } = ctx;
         scene.set_layer(LAYER_OVERLAY);
@@ -621,14 +656,21 @@ pub(super) fn draw_account_face(
 ) {
     let size = rect.w;
     let Some((name, picture)) = who else {
-        scene.quad(Quad::new(rect, Color::hex(0x000000).alpha(0.0)).radius(size / 2.0).border(1.5, theme.text_faint));
-        let head = size * 0.32;
+        // A consistent outline keeps the head and shoulders distinct even
+        // at sidebar size. The shoulders meet the enclosing circle.
+        let ink = theme.text_dim;
+        let stroke = size * 0.065;
+        let head = size * 0.30;
         scene.quad(
-            Quad::new(Rect::new(rect.x + (size - head) / 2.0, rect.y + size * 0.2, head, head), theme.text_faint)
-                .radius(head / 2.0),
+            Quad::new(Rect::new(rect.x + (size - head) / 2.0, rect.y + size * 0.22, head, head), Color::TRANSPARENT)
+                .radius(head / 2.0)
+                .border(stroke, ink),
         );
-        let body = Rect::new(rect.x + size * 0.24, rect.y + size * 0.58, size * 0.52, size * 0.26);
-        scene.quad(Quad::new(body, theme.text_faint).radius(size * 0.13));
+        let body = Rect::new(rect.x + size * 0.20, rect.y + size * 0.59, size * 0.60, size * 0.60);
+        scene.push_clip(Rect::new(rect.x, rect.y, size, size * 0.82));
+        scene.quad(Quad::new(body, Color::TRANSPARENT).radius(size * 0.30).border(stroke, ink));
+        scene.pop_clip();
+        scene.quad(Quad::new(rect, Color::TRANSPARENT).radius(size / 2.0).border(stroke, ink));
         return;
     };
     let photo = picture.as_deref().and_then(crate::avatar::get);
@@ -636,7 +678,7 @@ pub(super) fn draw_account_face(
         Some(photo) => text.draw_picture(scene, &photo, rect),
         None => {
             scene.quad(Quad::new(rect, theme.accent).radius(size / 2.0));
-            let initial: String = name.chars().next().map(|c| c.to_uppercase().collect()).unwrap_or_default();
+            let initial: String = name.trim().chars().next().map(|c| c.to_uppercase().collect()).unwrap_or_default();
             let font = size * 0.55;
             let w = text.measure(&initial, UI_BOLD, font);
             let baseline = (rect.y + (rect.h + text.ui_ascent(font) * 0.72) / 2.0).round();
@@ -685,4 +727,72 @@ pub fn draw_people(scene: &mut Scene, text: &mut TextSystem, theme: &Theme, rect
         right = pill.x - 6.0;
     }
     scene.set_layer(LAYER_CONTENT);
+}
+
+/// Vertical arrows follow rows, horizontal arrows follow color/mark choices;
+/// Tab visits every action in visual order, with wraparound.
+fn menu_next(hits: &[(Rect, MenuAction)], focus: Option<usize>, key: Named, shift: bool) -> Option<usize> {
+    let mut order: Vec<usize> = (0..hits.len()).collect();
+    order.sort_by(|&a, &b| hits[a].0.y.total_cmp(&hits[b].0.y).then(hits[a].0.x.total_cmp(&hits[b].0.x)));
+    let first = *order.first()?;
+    let last = *order.last()?;
+    if key == Named::Home {
+        return Some(first);
+    }
+    if key == Named::End {
+        return Some(last);
+    }
+    let backwards = matches!(key, Named::Up | Named::Left) || (key == Named::Tab && shift);
+    let Some(at) = focus.filter(|i| *i < hits.len()) else { return Some(if backwards { last } else { first }) };
+    if key == Named::Tab {
+        let pos = order.iter().position(|i| *i == at)? as i32;
+        return Some(order[(pos + if backwards { -1 } else { 1 }).rem_euclid(order.len() as i32) as usize]);
+    }
+    let row = hits[at].0;
+    let horizontal = matches!(key, Named::Left | Named::Right);
+    let center = |r: Rect| if horizontal { r.x + r.w / 2.0 } else { r.y + r.h / 2.0 };
+    let cross = |r: Rect| if horizontal { r.y + r.h / 2.0 } else { r.x + r.w / 2.0 };
+    let candidates: Vec<usize> =
+        order.into_iter().filter(|&i| !horizontal || (cross(hits[i].0) - cross(row)).abs() < 2.0).collect();
+    let direction = if backwards { -1.0 } else { 1.0 };
+    let next =
+        candidates.iter().copied().filter(|&i| (center(hits[i].0) - center(row)) * direction > 2.0).min_by(|&a, &b| {
+            ((center(hits[a].0) - center(row)).abs())
+                .total_cmp(&(center(hits[b].0) - center(row)).abs())
+                .then((cross(hits[a].0) - cross(row)).abs().total_cmp(&(cross(hits[b].0) - cross(row)).abs()))
+        });
+    next.or_else(|| {
+        candidates.into_iter().min_by(|&a, &b| {
+            (center(hits[a].0) * direction)
+                .total_cmp(&(center(hits[b].0) * direction))
+                .then((cross(hits[a].0) - cross(row)).abs().total_cmp(&(cross(hits[b].0) - cross(row)).abs()))
+        })
+    })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn menu_arrows_follow_rows_and_horizontal_choices() {
+        // Deliberately store the color choices after the action rows, as
+        // the tab menu does. Keyboard order follows the visible layout.
+        let hits = vec![
+            (Rect::new(0.0, 0.0, 180.0, 26.0), MenuAction::Rename),
+            (Rect::new(0.0, 80.0, 180.0, 26.0), MenuAction::Close),
+            (Rect::new(0.0, 30.0, 20.0, 20.0), MenuAction::Color(None)),
+            (Rect::new(30.0, 30.0, 20.0, 20.0), MenuAction::Color(Some(0))),
+            (Rect::new(60.0, 30.0, 20.0, 20.0), MenuAction::Color(Some(1))),
+        ];
+        assert_eq!(menu_next(&hits, None, Named::Down, false), Some(0));
+        assert_eq!(menu_next(&hits, Some(0), Named::Down, false), Some(4));
+        assert_eq!(menu_next(&hits, Some(4), Named::Down, false), Some(1));
+        assert_eq!(menu_next(&hits, Some(1), Named::Down, false), Some(0));
+        assert_eq!(menu_next(&hits, Some(4), Named::Right, false), Some(2));
+        assert_eq!(menu_next(&hits, Some(2), Named::Left, false), Some(4));
+        assert_eq!(menu_next(&hits, Some(0), Named::Tab, false), Some(2));
+        assert_eq!(menu_next(&hits, Some(0), Named::Tab, true), Some(1));
+        assert_eq!(menu_next(&[], None, Named::Down, false), None);
+    }
 }

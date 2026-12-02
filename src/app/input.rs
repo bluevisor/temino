@@ -51,6 +51,9 @@ impl App {
                 }
             }
             UiEvent::Text(text) => {
+                if self.tab_menu.is_some() {
+                    return;
+                }
                 self.preedit.clear();
                 self.ctx.blink_epoch = Instant::now();
                 if let Some((_, field, selected)) = self.field.as_mut() {
@@ -72,7 +75,12 @@ impl App {
             UiEvent::Shell(index) => self.set_shell(index),
             UiEvent::Wheel { dy, x, y, precise, .. } => {
                 let (x, y) = (x / self.zoom, y / self.zoom);
-                if let Some((SETTINGS, _)) = self.pane_at(x, y) {
+                if self.tab_menu.is_some() {
+                    return;
+                }
+                if self.strip == TabStrip::Left && self.tab_area().contains(x, y) {
+                    self.scroll_sidebar(dy * SIDEBAR_ROW * if precise { 1.0 } else { 2.0 });
+                } else if let Some((SETTINGS, _)) = self.pane_at(x, y) {
                     self.settings.wheel(dy, x, y);
                 } else if let Some((id, rect)) = self.pane_at(x, y) {
                     let Self { panes, ctx, .. } = self;
@@ -90,6 +98,9 @@ impl App {
     }
     /// A key: the keys file's binding for it, else the default.
     pub(super) fn key(&mut self, key: KeyEvent) {
+        if self.menu_key(&key) {
+            return;
+        }
         if self.renaming.is_none() && self.field.is_none() {
             if self.bindings.refresh() && !self.bindings.errors.is_empty() {
                 let errors = &self.bindings.errors;
@@ -407,6 +418,13 @@ impl App {
         if !on_renamed {
             self.finish_rename();
         }
+        if self.sidebar_track.contains(x, y) && pressed & buttons::PRIMARY != 0 {
+            let grab =
+                if self.sidebar_thumb.contains(x, y) { y - self.sidebar_thumb.y } else { self.sidebar_thumb.h / 2.0 };
+            self.pointer = Pointer::SidebarScroll(grab);
+            self.drag_sidebar_scroll(y, grab);
+            return;
+        }
         if self.sidebar_edge().contains(x, y) {
             self.pointer = Pointer::Sidebar;
             return;
@@ -457,6 +475,7 @@ impl App {
                     x: hit.x,
                     y: hit.y - 6.0,
                     kind: MenuKind::Account,
+                    focus: None,
                     opened: Instant::now(),
                 });
                 self.dirty = true;
@@ -504,7 +523,8 @@ impl App {
         let reports = self.panes.iter().find(|p| p.id == id).is_some_and(|p| p.reports_mouse());
         if secondary && !(reports && mods & platform::mods::SHIFT == 0) {
             self.finish_rename();
-            self.tab_menu = Some(TabMenu { tab: self.active, x, y, kind: MenuKind::Pane, opened: Instant::now() });
+            self.tab_menu =
+                Some(TabMenu { tab: self.active, x, y, kind: MenuKind::Pane, focus: None, opened: Instant::now() });
             return;
         }
         self.pointer = Pointer::Pane(id);
@@ -540,7 +560,29 @@ impl App {
         self.save_tabs();
     }
     pub(super) fn mouse_moved(&mut self, x: f32, y: f32, pressed: i32) {
+        let old_mouse = self.mouse;
+        let edge_hover = |px, py| {
+            self.sidebar_edge().contains(px, py)
+                || self.dividers.iter().any(|d| d.grab_area().contains(px, py))
+                || self.account_hit.contains(px, py)
+                || self.collapse_hit.contains(px, py)
+        };
+        if edge_hover(self.mouse.0, self.mouse.1) || edge_hover(x, y) {
+            self.dirty = true;
+        }
         self.mouse = (x, y);
+        if old_mouse != self.mouse {
+            if let Some(menu) = &mut self.tab_menu {
+                menu.focus = None;
+            }
+            let same_target = |rect: Rect| rect.contains(old_mouse.0, old_mouse.1) && rect.contains(x, y);
+            if !self.tab_hits.iter().any(|(rect, _)| same_target(*rect))
+                && ![self.account_hit, self.collapse_hit, self.new_tab_hit].into_iter().any(same_target)
+                && !self.close_hits.iter().any(|(rect, _)| same_target(*rect))
+            {
+                self.hover_at = Instant::now();
+            }
+        }
         if self.settings.themes_open {
             // The theme under the pointer previews (see `preview_theme`).
             self.dirty = true;
@@ -584,6 +626,12 @@ impl App {
         }
         self.hover_tab = hover;
         match &self.pointer {
+            Pointer::SidebarScroll(grab) if pressed != 0 => {
+                let grab = *grab;
+                self.drag_sidebar_scroll(y, grab);
+                self.set_cursor(Cursor::Arrow);
+                return;
+            }
             Pointer::Divider(divider) if pressed != 0 => {
                 let divider = divider.clone();
                 let parent = divider.parent;

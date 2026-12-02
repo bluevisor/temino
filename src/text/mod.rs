@@ -11,6 +11,8 @@ use crate::theme::Color;
 
 mod builtin;
 use builtin::*;
+#[cfg(test)]
+mod tests;
 
 pub const ATLAS_SIZE: usize = 2048;
 /// The RGBA atlas for color emoji, drawn by CoreText on macOS.
@@ -408,6 +410,7 @@ impl TextSystem {
         self.cache.clear();
         self.atlas.clear();
         self.emoji.clear();
+        self.pictures.clear();
         self.color_atlas.clear();
     }
 

@@ -6,6 +6,26 @@
 
 Temino should guard the user's attention: get them back into a task fast, tell them only when something needs them, and keep everything else quiet. Three P0 features do most of that: **agent attention states**, **tab recap on return**, and **focus mode**.
 
+## UI polish progress
+
+Updated 2026-11-12. The first UI polish pass is complete in [PR #131](https://github.com/bluevisor/temino/pull/131), merged and installed locally as a signed macOS build. This supports the calm-by-default principle; it does not complete the P0 features below.
+
+- [x] Unify the window banner across the sidebar and panes, remove the small sidebar title, and center the main title at 14 points.
+- [x] Soften inactive tab colors and replace selection outlines with a raised surface and leading rail.
+- [x] Keep idle tab numbers plain while retaining activity indicators for running, waiting, and completed agents.
+- [x] Lead agent headers with the folder, quiet idle status, and reserve space for the uptime and dropdown before truncating other content.
+- [x] Reduce focused-header tint and use a thin focus line.
+- [x] Use consistent pane and sidebar dividers with hover highlights and resize cursors.
+
+Validation: isolated sidebar and three-pane renders inspected; 287 Rust tests passed (2 ignored), pinned Rust 1.99.1 Clippy and formatting passed, and all five PR checks passed, including Intel Mac rendering. The installed app's Developer ID signature was verified.
+
+Remaining UI refinements from the design review:
+
+- [ ] Shorten long banner summaries and expose the full summary on hover.
+- [ ] Refine sidebar row spacing, pane-count typography, and the New tab action.
+- [ ] Align the account and sidebar-toggle controls with the sidebar inset system.
+- [ ] Complete visual and interaction checks across narrow windows, long labels, many tabs, compact and top tab layouts, zoom changes, and nested splits, including live agent states and divider dragging.
+
 ## Problem
 
 A terminal with many tabs and AI agents running in parallel is hard on ADHD attention in three ways:

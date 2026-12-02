@@ -38,6 +38,7 @@ mod layout;
 mod overlays;
 mod persist;
 mod prefs;
+mod sidebar;
 mod start;
 mod tabs;
 mod theme_edit;
@@ -243,6 +244,7 @@ struct TabMenu {
     x: f32,
     y: f32,
     kind: MenuKind,
+    focus: Option<usize>,
     /// When it opened: it fades in from there.
     opened: Instant,
 }
@@ -326,6 +328,8 @@ enum Pointer {
     Divider(Divider),
     /// Dragging the sidebar's edge.
     Sidebar,
+    /// Dragging the tab list's scroll thumb, with the grab offset.
+    SidebarScroll(f32),
     /// Pressed on a tab: a click, or a drag that moves it in the list.
     Tab {
         index: usize,
@@ -385,6 +389,11 @@ pub struct App {
     collapse_hit: Rect,
     /// The account button at the sidebar's foot.
     account_hit: Rect,
+    sidebar_scroll: f32,
+    sidebar_content: f32,
+    sidebar_reveal: bool,
+    sidebar_track: Rect,
+    sidebar_thumb: Rect,
     /// The extended sidebar's pane lines and the agent headers, by pane.
     pane_hits: Vec<(Rect, usize, u64)>,
     /// Each agent header, with its extension while open: a click there
@@ -560,6 +569,11 @@ impl App {
             new_tab_hit: Rect::default(),
             collapse_hit: Rect::default(),
             account_hit: Rect::default(),
+            sidebar_scroll: 0.0,
+            sidebar_content: 0.0,
+            sidebar_reveal: true,
+            sidebar_track: Rect::default(),
+            sidebar_thumb: Rect::default(),
             pane_hits: Vec::new(),
             header_hits: Vec::new(),
             header_hover: None,
@@ -839,7 +853,7 @@ impl App {
                 _ => None,
             };
             if let Some((kind, x, y)) = kind {
-                self.tab_menu = Some(TabMenu { tab: self.active, x, y, kind, opened: now });
+                self.tab_menu = Some(TabMenu { tab: self.active, x, y, kind, focus: None, opened: now });
                 self.dirty = true;
                 return;
             }

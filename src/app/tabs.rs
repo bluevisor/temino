@@ -73,6 +73,7 @@ impl App {
             return;
         }
         let before = self.focused_id();
+        self.sidebar_reveal |= self.active != index;
         self.active = index;
         self.relayout();
         self.focus_moved(before);
@@ -212,7 +213,7 @@ impl App {
     pub(super) fn open_tab_menu(&mut self, tab: usize, x: f32, y: f32) {
         self.finish_rename();
         self.switch_tab(tab);
-        self.tab_menu = Some(TabMenu { tab, x, y, kind: MenuKind::Tab, opened: Instant::now() });
+        self.tab_menu = Some(TabMenu { tab, x, y, kind: MenuKind::Tab, focus: None, opened: Instant::now() });
     }
     pub(super) fn menu_action(&mut self, tab: usize, action: MenuAction) {
         self.tab_menu = None;

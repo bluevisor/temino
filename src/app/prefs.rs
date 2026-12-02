@@ -212,6 +212,7 @@ impl App {
     /// Lays everything out at `zoom`: a smaller logical window drawn at a
     /// larger scale, so every size in the UI grows together.
     pub(super) fn set_zoom(&mut self, zoom: f32, announce: bool) {
+        self.sidebar_reveal = true;
         let zoom = zoom.clamp(8.0 / BASE_FONT_SIZE, 32.0 / BASE_FONT_SIZE);
         let changed = zoom != self.zoom;
         self.zoom = zoom;
