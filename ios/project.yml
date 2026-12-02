@@ -1,0 +1,45 @@
+# Temino Remote for iPhone and iPad. Generate the Xcode project with
+#   xcodegen generate        (the .xcodeproj isn't committed)
+name: TeminoRemote
+options:
+  bundleIdPrefix: com.bluevisor
+  deploymentTarget:
+    iOS: "18.0"
+  createIntermediateGroups: true
+packages:
+  TeminoRemoteKit:
+    path: TeminoRemoteKit
+settings:
+  base:
+    SWIFT_VERSION: "6.0"
+    DEVELOPMENT_TEAM: CKGXYS3R8N
+    CODE_SIGN_STYLE: Automatic
+    MARKETING_VERSION: "0.1.0"
+    CURRENT_PROJECT_VERSION: "1"
+    ENABLE_USER_SCRIPT_SANDBOXING: YES
+    DEAD_CODE_STRIPPING: YES
+targets:
+  TeminoRemote:
+    type: application
+    platform: iOS
+    sources:
+      - path: App
+        excludes:
+          - "Info*.plist"
+    dependencies:
+      - package: TeminoRemoteKit
+    settings:
+      base:
+        PRODUCT_NAME: TeminoRemote
+        PRODUCT_BUNDLE_IDENTIFIER: com.bluevisor.temino.remote
+        INFOPLIST_FILE: App/Info.plist
+        TARGETED_DEVICE_FAMILY: "1,2"
+        ASSETCATALOG_COMPILER_APPICON_NAME: AppIcon
+        SUPPORTS_MACCATALYST: NO
+        SUPPORTS_MAC_DESIGNED_FOR_IPHONE_IPAD: NO
+        SUPPORTS_XR_DESIGNED_FOR_IPHONE_IPAD: NO
+      configs:
+        # Debug alone may talk plain http to a relay on 127.0.0.1 (the
+        # -devRelay launch argument, see App/Debug/DevHooks.swift).
+        Debug:
+          INFOPLIST_FILE: App/Info-Debug.plist
