@@ -24,6 +24,7 @@ let relay = null;
 let session = null;         // Noise session with `machine`
 let pending = null;         // the code while the desktop waits for approval
 let denied = false;         // the desktop said no, or disconnected this device
+let mismatch = false;       // the desktop's code wasn't this page's: someone may be in between
 let keys = null;
 
 const $ = (id) => document.getElementById(id);
@@ -131,8 +132,9 @@ async function onRelay(message) {
     const wanted = store.get("temino-machine");
     const pick = called || desktops.find((d) => d.id === machine && d.online) || desktops.find((d) => d.id === wanted && d.online)
       || desktops.find((d) => d.online);
-    // Turned away by this desktop: wait to be told to ask again.
-    const away = denied && pick && pick.id === machine;
+    // Turned away by this desktop, or its code didn't match: wait for
+    // the person to ask again.
+    const away = (denied || mismatch) && pick && pick.id === machine;
     if (pick && !away && (pick.id !== machine || !session)) await start(pick.id);
     if (!pick) { machine = null; session = null; }
     render();
@@ -140,6 +142,7 @@ async function onRelay(message) {
     const data = fromB64(message.data);
     try {
       if (message.kind === "hs") {
+        if (!session) return; // dropped after a mismatch: no new session unasked
         const reply = await session.handshake(data);
         if (reply) toRelay(machine, "hs", reply);
         $("lock").hidden = !session.open;
@@ -163,6 +166,7 @@ async function start(id) {
   at = null;
   pending = null;
   denied = false;
+  mismatch = false;
   $("lock").hidden = true;
   const [fresh, first] = await Session.initiate(keys);
   session = fresh;
@@ -178,7 +182,18 @@ async function send(message) {
 }
 
 function onMachine(message) {
-  if (message.type === "pending") { pending = message.code; render(); }
+  if (message.type === "pending") {
+    // Show the code this page worked out itself, never the one sent: a
+    // relay in the middle runs a session with each end and could forward
+    // the Mac's code, so both screens would match. The Mac sends the code
+    // its own session drew; when it isn't this one, the sessions differ.
+    if (message.code !== session.code) {
+      mismatch = true;
+      pending = null;
+      session = null;
+    } else pending = session.code;
+    render();
+  }
   else if (message.type === "denied") { pending = null; denied = true; at = null; windows = []; render(); }
   else if (message.type === "hello") { pending = null; watch(); render(); }
   else if (message.type === "state") {
@@ -273,6 +288,11 @@ function render() {
   if (level === "user" || !machine) return renderUser();
   if (denied) {
     center(`<h1>Not connected</h1><p>${esc(machineName())} said no, or disconnected this device. To control it again, ask, then allow it there.</p><button id="again">Ask Again</button>`);
+    $("again").onclick = () => start(machine).then(render);
+    return;
+  }
+  if (mismatch) {
+    center(`<h1>The codes don't match</h1><p>Someone may be in between this device and ${esc(machineName())}, so nothing was sent. Try again; if it keeps happening, don't approve this device there.</p><button id="again">Try Again</button>`);
     $("again").onclick = () => start(machine).then(render);
     return;
   }

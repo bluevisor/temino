@@ -82,7 +82,17 @@ ws.onmessage = async (event) => {
     if (!s || s.open) { s = await Session.respond(keys); sessions.set(m.from, s); }
     const reply = await s.handshake(data);
     if (reply) ws.send(JSON.stringify({ type: "send", to: m.from, kind: "hs", data: b64(reply) }));
-    if (s.open) { await seal(m.from, { type: "hello", device: "Fake Mac", version: "test" }); await seal(m.from, state()); }
+    if (!s.open) return;
+    // FAKE_APPROVAL=ask: stop at the approval screen, sending this end's
+    // code as the Mac does; =wrong: send another code, as a relay in the
+    // middle forwarding the Mac's own would.
+    const ask = process.env.FAKE_APPROVAL;
+    if (ask === "ask" || ask === "wrong") {
+      await seal(m.from, { type: "pending", code: ask === "ask" ? s.code : String((Number(s.code) + 1) % 1000000).padStart(6, "0") });
+      return;
+    }
+    await seal(m.from, { type: "hello", device: "Fake Mac", version: "test" });
+    await seal(m.from, state());
     return;
   }
   const s = sessions.get(m.from);
