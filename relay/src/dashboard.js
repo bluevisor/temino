@@ -182,7 +182,7 @@ export function platformOf(name) {
     [/macos-arm64|macos-aarch64/, "macOS Apple silicon"],
     [/macos-x86_64/, "macOS Intel"],
     [/macos/, "macOS"],
-    [/linux-aarch64/, "Linux arm64"],
+    [/linux-arm64|linux-aarch64/, "Linux arm64"],
     [/linux-x86_64/, "Linux x86_64"],
     [/arm64\.hpkg$/, "Haiku arm64"],
     [/x86_64\.hpkg$/, "Haiku x86_64"],
