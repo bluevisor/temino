@@ -30,7 +30,7 @@ fn sample() -> Values {
         resume_programs: false,
         resume_servers: false,
         zoom: 100.0,
-        points: 15.4,
+        points: 14.0,
         line_spacing: 1,
         cursor: 0,
         blink: true,
