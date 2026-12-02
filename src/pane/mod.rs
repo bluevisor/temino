@@ -231,6 +231,10 @@ pub struct Pane {
     program_title: String,
     notified_at: Option<Instant>,
     progress: bool,
+    /// What the agent's own hooks last said (`temino hook`), and when
+    /// Escape or Control+C last went to the running program.
+    hooked: Option<agent::Hooked>,
+    interrupted_at: Option<Instant>,
     /// The agent's state as last read, the bottom of its screen as last
     /// read and when, and whether it finished a turn you haven't seen.
     agent_was: Option<AgentState>,
@@ -376,6 +380,8 @@ impl Pane {
             program_title: String::new(),
             notified_at: None,
             progress: false,
+            hooked: None,
+            interrupted_at: None,
             agent_was: None,
             agent_block: None,
             agent_program: None,

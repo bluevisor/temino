@@ -12,8 +12,10 @@ use crate::json::{self, Value};
 use crate::remote::quote;
 
 /// The words that make `temino` a client instead of the app.
-pub const COMMANDS: [&str; 13] =
-    ["list", "new-tab", "split", "focus", "close", "send", "keys", "run", "read", "notify", "api", "mcp", "help"];
+pub const COMMANDS: [&str; 15] = [
+    "list", "new-tab", "split", "focus", "close", "send", "keys", "run", "read", "notify", "api", "mcp", "hook",
+    "hooks", "help",
+];
 
 const HELP: &str = "\
 temino: drive the running Temino from a shell, a script or an agent
@@ -32,6 +34,9 @@ temino: drive the running Temino from a shell, a script or an agent
   temino notify TITLE [BODY…]              a desktop notification
   temino api METHOD [JSON]                 any API method, raw
   temino mcp                               an MCP server on stdin/stdout, for agents
+  temino hooks [install|uninstall] [AGENT…]
+                                           let Claude Code, Codex, Gemini CLI and
+                                           Cursor tell Temino what they're doing
 
   --pane N, --window N pick the pane (default: the one this runs in, from
   TEMINO_PANE and TEMINO_WINDOW). TEMINO_SOCKET points at another Temino.
@@ -41,6 +46,8 @@ temino: drive the running Temino from a shell, a script or an agent
 pub fn run(args: &[String]) -> i32 {
     match args.first().map(String::as_str) {
         Some("mcp") => mcp(),
+        Some("hook") => crate::hooks::hook(&args[1..]),
+        Some("hooks") => crate::hooks::install::run(&args[1..]),
         Some("help") | None => {
             print!("{HELP}");
             0

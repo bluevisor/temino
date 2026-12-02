@@ -148,6 +148,36 @@ impl App {
                     described.join(",")
                 ))
             }
+            // From `temino hook` (hooks.rs): the agent in a pane says what
+            // it's doing.
+            "agent_state" => {
+                let index = pane_at(self, pane_param()?)?;
+                let said = params.str_at("said").and_then(crate::agent::Said::parse).ok_or("said what?")?;
+                let report = crate::agent::HookReport {
+                    said,
+                    message: params.str_at("message").map(str::to_owned),
+                    asks: params.get("asks").is_none_or(crate::json::Value::is_true),
+                    program: params.str_at("agent").and_then(crate::agent::known_agent),
+                };
+                self.panes[index].hook(report)?;
+                Ok("true".to_owned())
+            }
+            // The panes running an agent, for a hook that can't say which
+            // it's from: each one's folder and how long since you last
+            // pressed Enter in it.
+            "agent_panes" => {
+                let agent = params.str_at("agent").ok_or("which agent?")?;
+                let panes: Vec<String> = self
+                    .panes
+                    .iter()
+                    .filter_map(|pane| {
+                        let (cwd, ago) = pane.runs_agent(agent)?;
+                        let ago = ago.map_or("null".to_owned(), |ago| ago.as_millis().to_string());
+                        Some(format!(r#"{{"pane":{},"cwd":{},"entered_ms_ago":{ago}}}"#, pane.id, quote(cwd)))
+                    })
+                    .collect();
+                Ok(format!(r#"{{"window":{no},"panes":[{}]}}"#, panes.join(",")))
+            }
             other => Err(format!("{other} isn't a method Temino knows")),
         }
     }

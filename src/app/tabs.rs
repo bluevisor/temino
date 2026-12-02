@@ -587,7 +587,8 @@ impl App {
                             }
                             // Out of sight on this computer: the desktop says so.
                             if !seen && new {
-                                alerts.push((index, pane.id, need));
+                                let note = pane.agent_note().filter(|_| need == AgentState::Waiting).map(str::to_owned);
+                                alerts.push((index, pane.id, need, note));
                             }
                         }
                         pane.agent_now = state;
@@ -606,9 +607,9 @@ impl App {
                     .max()
             })
             .collect();
-        for (index, id, need) in alerts {
+        for (index, id, need, note) in alerts {
             let body = if need == AgentState::Waiting { "Waiting for you" } else { "Finished" };
-            crate::notify::show(&self.tab_title(index), body, Some(self.notify_source(id)));
+            crate::notify::show(&self.tab_title(index), note.as_deref().unwrap_or(body), Some(self.notify_source(id)));
         }
         if moved {
             self.relayout();
