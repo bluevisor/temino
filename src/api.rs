@@ -22,6 +22,9 @@
 //! - `block` {pane, block}: one block
 //! - `notify` {title, body, pane?}: a desktop notification; clicked, it
 //!   opens `pane` (macOS)
+//! - `agent_hook` {agent, said, message?, session?, cwd?, pane?}: what a
+//!   coding agent's hook says it's doing (hooks.rs); `agent_state` {pane,
+//!   said, …} tells one pane, `agent_panes` {agent} lists those running it
 
 use std::io::{BufRead, BufReader, Read, Write};
 use std::sync::mpsc::{self, Sender};
@@ -199,6 +202,8 @@ fn answer(line: &str) -> Result<String, String> {
             crate::notify::show(param("title"), param("body"), source);
             Ok("true".to_owned())
         }
+        // From `temino hook`: an agent's news, for the pane it's about.
+        "agent_hook" => crate::hooks::route(params.unwrap_or(&Value::Null)),
         "list" => {
             let windows: Vec<String> =
                 crate::remote::windows().into_iter().filter_map(|no| ask(no, "list", "{}").ok()).collect();
@@ -270,6 +275,19 @@ pub fn call(method: &str, params: &str) -> Result<String, String> {
         return Err(error.to_owned());
     }
     Ok(answer.get("result").map(write).unwrap_or_else(|| "null".to_owned()))
+}
+
+/// A client that doesn't wait: sends one request and hangs up, for hooks
+/// that hold their agent up while they run.
+#[cfg(unix)]
+pub fn send(method: &str, params: &str) -> Result<(), String> {
+    let mut stream = UnixStream::connect(socket_path()).map_err(|e| e.to_string())?;
+    writeln!(stream, r#"{{"method":{},"params":{params}}}"#, quote(method)).map_err(|e| e.to_string())
+}
+
+#[cfg(not(unix))]
+pub fn send(_: &str, _: &str) -> Result<(), String> {
+    Err("Temino's API needs Unix sockets".into())
 }
 
 #[cfg(not(unix))]

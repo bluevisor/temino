@@ -27,6 +27,7 @@ mod gpu;
 #[path = "metal.rs"]
 mod gpu;
 mod graphemes;
+mod hooks;
 mod json;
 mod keys;
 mod llm;

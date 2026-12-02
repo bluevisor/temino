@@ -7,7 +7,7 @@ use crate::Locked;
 use std::collections::VecDeque;
 use std::io::{Read, Seek, SeekFrom};
 use std::sync::{Arc, Mutex};
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use crate::json::{self, Value};
 
@@ -32,6 +32,133 @@ impl AgentState {
             AgentState::Running => "Running",
             AgentState::Waiting => "Waiting for you",
         }
+    }
+}
+
+/// What an agent's own hooks said (`temino hook`, hooks.rs): where the
+/// title, screen and records are clues, this is the agent telling us.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub enum Said {
+    /// You sent a prompt: a turn started.
+    Working,
+    /// It asks you something: a permission, a question.
+    Waiting,
+    /// The turn ended: it has an answer for you.
+    Done,
+    /// The turn ended because you stopped it: nothing to look at.
+    Stopped,
+}
+
+impl Said {
+    pub fn parse(word: &str) -> Option<Said> {
+        Some(match word {
+            "working" => Said::Working,
+            "waiting" => Said::Waiting,
+            "done" => Said::Done,
+            "stopped" => Said::Stopped,
+            _ => return None,
+        })
+    }
+
+    pub fn word(self) -> &'static str {
+        match self {
+            Said::Working => "working",
+            Said::Waiting => "waiting",
+            Said::Done => "done",
+            Said::Stopped => "stopped",
+        }
+    }
+}
+
+/// The last thing an agent's hooks said, and when.
+#[derive(Clone, Debug)]
+pub struct Hooked {
+    pub said: Said,
+    pub at: Instant,
+    /// The block the agent runs in: past it, what it said means nothing.
+    pub block: u64,
+    /// What it asks, for the notification.
+    pub message: Option<String>,
+    /// Whether its hooks report every question it asks. If they don't
+    /// (Codex asks some with no hook), the screen's clues still count.
+    pub asks: bool,
+    /// Which agent, for one run under a name we don't know.
+    pub program: Option<&'static str>,
+}
+
+/// A hook's report, as it comes from `temino hook`.
+#[derive(Clone, Debug)]
+pub struct HookReport {
+    pub said: Said,
+    pub message: Option<String>,
+    pub asks: bool,
+    pub program: Option<&'static str>,
+}
+
+/// Whether two names from AGENTS are the same agent (Cursor goes by two).
+pub fn same_agent(a: &str, b: &str) -> bool {
+    fn canonical(name: &str) -> &str {
+        if name == "agent" {
+            "cursor-agent"
+        } else {
+            name
+        }
+    }
+    canonical(a) == canonical(b) || (a.starts_with("claude") && b.starts_with("claude"))
+}
+
+/// The entry in AGENTS for a name a hook gives.
+pub fn known_agent(name: &str) -> Option<&'static str> {
+    let name = if name == "cursor" { "cursor-agent" } else { name };
+    AGENTS.iter().copied().find(|&agent| agent == name)
+}
+
+/// How long after a hook the title and the agent's records may still show
+/// what was before it.
+pub const HOOK_LAG: Duration = Duration::from_secs(2);
+
+/// The clues besides the hooks, and when you last did things.
+#[derive(Clone, Copy, Default, Debug)]
+pub struct Clues {
+    pub title: Option<AgentState>,
+    pub screen_waiting: bool,
+    /// The agent's records say it's mid-turn (Claude Code's session file).
+    pub busy: bool,
+    pub input: Option<Instant>,
+    pub submitted: Option<Instant>,
+    pub interrupted: Option<Instant>,
+    /// It asked for you itself: a bell or a notification.
+    pub notified: Option<Instant>,
+}
+
+/// The agent's state from what its hooks last said and what's happened
+/// since; None when that no longer tells, and the clues decide.
+pub fn hooked_state(hooked: &Hooked, clues: Clues, now: Instant) -> Option<AgentState> {
+    let since = |at: Option<Instant>| at.is_some_and(|at| at > hooked.at);
+    let settled = now.saturating_duration_since(hooked.at) >= HOOK_LAG;
+    let asked = since(clues.notified) || clues.title == Some(AgentState::Waiting);
+    let working = || {
+        if since(clues.interrupted) || (settled && clues.title == Some(AgentState::Idle)) {
+            // Stopped, or a question turned down, with no hook to say so.
+            None
+        } else if asked || (!hooked.asks && clues.screen_waiting) {
+            Some(AgentState::Waiting)
+        } else {
+            Some(AgentState::Running)
+        }
+    };
+    match hooked.said {
+        Said::Waiting if !since(clues.input) => Some(AgentState::Waiting),
+        // Answered: the turn goes on until the agent says it ended.
+        Said::Waiting | Said::Working => working(),
+        // A prompt the hooks haven't announced (yet): the clues decide.
+        Said::Done | Said::Stopped if since(clues.submitted) => None,
+        Said::Done | Said::Stopped if asked => Some(AgentState::Waiting),
+        // A turn it started itself, a background task reporting back.
+        Said::Done | Said::Stopped if settled && (clues.title == Some(AgentState::Running) || clues.busy) => {
+            Some(AgentState::Running)
+        }
+        Said::Done | Said::Stopped => Some(AgentState::Idle),
     }
 }
 
@@ -104,6 +231,8 @@ pub fn agent_program(command: &str) -> Option<&'static str> {
 pub fn title_program(title: &str) -> Option<&'static str> {
     if title.trim_start().starts_with('✳') || title.contains("Claude Code") {
         Some("claude")
+    } else if title.starts_with("Cursor Agent - ") {
+        Some("cursor-agent")
     } else if title.contains("Gemini CLI") {
         Some("gemini")
     } else {
@@ -142,8 +271,22 @@ pub fn header_program(command: &str) -> Option<&str> {
 /// What an agent's window title says, if it says anything we know.
 /// Claude Code titles itself `✳ <topic>` at rest and swaps the ✳ for a
 /// turning braille spinner while it works; Gemini CLI says `◇ Ready`,
-/// `✦ Working…` and `✋ Action Required`.
+/// `✦ Working…` and `✋ Action Required`; Cursor's CLI ends its title with
+/// `- ✅ Ready`, `- ⏳ Working`, `- ❓ Waiting for you` and the like.
 pub fn title_state(title: &str) -> Option<AgentState> {
+    // Cursor's CLI, with its status indicators on: `<chat> - ✅ Ready`.
+    if let Some((_, status)) = title.rsplit_once(" - ") {
+        let status = status.trim_start();
+        if ["❓", "🔐"].iter().any(|mark| status.starts_with(mark)) {
+            return Some(AgentState::Waiting);
+        }
+        if ["⏳", "⌨", "🧭", "📋", "📝"].iter().any(|mark| status.starts_with(mark)) {
+            return Some(AgentState::Running);
+        }
+        if status.starts_with('✅') {
+            return Some(AgentState::Idle);
+        }
+    }
     let first = title.trim_start().chars().next()?;
     match first {
         '\u{2800}'..='\u{28ff}' | '✦' | '⏳' => Some(AgentState::Running),
@@ -509,6 +652,50 @@ mod tests {
         assert_eq!(screen_state("> "), None);
         assert_eq!(screen_state("approve bash: rm -rf target  (Y)es  (N)o"), Some(AgentState::Waiting));
         assert_eq!(screen_state("(Esc to interrupt · Enter queues)"), Some(AgentState::Running));
+        assert_eq!(title_state("Cursor Agent - ✅ Ready"), Some(AgentState::Idle));
+        assert_eq!(title_state("Fix the build - ⌨️ Running shell command"), Some(AgentState::Running));
+        assert_eq!(title_state("Fix the build - 🔐 Waiting for confirmation"), Some(AgentState::Waiting));
+        assert_eq!(title_state("vim - notes.md"), None);
+        assert_eq!(title_program("Cursor Agent - ⏳ Working"), Some("cursor-agent"));
+    }
+
+    fn hooked(said: Said, at: Instant) -> Hooked {
+        Hooked { said, at, block: 1, message: None, asks: true, program: None }
+    }
+
+    #[test]
+    fn hooks_say_what_the_agent_does_until_you_do_something() {
+        let start = Instant::now();
+        let at = |secs: u64| start + Duration::from_secs(secs);
+        let quiet = Clues::default();
+        // Working holds through a quiet tool call, and a screen that only
+        // looks like a question.
+        let working = hooked(Said::Working, at(0));
+        assert_eq!(hooked_state(&working, quiet, at(60)), Some(AgentState::Running));
+        let looks_asking = Clues { screen_waiting: true, ..quiet };
+        assert_eq!(hooked_state(&working, looks_asking, at(5)), Some(AgentState::Running));
+        // …unless the agent's hooks don't report its questions.
+        let codex = Hooked { asks: false, ..working.clone() };
+        assert_eq!(hooked_state(&codex, looks_asking, at(5)), Some(AgentState::Waiting));
+        // Stopped with Escape, or its title back at rest: the clues decide.
+        assert_eq!(hooked_state(&working, Clues { interrupted: Some(at(3)), ..quiet }, at(4)), None);
+        let at_rest = Clues { title: Some(AgentState::Idle), ..quiet };
+        assert_eq!(hooked_state(&working, at_rest, at(1)), Some(AgentState::Running));
+        assert_eq!(hooked_state(&working, at_rest, at(5)), None);
+        // Waiting until you answer, then working again.
+        let waiting = hooked(Said::Waiting, at(10));
+        assert_eq!(hooked_state(&waiting, quiet, at(100)), Some(AgentState::Waiting));
+        let answered = Clues { input: Some(at(12)), ..quiet };
+        assert_eq!(hooked_state(&waiting, answered, at(13)), Some(AgentState::Running));
+        // Done: at rest, whatever the screen says, until a new prompt…
+        let done = hooked(Said::Done, at(20));
+        let busy_looking = Clues { screen_waiting: true, title: Some(AgentState::Running), busy: true, ..quiet };
+        assert_eq!(hooked_state(&done, busy_looking, at(21)), Some(AgentState::Idle));
+        assert_eq!(hooked_state(&done, Clues { submitted: Some(at(25)), ..quiet }, at(25)), None);
+        // …or a turn it starts itself, once the title has caught up.
+        assert_eq!(hooked_state(&done, busy_looking, at(30)), Some(AgentState::Running));
+        // A bell or notification after it's done is a question.
+        assert_eq!(hooked_state(&done, Clues { notified: Some(at(40)), ..quiet }, at(41)), Some(AgentState::Waiting));
     }
 
     #[test]

@@ -116,6 +116,33 @@ claude mcp add temino -- temino mcp
 # macOS: claude mcp add temino -- /Applications/Temino.app/Contents/MacOS/temino mcp
 ```
 
+### Agents that tell Temino what they're doing
+
+Temino reads what a coding agent is doing (working, waiting for you, done)
+from its title and screen. Claude Code, Codex, Gemini CLI and Cursor's CLI can
+tell it exactly instead, through their own hooks:
+
+```sh
+temino hooks install     # every one of them you have; `temino hooks` shows which are on
+temino hooks uninstall   # and off again; name agents to pick: temino hooks install codex
+```
+
+Each hook runs `temino hook <agent>`, which tells the running Temino and
+returns at once. Claude Code and Codex get it as a plugin, Gemini CLI as an
+extension, Cursor in `~/.cursor/hooks.json`. Then:
+
+- **Codex** runs no hook you haven't trusted: run `/hooks` in Codex once and
+  trust Temino's. Its sessions run in a shared background server, so Temino
+  finds a session's pane by the folder and the Enter you just pressed in it.
+- **Cursor** has no hook for a question it asks you; its title says so instead,
+  with `/status-indicators` on.
+- Restart agents that are already running.
+
+Notifications then say what the agent asks ("Wants to use Bash: rm -rf
+build"), and a turn ends when the agent says so, not after a quiet spell.
+
+### The API
+
 Underneath is a Unix socket, `temino.sock` in the settings directory (or, when
 that path is too long for a socket, in `$XDG_RUNTIME_DIR`), readable only by
 you; each request is a line of JSON, `{"method": …, "params": {…}}`, and so
