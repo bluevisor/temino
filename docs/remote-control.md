@@ -163,16 +163,45 @@ looks like the app. Typing goes over a key or a run of text at a time
 into the Mac's own editor, which completes and runs it. A full state goes out whenever
 anything in it changes, at most every 150 ms per window.
 
+## iOS/iPadOS app
+
+A native SwiftUI client in `ios/`, speaking this protocol and the same
+Noise as `noise.js`, so the desktop and the relay don't change.
+
+- `ios/TeminoRemoteKit`: a Swift package with no UI. The Noise session
+  (CryptoKit), the relay socket (reconnects with backoff), the protocol
+  models and the line cache, the device key and sign-in in the Keychain
+  (this device only), and `Remote`, the state the views draw (levels,
+  watch, follow-after-new-tab, beckon, agent alerts), ported from `app.js`.
+  `swift test` there checks it against `noise.js` both ways round
+  (`relay/test/noise-peer.mjs` and `noise-desktop.mjs`; needs Node 22).
+- `ios/App`: the views. Sign-in with `ASWebAuthenticationSession` back to
+  `temino://signin`; machines; the six digits; the pane as a cell grid in
+  the Mac's colors (grid and blocks modes, the command line with cursor and
+  grey suggestion); a key bar (Esc, Tab, Ctrl, ^C, arrows, ⌫, ⏎, and Allow
+  and Deny while an agent waits); an iPad's hardware keyboard; the tab
+  strip; the zoom levels (pinch or the zoom button); on an iPad a sidebar
+  with the window's tabs.
+- Build: `cd ios && xcodegen generate`, then open `TeminoRemote.xcodeproj`
+  (the project file isn't committed). Bundle id `com.bluevisor.temino.remote`.
+- Dev hook (DEBUG builds): `-devRelay http://127.0.0.1:8789` signs in
+  through a local relay's dev sign-in with the app's real Keychain key and
+  connects; `-devTab 1`, `-devType "ls"` and `-devLevel tab` script the
+  rest. With `npx wrangler dev --port 8789 --local` in `relay/` and
+  `RELAY=http://127.0.0.1:8789 node test/fake-desktop.mjs`:
+  `xcrun simctl launch <sim> com.bluevisor.temino.remote -devRelay http://127.0.0.1:8789`.
+
+Still to do (phase 2): native push (APNs needs a relay change and an Apple
+key), the magnifier, the completion menu, typing shown ahead of the Mac,
+input methods (CJK composition), Sign in with Apple natively, a universal
+link so a Mac's QR code opens the app, TestFlight and the App Store.
+
 ## Next
 
 1. **Deploy the relay** with the Apple and Google credentials; point
    `relay::DEFAULT_RELAY` at its address.
-2. **iOS/iPadOS app** (SwiftUI): the same protocol and Noise (CryptoKit
-   has X25519, AES-GCM, HKDF), key in the Keychain/Secure Enclave, real
-   cell grid with colors and cursor, hardware keyboard on iPad, split view,
-   notifications when an agent waits on you or finishes. Sign in with
-   Apple there, as App Store review requires next to Google.
-4. **Managing devices**: list and remove approved phones on the Mac, and
+2. **iOS/iPadOS app, phase 2**: see above.
+3. **Managing devices**: list and remove approved phones on the Mac, and
    devices on the account.
-5. **Team sharing**: machines shared with teammates, view-only or control,
+4. **Team sharing**: machines shared with teammates, view-only or control,
    with who's connected shown on the desktop.

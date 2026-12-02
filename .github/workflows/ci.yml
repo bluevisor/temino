@@ -76,6 +76,22 @@ jobs:
       - name: Render self-test
         run: cargo run --locked -- --selftest "$RUNNER_TEMP/selftest.ppm"
 
+  # The iOS app's engine: Noise against noise.js both ways, the protocol,
+  # and the app's state. The app itself needs XcodeGen and isn't built here.
+  ios-kit:
+    name: iOS kit
+    runs-on: macos-latest
+    defaults:
+      run:
+        working-directory: ios/TeminoRemoteKit
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+      - name: Test
+        run: swift test
+
   relay:
     name: Relay
     runs-on: ubuntu-latest
