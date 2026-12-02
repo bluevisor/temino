@@ -54,9 +54,9 @@ use tabs::*;
 
 /// The terminal font size at zoom 1, which every UI size is designed at.
 const BASE_FONT_SIZE: f32 = 14.0;
-/// The terminal font size at 100%: the window draws a little larger than
-/// its design size.
-const DEFAULT_FONT_SIZE: f32 = 15.4;
+/// The terminal font size at 100%: the design size, so a fresh window
+/// draws at zoom 1 with no fractional-pixel seams.
+const DEFAULT_FONT_SIZE: f32 = 14.0;
 const TAB_BAR_HEIGHT: f32 = 34.0;
 const TAB_MAX_WIDTH: f32 = 220.0;
 const SIDEBAR_WIDTH: f32 = 200.0;
