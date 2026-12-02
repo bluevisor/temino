@@ -5,9 +5,12 @@
 // Zoom levels, innermost first: one pane (the default), its tab, the
 // window, the machine, and you (every machine on your account).
 
-import { Session, generateKeys, hex, b64, fromB64 } from "/noise.js";
+import { Session, hex, b64, fromB64 } from "/noise.js";
 import { MAG_DEFAULT, MAG_HISTORY, aroundCursor, clampLines, lastOutput, magRows, tailStart } from "/mag.js";
 import { esc, tabRows, rowsInOrder, num, cardHtml, groupHtml, stripHtml } from "/rows.js";
+import { colored, rowHtml, screenHtml } from "/screen.js";
+import { store, loadKeys } from "/device.js";
+import { notifyLabel, notifyNote, toggleNotify } from "/push.js";
 
 const LEVELS = ["pane", "tab", "window", "machine", "user"];
 const query = new URLSearchParams(location.search);
@@ -24,56 +27,6 @@ let denied = false;         // the desktop said no, or disconnected this device
 let keys = null;
 
 const $ = (id) => document.getElementById(id);
-const store = {
-  get: (k) => { try { return localStorage.getItem(k); } catch { return null; } },
-  set: (k, v) => { try { v == null ? localStorage.removeItem(k) : localStorage.setItem(k, v); } catch {} },
-};
-
-// ---- this device's key: made once, kept in IndexedDB
-function idb() {
-  return new Promise((resolve, reject) => {
-    const open = indexedDB.open("temino", 1);
-    open.onupgradeneeded = () => open.result.createObjectStore("keys");
-    open.onsuccess = () => resolve(open.result);
-    open.onerror = () => reject(open.error);
-  });
-}
-async function loadKeys() {
-  const db = await idb();
-  const get = (k) => new Promise((r) => { const q = db.transaction("keys").objectStore("keys").get(k); q.onsuccess = () => r(q.result); q.onerror = () => r(null); });
-  const usable = async (found) => {
-    if (!found || !(found.public instanceof Uint8Array) || found.public.length !== 32) return null;
-    if (found.wrapped && found.wrapKey instanceof CryptoKey) {
-      const privateKey = await crypto.subtle.unwrapKey("pkcs8", found.wrapped, found.wrapKey, { name: "AES-GCM", iv: found.iv },
-        { name: "X25519" }, false, ["deriveBits"]).catch(() => null);
-      return privateKey && { privateKey, public: found.public };
-    }
-    return found.privateKey instanceof CryptoKey ? found : null;
-  };
-  const stored = await get("device");
-  const found = await usable(stored);
-  if (found) return found;
-  // Safari can't read an X25519 CryptoKey back out of IndexedDB after a
-  // reload, but can an AES one. So the key is kept wrapped under a
-  // non-extractable AES key and unwrapped, non-extractable, on load.
-  const made = await generateKeys(true);
-  const wrapKey = await crypto.subtle.generateKey({ name: "AES-GCM", length: 256 }, false, ["wrapKey", "unwrapKey"]);
-  const iv = crypto.getRandomValues(new Uint8Array(12));
-  const wrapped = new Uint8Array(await crypto.subtle.wrapKey("pkcs8", made.privateKey, wrapKey, { name: "AES-GCM", iv }));
-  // add, not put: of two tabs making a key at once, the second reads back
-  // the first's. One it can't use (an older format) is replaced.
-  await new Promise((r) => {
-    const t = db.transaction("keys", "readwrite");
-    const record = { wrapped, wrapKey, iv, public: made.public };
-    const store = t.objectStore("keys");
-    (stored ? store.put(record, "device") : store.add(record, "device")).onerror = (e) => e.preventDefault();
-    t.oncomplete = r; t.onerror = r; t.onabort = r;
-  });
-  const kept = await usable(await get("device"));
-  if (!kept) throw new Error("this browser can't keep a device key");
-  return kept;
-}
-
 // ---- signing in
 // The account the Mac whose QR code opened this page is signed in with,
 // "you@example.com (Google)", from the code's `#for=`. Kept so every
@@ -339,7 +292,7 @@ function render() {
   strip(w);
   if (level === "pane") {
     const stick = !main.firstElementChild || main.scrollHeight - main.scrollTop - main.clientHeight < 40;
-    main.innerHTML = `<div id="screen" class="${p && p.screen && p.screen.mode === "grid" ? "full" : ""}">${screenHtml(p, true)}</div>`;
+    main.innerHTML = `<div id="screen" class="${p && p.screen && p.screen.mode === "grid" ? "full" : ""}">${screenHtml(p, true, shown)}</div>`;
     fit(main.querySelector("#screen"), p);
     drawMag(p);
     if (stick) main.scrollTop = main.scrollHeight;
@@ -435,7 +388,7 @@ function renderUser() {
   if (html === userHtml && $("main").firstElementChild === userTop) return;
   $("main").innerHTML = userHtml = html;
   userTop = $("main").firstElementChild;
-  $("notify").onclick = toggleNotify;
+  $("notify").onclick = notify;
   const rows = [...$("main").querySelectorAll(".swipe")];
   const reveal = (row, open) => row.scrollTo({ left: open ? row.scrollWidth : 0, behavior: "smooth" });
   for (const row of rows) {
@@ -552,40 +505,16 @@ $("main").addEventListener("touchend", (e) => {
   if (next) switchTab(win(at.window), next.tab, next.pane);
 }, { passive: true });
 
-// ---- notifications while the page is closed (Web Push)
-// iOS delivers them only to the page added to the Home Screen.
-const standalone = matchMedia("(display-mode: standalone)").matches || navigator.standalone;
-const pushable = "serviceWorker" in navigator && "PushManager" in window && "Notification" in window;
-const notifyOn = () => store.get("temino-push") === "on" && pushable && Notification.permission === "granted";
-const notifyLabel = () => notifyOn() ? "Notifications On" : "Notify Me";
-function notifyNote() {
-  if (notifyOn()) return "You'll hear when an agent waits on you or finishes while you're away from the Mac.";
-  if (!pushable && /iPhone|iPad/.test(navigator.userAgent) && !standalone) return "To get notifications, tap Share ▸ Add to Home Screen, then open Temino from there.";
-  if (!pushable) return "This browser can't show notifications.";
-  return "Get a notification when an agent waits on you or finishes.";
-}
-async function toggleNotify() {
+// ---- notifications while the page is closed (Web Push, push.js)
+async function notify() {
   try {
-    const registration = await navigator.serviceWorker.register("/sw.js");
-    if (notifyOn()) {
-      const sub = await registration.pushManager.getSubscription();
-      if (sub) await sub.unsubscribe();
-      relay.send(JSON.stringify({ type: "push", sub: null }));
-      store.set("temino-push", null);
-    } else {
-      if (await Notification.requestPermission() !== "granted") throw new Error("Notifications are turned off for this page in Settings.");
-      const key = await (await fetch("/vapid")).text();
-      const sub = await registration.pushManager.subscribe({ userVisibleOnly: true, applicationServerKey: fromB64url(key) });
-      relay.send(JSON.stringify({ type: "push", sub: sub.toJSON() }));
-      store.set("temino-push", "on");
-    }
+    await toggleNotify((message) => relay.send(JSON.stringify(message)));
   } catch (error) {
     $("notifynote").textContent = error.message || String(error);
     return;
   }
   render();
 }
-const fromB64url = (t) => Uint8Array.from(atob(t.replace(/-/g, "+").replace(/_/g, "/") + "===".slice((t.length + 3) % 4)), (c) => c.charCodeAt(0));
 
 // The relay pushes only to phones not looking at the page.
 const visible = () => relay && relay.readyState === 1 && relay.send(JSON.stringify({ type: "visible", on: !document.hidden }));
@@ -600,93 +529,6 @@ function side(w) {
     : (w.shells || []).map((name, i) => `<button class="add" data-shell="${esc(name)}">+ New ${esc(name)} Tab</button>`).join(""));
   $("side").querySelectorAll("[data-shell]").forEach((b) => b.onclick = () => newTab(w, b.dataset.shell || undefined));
   $("side").querySelectorAll("[data-tab]").forEach((el) => el.onclick = () => switchTab(w, +el.dataset.tab, "pane" in el.dataset ? +el.dataset.pane : undefined));
-}
-
-// ---- drawing a pane the way the Mac does
-
-// Characters as cells. ASCII sits on the monospace grid by itself; anything
-// else (box drawing, braille graphs, symbols, CJK) may come from a fallback
-// font of another width, so it gets a cell of its own: one wide, or two
-// for a wide character (flag 16), so every line keeps its columns.
-const cells = (chars, wide) => chars.map((c) => /^[\x20-\x7e]$/.test(c) ? esc(c)
-  : `<span class="c${wide ? " w" : ""}">${esc(c)}</span>`).join("");
-
-// A run's characters as the grid counts them: a letter with its combining
-// marks, an emoji ZWJ sequence, a flag pair — one character each. Split by
-// code point instead, a combining mark gets a cell of its own (and never
-// combines), a family emoji falls into separate people, and the cursor
-// lands a cell off past them. The command line is the exception: the Mac
-// counts its cursor in code points, so its rows keep Array.from.
-const EXTENDS = /[\p{Mn}\p{Me}\p{Mc}\p{Emoji_Modifier}]/u;
-const RI = /^[\u{1f1e6}-\u{1f1ff}]$/u;
-const clustersOf = (text) => {
-  const grouped = [];
-  for (const ch of text) {
-    if (grouped.length && (EXTENDS.test(ch) || ch === "\u200d" || grouped[grouped.length - 1].endsWith("\u200d"))) grouped[grouped.length - 1] += ch;
-    else grouped.push(ch);
-  }
-  const out = [];
-  for (const g of grouped) {
-    if (out.length && RI.test(out[out.length - 1]) && RI.test(g)) out[out.length - 1] += g;
-    else out.push(g);
-  }
-  return out;
-};
-
-// One output line: [text, fg, bg, flags] runs. `cursorAt` is a column.
-function rowHtml(runs, cursorAt, clustered) {
-  let html = "", col = 0;
-  for (const [text, fg, bg, flags] of runs || []) {
-    const chars = clustered ? clustersOf(text) : Array.from(text), wide = flags & 16, span = wide ? 2 : 1;
-    const style = `color:${fg}${bg ? `;background:${bg}` : ""}${flags & 1 ? ";font-weight:700" : ""}${flags & 2 ? ";font-style:italic" : ""}`
-      + (flags & 12 ? `;text-decoration:${flags & 4 ? "underline" : ""} ${flags & 8 ? "line-through" : ""}` : "");
-    const width = chars.length * span;
-    if (cursorAt != null && cursorAt >= col && cursorAt < col + width) {
-      const i = Math.floor((cursorAt - col) / span);
-      html += `<span style="${style}">${cells(chars.slice(0, i), wide)}<span class="cur">${cells([chars[i]], wide)}</span>${cells(chars.slice(i + 1), wide)}</span>`;
-      cursorAt = null;
-    } else {
-      html += `<span style="${style}">${cells(chars, wide)}</span>`;
-    }
-    col += width;
-  }
-  if (cursorAt != null) html += " ".repeat(Math.max(0, cursorAt - col)) + `<span class="cur"> </span>`;
-  return html;
-}
-
-const seconds = (s) => s < 60 ? `${s.toFixed(1)}s` : `${Math.floor(Math.round(s) / 60)}m ${Math.round(s) % 60}s`;
-const home = (cwd) => (cwd || "").replace(/^\/Users\/[^/]+/, "~");
-const chips = (cwd, branch) => `<span class="chip">${esc(home(cwd))}</span>${branch ? `<span class="chip br">${esc(branch)}</span>` : ""}`;
-
-function screenHtml(p, live) {
-  const sc = p && p.screen;
-  if (!sc) return `<div class="wait">…</div>`;
-  if (sc.mode === "grid") {
-    const [cr, cc] = sc.cursor || [-1, -1];
-    return `<pre class="term">${sc.lines.map((r, i) => rowHtml(r, live && i === cr ? cc : null, true)).join("\n")}</pre>`;
-  }
-  const blocks = sc.blocks.map((b) => {
-    const status = b.running ? `<span class="st run">● ${seconds(b.secs)}</span>`
-      : b.exit == null ? "" : b.exit === 0 ? `<span class="st ok">✓ ${seconds(b.secs)}</span>`
-      : `<span class="st bad">✗ ${b.exit} · ${seconds(b.secs)}</span>`;
-    const head = b.kind === "ai" && b.command ? `<div class="cmd"><span class="pr">✦</span> ${esc(b.command)}</div>`
-      : b.kind === "command" && b.command
-      ? `<div class="bh">${chips(b.cwd, b.branch)}${status}</div><div class="cmd"><span class="pr">❯</span> ${esc(b.command)}</div>` : "";
-    const [cr, cc] = (live && b.cursor) || [-1, -1];
-    const out = b.lines.length ? `<pre class="term">${b.lines.map((r, i) => rowHtml(r, i === cr ? cc : null, true)).join("\n")}</pre>` : "";
-    return `<div class="block ${b.exit && b.exit !== 0 ? "failed" : ""} ${b.running ? "running" : ""}">${head}${out}</div>`;
-  }).join("");
-  const ed = sc.editor && (live ? shown(p.id, sc.editor) : sc.editor);
-  if (!ed) return blocks;
-  const atEnd = ed.cursor >= Array.from(ed.text).length;
-  const ghost = live && atEnd && ed.suggestion ? `<span class="ghost" id="ghost">${esc(ed.suggestion)}</span>` : "";
-  const runs = colored(ed);
-  const line = live ? rowHtml(runs, atEnd && ghost ? null : ed.cursor) : rowHtml(runs, null);
-  const caret = live && atEnd && ghost ? `<span class="cur"> </span>` : "";
-  const menu = live && ed.menu ? `<div class="menu">${ed.menu.items.map(([label, kind], i) =>
-    `<div class="mi ${i === ed.menu.selected ? "sel" : ""}" data-mi="${i}"><span class="k ${kind}"></span>${esc(label)}</div>`).join("")}</div>` : "";
-  return blocks + `<div class="block prompt ${ed.ai ? "ai" : ""}"><div class="bh">${chips(ed.cwd, ed.branch)}${ed.ai ? `<span class="chip ai">AI</span>` : ""}</div>
-    <div class="cmd"><span class="pr">${ed.ai ? "✦" : "❯"}</span> ${line}${caret}${ghost}${!ed.text && !ghost && live ? `<span class="hint">Tap to type</span>` : ""}</div>${menu}</div>`;
 }
 
 // ---- the magnifier: the input line and the output above it, large
@@ -868,15 +710,6 @@ $("alerts").onclick = (e) => {
   else if (act === "deny") send({ type: "key", window: a.w, pane: a.p, key: "Escape", mods: [] });
   else go("pane", { window: a.w, tab: a.t, pane: a.p });
 };
-
-// The command line in the Mac's colors. Typed ahead of the Mac, the part
-// it has colored keeps them; the rest is plain until it catches up.
-function colored(ed) {
-  const runs = ed.runs || [], have = runs.map((r) => r[0]).join("");
-  if (have === ed.text) return runs;
-  if (have && ed.text.startsWith(have)) return [...runs, [ed.text.slice(have.length), "var(--text)", null, 0]];
-  return [[ed.text, "var(--text)", null, 0]];
-}
 
 // Typing shows at once: keys that edit the line are applied here too, and
 // the Mac's line takes over as soon as it catches up (or after a moment,
