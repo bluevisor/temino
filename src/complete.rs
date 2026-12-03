@@ -37,6 +37,30 @@ pub struct Completion {
     pub selected: usize,
 }
 
+impl Completion {
+    /// Whether this is a folder or file name that several entries start
+    /// with: Tab lists them rather than taking a grey history suggestion.
+    pub fn lists_paths(&self) -> bool {
+        self.candidates.len() > 1 && matches!(self.candidates[0].kind, Kind::Directory | Kind::File)
+    }
+
+    /// Selects the candidate that `filled` (the word with a history
+    /// suggestion's rest after it) goes on to name, if any, so Enter picks
+    /// what the suggestion would have. The longest one wins: `haiku-src`
+    /// over `haiku` for `haiku-src/build`.
+    pub fn select_filled(&mut self, filled: &str) {
+        let names = |candidate: &Candidate| {
+            let name = candidate.replacement.trim_end_matches([' ', '/']);
+            filled.strip_prefix(name).is_some_and(|after| after.is_empty() || after.starts_with([' ', '/']))
+        };
+        let best =
+            self.candidates.iter().enumerate().filter(|(_, c)| names(c)).max_by_key(|(_, c)| c.replacement.len());
+        if let Some((i, _)) = best {
+            self.selected = i;
+        }
+    }
+}
+
 /// Commands on $PATH, rescanned at most every 30 seconds. The shell's
 /// $PATH once it reported one: Temino's own, launched from the Dock, lacks
 /// Homebrew and whatever the user's profile adds.
@@ -409,6 +433,36 @@ mod tests {
         assert_eq!(hint("cat no", cwd, &mut commands).as_deref(), Some("tes-"));
         assert_eq!(hint("cat notes-", cwd, &mut commands), None);
         assert_eq!(hint("cla", cwd, &mut commands).as_deref(), Some("ude"));
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
+
+    #[test]
+    fn several_folders_are_listed_with_the_suggested_one_selected() {
+        let dir = std::env::temp_dir().join(format!("temino-several-{}", std::process::id()));
+        for name in ["haiku-pinyin", "haiku-src", "haiku-src-upstream", "haikucode", "other"] {
+            std::fs::create_dir_all(dir.join(name)).unwrap();
+        }
+        std::fs::write(dir.join("haiku.log"), "").unwrap();
+        let cwd = dir.to_str().unwrap();
+        let mut commands = Commands::new();
+        let mut completion = complete("cd haiku", 8, cwd, &mut commands).unwrap();
+        assert!(completion.lists_paths());
+        let labels: Vec<_> = completion.candidates.iter().map(|c| c.label.as_str()).collect();
+        assert_eq!(labels, ["haiku-pinyin/", "haiku-src-upstream/", "haiku-src/", "haikucode/", "haiku.log"]);
+        completion.select_filled("haiku-pinyin");
+        assert_eq!(completion.candidates[completion.selected].label, "haiku-pinyin/");
+        completion.select_filled("haiku-src/build && make");
+        assert_eq!(completion.candidates[completion.selected].label, "haiku-src/");
+        completion.select_filled("haiku-src-upstream");
+        assert_eq!(completion.candidates[completion.selected].label, "haiku-src-upstream/");
+        // A suggestion naming none of them leaves the first selected.
+        completion.selected = 0;
+        completion.select_filled("haiku-gone");
+        assert_eq!(completion.selected, 0);
+        // One match, or a command name, isn't a list: Tab takes the suggestion.
+        assert!(!complete("cd oth", 6, cwd, &mut commands).unwrap().lists_paths());
+        commands.use_path(Some(cwd));
+        assert!(!complete("haiku", 5, cwd, &mut commands).unwrap().lists_paths());
         std::fs::remove_dir_all(&dir).unwrap();
     }
 

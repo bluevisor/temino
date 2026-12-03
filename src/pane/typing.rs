@@ -295,7 +295,8 @@ impl Pane {
                 }
             }
             // Tab on an empty line switches between the shell and AI mode;
-            // after text it takes a grey history suggestion whole, or completes.
+            // after text it completes, or takes a grey history suggestion
+            // (see `tab_over_suggestion`).
             Some(Named::Tab) if self.editor.text.is_empty() && self.session.phase == Phase::Ready => {
                 self.ai = !self.ai;
                 self.hint = None;
@@ -303,7 +304,7 @@ impl Pane {
             }
             Some(Named::Tab) if self.ai => {}
             Some(Named::Tab) => match self.history_suggestion(ctx) {
-                Some(rest) if !shift => self.editor.insert(&rest),
+                Some(rest) if !shift => self.tab_over_suggestion(ctx, &rest),
                 _ => self.tab(ctx),
             },
             Some(Named::Escape) if self.ai && self.editor.text.is_empty() => {
@@ -548,12 +549,30 @@ impl Pane {
     }
     pub(super) fn tab(&mut self, ctx: &mut Ctx) {
         ctx.commands.use_path(self.session.path.as_deref());
-        let Some(mut completion) =
-            complete::complete(&self.editor.text, self.editor.cursor, &self.session.cwd, &mut ctx.commands)
-        else {
-            platform::beep();
+        match complete::complete(&self.editor.text, self.editor.cursor, &self.session.cwd, &mut ctx.commands) {
+            Some(completion) => self.show_completion(completion),
+            None => platform::beep(),
+        }
+    }
+    /// Tab while a grey history suggestion shows: a folder or file name
+    /// that several entries start with lists them all (`cd haiku` shows
+    /// every haiku folder, not just the one last visited), with the one
+    /// the suggestion names selected; anything else takes the suggestion
+    /// whole. Right arrow and End still take it either way.
+    pub(super) fn tab_over_suggestion(&mut self, ctx: &mut Ctx, rest: &str) {
+        ctx.commands.use_path(self.session.path.as_deref());
+        let completion =
+            complete::complete(&self.editor.text, self.editor.cursor, &self.session.cwd, &mut ctx.commands);
+        let Some(mut completion) = completion.filter(Completion::lists_paths) else {
+            self.editor.insert(rest);
             return;
         };
+        completion.select_filled(&format!("{}{rest}", &self.editor.text[completion.start..completion.end]));
+        self.show_completion(completion);
+    }
+    /// Fills in the only candidate, or what every candidate shares and
+    /// opens the menu.
+    fn show_completion(&mut self, mut completion: Completion) {
         if completion.candidates.len() == 1 {
             let only = completion.candidates.remove(0);
             self.replace_word(completion.start, completion.end, &only.replacement);
