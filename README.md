@@ -15,7 +15,7 @@ stack from [haiku-arm64-chromium](https://github.com/bluevisor/haiku-arm64-chrom
 |---|---|---|
 | **Haiku** | arm64, x86_64 (`.hpkg`; 32-bit x86 from source) | Vulkan |
 | **macOS** | Apple silicon, Intel (`.dmg`) | Metal |
-| **Linux** | aarch64, x86_64 (`.tar.gz`) | Vulkan |
+| **Linux** | arm64, x86_64 (`.tar.gz`) | Vulkan |
 
 Download the latest from [Releases](https://github.com/bluevisor/temino/releases/latest) or [temino.app](https://temino.app).
 
@@ -299,6 +299,32 @@ Temino.app on macOS and the `temino` binary on Linux. On Haiku it replaces the
 package in `~/config/packages` when you quit, because swapping the package
 stops a running Temino. To turn off the daily check, switch it off in
 Settings (or put `updates=off` in the `settings` file). Updates need `curl`.
+
+## Releases
+
+A release is tagged `v<version>` and titled `Temino <version>`. Its files:
+
+| System | File | Built by |
+|---|---|---|
+| Mac, Apple silicon | `temino-<version>-macos-arm64.dmg` | `macos/bundle.sh` |
+| Mac, Intel | `temino-<version>-macos-x86_64.dmg` | `macos/bundle.sh` |
+| Linux, ARM64 | `temino-<version>-linux-arm64.tar.gz` | `linux/package.sh <binary> arm64` |
+| Linux, x86_64 | `temino-<version>-linux-x86_64.tar.gz` | `linux/package.sh <binary> x86_64` |
+| Haiku, arm64 | `temino-<version>-1-arm64.hpkg` | `haiku/package.sh` |
+| Haiku, x86_64 | `temino-<version>-1-x86_64.hpkg` | `haiku/cross.sh x86_64` |
+
+The updater picks its download by the end of these names (`src/update.rs`),
+so a renamed file strands installed copies. The notes are one sentence on
+what the release does for the user, a bullet per change, and a closing line
+naming the files:
+
+```
+Temino <version> <does this for you>.
+
+- **<Change>:** <what it does, in plain words>
+
+**Downloads:** Mac (Apple silicon): `temino-<version>-macos-arm64.dmg`. Mac (Intel): `temino-<version>-macos-x86_64.dmg`. Linux: `temino-<version>-linux-x86_64.tar.gz` (x86_64), `temino-<version>-linux-arm64.tar.gz` (ARM64). Haiku: the `.hpkg` for your system.
+```
 
 ## Analytics
 

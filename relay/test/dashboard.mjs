@@ -13,7 +13,7 @@ const records = [
 ];
 const aggregates = { "2026-11-19": { launches: 3, active_minutes: 120 }, "2026-11-12": { launches: 9 } };
 const releases = [
-  { tag: "v0.3.6", date: "2026-11-16T00:00:00Z", assets: [{ name: "Temino-0.3.6-macos-arm64.dmg", count: 4 }, { name: "temino-0.3.6-1-arm64.hpkg", count: 1 }] },
+  { tag: "v0.3.6", date: "2026-11-16T00:00:00Z", assets: [{ name: "temino-0.3.6-macos-arm64.dmg", count: 4 }, { name: "temino-0.3.6-1-arm64.hpkg", count: 1 }] },
   { tag: "v0.3.7", date: "2026-11-20T00:00:00Z", assets: [{ name: "temino-0.3.7-linux-x86_64.tar.gz", count: 2 }] },
 ];
 const s = buildStats(records, aggregates, releases, today);
@@ -32,6 +32,9 @@ assert.equal(s.downloads.latest.tag, "v0.3.7");
 assert.deepEqual(s.downloads.byPlatform, { "macOS Apple silicon": 4, "Haiku arm64": 1, "Linux x86_64": 2 });
 assert.equal(buildStats([], {}, null, today).downloads, null);
 
+assert.equal(platformOf("temino-0.3.9-macos-x86_64.dmg"), "macOS Intel");
+assert.equal(platformOf("temino-0.3.9-linux-arm64.tar.gz"), "Linux arm64");
+// Releases up to 0.3.8 used these names.
 assert.equal(platformOf("Temino-0.3.7-macos-x86_64.dmg"), "macOS Intel");
 assert.equal(platformOf("temino-0.3.7-linux-aarch64.tar.gz"), "Linux arm64");
 assert.equal(platformOf("temino-0.3.7-1-x86_64.hpkg"), "Haiku x86_64");
