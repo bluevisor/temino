@@ -172,21 +172,46 @@ impl App {
             self.dirty = true;
         }
     }
-    /// One continuous title bar across the window, with the active tab's
-    /// summary centered and room reserved for AppKit's traffic lights.
+    /// One continuous title bar across the window: AppKit's traffic lights
+    /// and the sidebar's collapse button at the left, the active tab's
+    /// summary centered, the account button at the right.
     pub(super) fn draw_titlebar(&mut self) {
         let top = self.top();
         if top <= 0.0 {
             return;
         }
         let summary = self.tabs.get(self.active).and_then(|tab| tab.ai_title.summary.clone());
-        let Self { scene, ctx, title, .. } = self;
+        let sidebar = self.strip == TabStrip::Left && self.tab_list_visible();
+        let menu_open = self.tab_menu.as_ref().is_some_and(|menu| menu.kind == MenuKind::Account);
+        let (mx, my) = self.mouse;
+        let Self { scene, ctx, title, collapse_hit, account_hit, .. } = self;
         let Ctx { text, theme, .. } = ctx;
         scene.fill(Rect::new(0.0, 0.0, self.width, top), theme.panel(SURFACE_LIFT / 2.0));
         scene.fill(Rect::new(0.0, top - 1.0, self.width, 1.0), theme.divider);
         // Fixed in points, like the native controls, even when zoomed.
-        // Symmetric insets keep the title at the window's true center.
-        let lights = 84.0 / self.zoom;
+        let pt = 1.0 / self.zoom;
+        let (w, h) = (28.0 * pt, 26.0 * pt);
+        let y = ((top - h) / 2.0).round();
+        if sidebar {
+            // Just right of the traffic lights, which end 68 points in.
+            let collapse = Rect::new(76.0 * pt, y, w, h);
+            let over = collapse.contains(mx, my);
+            if over {
+                scene.quad(Quad::new(collapse, theme.panel(HOVER_LIFT)).radius(6.0));
+            }
+            draw_sidebar_icon(scene, collapse, if over { theme.text_dim } else { theme.text_faint });
+            *collapse_hit = collapse;
+        }
+        let account = Rect::new(self.width - 10.0 * pt - w, y, w, h);
+        if account.contains(mx, my) || menu_open {
+            scene.quad(Quad::new(account, theme.panel(HOVER_LIFT)).radius(6.0));
+        }
+        let face = Rect::new(account.x + 4.0 * pt, account.y + 3.0 * pt, 20.0 * pt, 20.0 * pt);
+        draw_account_face(scene, text, theme, face, account_info().as_ref());
+        *account_hit = account;
+        // Symmetric insets, clear of the buttons on both sides, keep the
+        // title at the window's true center.
+        let lights = 116.0 * pt;
         let font = 14.0 / self.zoom;
         let room = (self.width - 2.0 * lights).max(0.0);
         let line = summary.map(|summary| format!("✦ {summary}"));
@@ -515,9 +540,19 @@ impl App {
             theme.divider
         };
         self.scene.fill(Rect::new(area.right() - 1.0, area.y, 1.0, area.h), edge);
-        // The rows and the new-tab row scroll, above the foot's buttons.
+        // The rows and the new-tab row scroll. Where there's a title bar
+        // (macOS) the account and collapse buttons are in it
+        // (draw_titlebar) and the list runs to the bottom; elsewhere
+        // they sit in a foot under it.
+        let titlebar = self.top() > 0.0;
         let foot = area.bottom() - 34.0;
-        let list_bottom = if self.compact { foot - 30.0 } else { foot } - 6.0;
+        let list_bottom = if titlebar {
+            area.bottom() - 4.0
+        } else if self.compact {
+            foot - 36.0
+        } else {
+            foot - 6.0
+        };
         let list = Rect::new(0.0, area.y, area.w - 1.0, (list_bottom - area.y).max(0.0));
         let heights: Vec<f32> = tabs.iter().map(|tab| sidebar_row_height(tab, self.compact)).collect();
         let content = 8.0 + heights.iter().map(|h| h + 4.0).sum::<f32>() + SIDEBAR_ROW + 4.0;
@@ -592,7 +627,6 @@ impl App {
             self.draw_pane_lines(index, tab, Rect::new(rect.x, below + meta + 2.0, rect.w, extra));
             y += row.h + 4.0;
         }
-        let menu_open = self.tab_menu.as_ref().is_some_and(|menu| menu.kind == MenuKind::Account);
         let Self { scene, ctx, new_tab_hit, .. } = self;
         let Ctx { text, theme, .. } = ctx;
         let plus = Rect::new(6.0, y, area.w - 13.0, SIDEBAR_ROW);
@@ -632,7 +666,7 @@ impl App {
         }
         self.pane_hits.retain(|(rect, ..)| rect.h > 0.0);
         let Self { scene, ctx, .. } = self;
-        let Ctx { text, theme, .. } = ctx;
+        let theme = &ctx.theme;
         // A thin thumb on the right edge says there's more to scroll to.
         if self.sidebar_scroll_max > 0.0 {
             let track = Rect::new(list.right() - 5.0, list.y + 4.0, 3.0, (list.h - 8.0).max(0.0));
@@ -641,10 +675,20 @@ impl App {
             scene.quad(Quad::new(Rect::new(track.x, at, track.w, h), theme.text_faint.alpha(0.45)).radius(1.5));
         }
         scene.pop_clip();
+        if !titlebar {
+            self.draw_sidebar_foot(area, foot);
+        }
+        self.draw_tab_hint(tabs);
+    }
+    /// The sidebar's foot, where there's no title bar to hold its buttons:
+    /// the account button in the corner, and the button that collapses
+    /// to compact at the other end (above it when compact, as it expands
+    /// back).
+    fn draw_sidebar_foot(&mut self, area: Rect, foot: f32) {
+        let menu_open = self.tab_menu.as_ref().is_some_and(|menu| menu.kind == MenuKind::Account);
+        let Self { scene, ctx, .. } = self;
+        let Ctx { text, theme, .. } = ctx;
         scene.push_clip(Rect::new(0.0, area.y, area.w - 1.0, area.h));
-        // The foot: the account button in the corner, and the button
-        // that collapses to compact at the other end (above it when
-        // compact, as it expands back).
         let (account, collapse) = if self.compact {
             let x = (area.w - 1.0 - 28.0) / 2.0;
             (Rect::new(x, foot, 28.0, 26.0), Rect::new(x, foot - 30.0, 28.0, 26.0))
@@ -664,7 +708,6 @@ impl App {
         draw_sidebar_icon(scene, collapse, if over { theme.text_dim } else { theme.text_faint });
         self.collapse_hit = collapse;
         scene.pop_clip();
-        self.draw_tab_hint(tabs);
     }
     /// A sidebar row's line under its title, lined up with it: how many
     /// panes, and the mark's chip.

@@ -879,7 +879,8 @@ impl App {
             let menu = std::env::var("TEMINO_MENU_TEST").unwrap_or_default();
             let kind = match menu.as_str() {
                 "account" if self.account_hit.w > 0.0 => {
-                    Some((MenuKind::Account, self.account_hit.x, self.account_hit.y - 6.0))
+                    let (x, y) = self.account_menu_at();
+                    Some((MenuKind::Account, x, y))
                 }
                 "tab" => self.tab_hits.first().map(|(row, _)| (MenuKind::Tab, row.x + 40.0, row.bottom() - 6.0)),
                 "pane" => Some((MenuKind::Pane, self.width * 0.5, self.height * 0.3)),

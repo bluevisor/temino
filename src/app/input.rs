@@ -416,6 +416,18 @@ impl App {
         if let Some(offer) = self.update.as_mut().filter(|offer| offer.open && !offer.installing) {
             offer.open = false;
         }
+        // The sidebar's collapse button and the account button: in the
+        // title bar on macOS, else at the sidebar's foot.
+        if self.collapse_hit.contains(x, y) {
+            self.set_compact(!self.compact);
+            return;
+        }
+        if self.account_hit.contains(x, y) {
+            let (x, y) = self.account_menu_at();
+            self.tab_menu = Some(TabMenu { tab: self.active, x, y, kind: MenuKind::Account, opened: Instant::now() });
+            self.dirty = true;
+            return;
+        }
         if self.sidebar_edge().contains(x, y) {
             self.pointer = Pointer::Sidebar;
             return;
@@ -462,22 +474,6 @@ impl App {
             return;
         }
         if self.tab_area().contains(x, y) {
-            if self.collapse_hit.contains(x, y) {
-                self.set_compact(!self.compact);
-                return;
-            }
-            if self.account_hit.contains(x, y) {
-                let hit = self.account_hit;
-                self.tab_menu = Some(TabMenu {
-                    tab: self.active,
-                    x: hit.x,
-                    y: hit.y - 6.0,
-                    kind: MenuKind::Account,
-                    opened: Instant::now(),
-                });
-                self.dirty = true;
-                return;
-            }
             if let Some(&(_, index)) = self.close_hits.iter().find(|(r, _)| r.contains(x, y)) {
                 self.close_tab(index);
             } else if let Some(&(_, index)) = self.tab_hits.iter().find(|(r, _)| r.contains(x, y)) {
@@ -557,7 +553,10 @@ impl App {
     }
     pub(super) fn mouse_moved(&mut self, x: f32, y: f32, pressed: i32) {
         let edge_hover = |px, py| {
-            self.sidebar_edge().contains(px, py) || self.dividers.iter().any(|d| d.grab_area().contains(px, py))
+            self.sidebar_edge().contains(px, py)
+                || self.dividers.iter().any(|d| d.grab_area().contains(px, py))
+                || self.collapse_hit.contains(px, py)
+                || self.account_hit.contains(px, py)
         };
         if edge_hover(self.mouse.0, self.mouse.1) || edge_hover(x, y) {
             self.dirty = true;

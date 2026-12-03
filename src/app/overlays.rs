@@ -18,7 +18,9 @@ impl App {
     /// The open menu, fading in as it settles into place: down from the
     /// click, or up from the account button.
     pub(super) fn draw_tab_menu(&mut self) {
-        let Some((opened, up)) = self.tab_menu.as_ref().map(|menu| (menu.opened, menu.kind == MenuKind::Account))
+        let account_up = !self.account_menu_down();
+        let Some((opened, up)) =
+            self.tab_menu.as_ref().map(|menu| (menu.opened, menu.kind == MenuKind::Account && account_up))
         else {
             self.menu_hits.clear();
             self.menu_rect = Rect::default();
@@ -131,9 +133,25 @@ impl App {
         *menu_rect = rect;
     }
     /// The focused pane's menu: Copy, Paste, Clear, the splits, Close.
-    /// The account menu, opening up from its button: who's signed in (to
+    /// Whether the account menu drops down from its button (in the title
+    /// bar) rather than rising from it (at the sidebar's foot).
+    pub(super) fn account_menu_down(&self) -> bool {
+        self.account_hit.y < self.top()
+    }
+    /// Where the account menu opens: under its button in the title bar,
+    /// its right edge with the button's; over it at the sidebar's foot.
+    pub(super) fn account_menu_at(&self) -> (f32, f32) {
+        let hit = self.account_hit;
+        if self.account_menu_down() {
+            (hit.right() - MENU_WIDTH, hit.bottom() + 6.0)
+        } else {
+            (hit.x, hit.y - 6.0)
+        }
+    }
+    /// The account menu, opening from its button: who's signed in (to
     /// Settings ▸ Remote Control), Settings, and signing in or out.
     pub(super) fn draw_account_menu(&mut self) {
+        let down = self.account_menu_down();
         let Some(menu) = &self.tab_menu else { return };
         let who = account_info();
         let profile = 46.0;
@@ -145,7 +163,7 @@ impl App {
             h += MENU_ROW;
         }
         let x = menu.x.min(self.width - MENU_WIDTH - 8.0).max(4.0);
-        let y = (menu.y - h).max(4.0);
+        let y = if down { menu.y.min(self.height - h - 8.0).max(4.0) } else { (menu.y - h).max(4.0) };
         let rect = Rect::new(x, y, MENU_WIDTH, h);
         let (mx, my) = self.mouse;
         let Self { scene, ctx, menu_hits, menu_rect, .. } = self;
