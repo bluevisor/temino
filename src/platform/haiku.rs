@@ -167,6 +167,7 @@ extern "C" fn on_event(raw: *const RawEvent, context: *mut c_void) {
                 UiEvent::Preedit(text)
             }
         }
+        14 => UiEvent::Redraw,
         _ => return,
     };
     let _ = sender.send(Msg::Ui(event));

@@ -165,6 +165,10 @@ pub enum UiEvent {
     /// Settings ▸ Shell picked this entry of `shells::KINDS` (Haiku's menu).
     #[allow(dead_code)]
     Shell(usize),
+    /// The window lost some of its picture and has no copy of it: draw the
+    /// frame again (Haiku, when frames go straight to the screen).
+    #[allow(dead_code)]
+    Redraw,
 }
 
 /// Mouse button bits, as Haiku numbers them.

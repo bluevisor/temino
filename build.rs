@@ -1,5 +1,7 @@
 fn main() {
-    println!("cargo:rerun-if-changed=src/haiku/shim.cpp");
+    for file in ["src/haiku/shim.cpp", "src/haiku/direct.cpp", "src/haiku/direct.h", "src/haiku/pty.cpp"] {
+        println!("cargo:rerun-if-changed={file}");
+    }
     for file in
         ["src/macos/shim.m", "src/macos/viewer.m", "src/macos/opener.m", "src/macos/notify.m", "src/macos/shim.h"]
     {
@@ -37,8 +39,12 @@ fn main() {
     cc::Build::new()
         .cpp(true)
         .file("src/haiku/shim.cpp")
+        .file("src/haiku/direct.cpp")
+        .file("src/haiku/pty.cpp")
         .flag("-std=c++17")
         .flag_if_supported("-Wno-unused-parameter")
         .compile("temino_shim");
     println!("cargo:rustc-link-lib=be");
+    // BDirectWindow lives in the Game Kit.
+    println!("cargo:rustc-link-lib=game");
 }
