@@ -78,6 +78,45 @@ impl Node {
         }
     }
 
+    /// Gives every pane in the row or stack that the split at `path`
+    /// belongs to the same share of it. Splits nested the same way make one
+    /// row (three stacked panes are two splits), so the whole run evens out
+    /// whichever of its dividers was picked; a split the other way inside
+    /// it counts as one slot and keeps its own ratio.
+    pub(super) fn even_out(&mut self, path: &[bool]) {
+        // The run starts at the outermost split that reaches the picked one
+        // through splits of the same axis only.
+        let (mut top, mut node) = (0, &*self);
+        let mut axes = Vec::with_capacity(path.len() + 1);
+        for depth in 0..=path.len() {
+            let Node::Split { axis, first, second, .. } = node else { return };
+            if axes.last().is_some_and(|last| last != axis) {
+                top = depth;
+            }
+            axes.push(*axis);
+            if let Some(&side) = path.get(depth) {
+                node = if side { second } else { first };
+            }
+        }
+        let Some(&axis) = axes.last() else { return };
+        if let Some(run) = self.at_path(&path[..top]) {
+            run.share_evenly(axis);
+        }
+    }
+
+    /// Sets the ratios of this run of `axis` splits so each slot gets the
+    /// same room, and returns how many slots it holds.
+    fn share_evenly(&mut self, axis: Axis) -> usize {
+        match self {
+            Node::Split { axis: own, ratio, first, second } if *own == axis => {
+                let (before, after) = (first.share_evenly(axis), second.share_evenly(axis));
+                *ratio = before as f32 / (before + after) as f32;
+                before + after
+            }
+            _ => 1,
+        }
+    }
+
     pub(super) fn at_path(&mut self, path: &[bool]) -> Option<&mut Node> {
         match path.split_first() {
             None => Some(self),
@@ -640,6 +679,58 @@ mod tests {
         assert!(matches!(root.at_path(&[false]), Some(Node::Leaf(1))));
         assert!(matches!(root.at_path(&[true, true]), Some(Node::Leaf(3))));
         assert!(root.at_path(&[false, true]).is_none());
+    }
+
+    #[test]
+    fn evening_out_centers_the_divider_between_two_panes() {
+        let mut root = split(Axis::Row, 0.2, Node::Leaf(1), Node::Leaf(2));
+        root.even_out(&[]);
+        assert_eq!(shape(&root), "R(1,2)");
+        // A split the other way inside it is one slot, and keeps its ratio.
+        let mut root = split(Axis::Row, 0.2, Node::Leaf(1), split(Axis::Column, 0.7, Node::Leaf(2), Node::Leaf(3)));
+        root.even_out(&[]);
+        assert_eq!(shape(&root), "R(1,C0.7(2,3))");
+        // And its own divider evens out only its two panes.
+        let mut root = split(Axis::Row, 0.2, Node::Leaf(1), split(Axis::Column, 0.7, Node::Leaf(2), Node::Leaf(3)));
+        root.even_out(&[true]);
+        assert_eq!(shape(&root), "R0.2(1,C(2,3))");
+        // A path that leads to a pane, or nowhere, changes nothing.
+        root.even_out(&[false]);
+        root.even_out(&[true, true, false]);
+        assert_eq!(shape(&root), "R0.2(1,C(2,3))");
+    }
+
+    #[test]
+    fn evening_out_gives_every_pane_in_a_stack_the_same_height() {
+        let rect = Rect::new(0.0, 0.0, 800.0, 902.0);
+        // Three stacked panes, nested either way, from either divider.
+        let stack = |a, b| split(Axis::Column, 0.1, a, b);
+        for inner in [true, false] {
+            for path in [vec![], vec![inner]] {
+                let mut root = if inner {
+                    split(Axis::Column, 0.8, Node::Leaf(1), stack(Node::Leaf(2), Node::Leaf(3)))
+                } else {
+                    split(Axis::Column, 0.8, stack(Node::Leaf(1), Node::Leaf(2)), Node::Leaf(3))
+                };
+                root.even_out(&path);
+                let (panes, _) = lay_out(&root, rect);
+                let heights: Vec<f32> = panes.iter().map(|(_, r)| r.h).collect();
+                assert_eq!(heights, [300.0, 300.0, 300.0], "{} from {path:?}", shape(&root));
+            }
+        }
+        // Four in a row with a stack in the middle: the row's panes share
+        // the width, the stack keeps its own split.
+        let mut root = split(
+            Axis::Row,
+            0.3,
+            split(Axis::Row, 0.9, Node::Leaf(1), split(Axis::Column, 0.25, Node::Leaf(2), Node::Leaf(3))),
+            split(Axis::Row, 0.6, Node::Leaf(4), Node::Leaf(5)),
+        );
+        root.even_out(&[true]);
+        assert_eq!(shape(&root), "R(R(1,C0.25(2,3)),R(4,5))");
+        let (panes, _) = lay_out(&root, Rect::new(0.0, 0.0, 1203.0, 600.0));
+        let widths: Vec<f32> = panes.iter().map(|(_, r)| r.w).collect();
+        assert_eq!(widths, [300.0, 300.0, 300.0, 300.0, 300.0]);
     }
 
     #[test]
