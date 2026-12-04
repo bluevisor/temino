@@ -498,6 +498,14 @@ impl App {
             return;
         }
         if let Some(divider) = self.dividers.iter().find(|d| d.grab_area().contains(x, y)) {
+            // A double click gives the panes it sits between the same room:
+            // two panes meet in the middle, three in a row get a third each.
+            if clicks >= 2 {
+                let path = divider.path.clone();
+                self.tabs[self.active].root.even_out(&path);
+                self.relayout();
+                return;
+            }
             self.pointer = Pointer::Divider(divider.clone());
             return;
         }

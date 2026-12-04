@@ -53,8 +53,9 @@ Download the latest from [Releases](https://github.com/bluevisor/temino/releases
 - **Any monospaced font.** Settings ▸ Text ▸ Font steps through the ones
   installed; JetBrains Mono is built in.
 - **Tabs and splits.** Each tab holds a tree of panes split side by side or
-  stacked; drag a divider to resize, zoom one pane to fill the tab, and new
-  panes start in the current pane's directory. Tabs are listed down the left
+  stacked; drag a divider to resize or double-click it to give the panes
+  equal room, zoom one pane to fill the tab, and new panes start in the
+  current pane's directory. Tabs are listed down the left
   side once there is a second one, or across the top (Settings, or
   `TEMINO_TABS=top`).
 - **Search the scrollback.** Cmd+F searches every block's output as you
@@ -163,6 +164,7 @@ macOS, Ctrl+Shift (or Super) on Linux.
 | Cmd+N, Cmd+T | new window (its tab opens where you are), new tab |
 | Cmd+D / Cmd+E / Cmd+Shift+E | split the pane right / down / up |
 | Option while dragging a divider | turn the split: side by side ↔ stacked |
+| Double-click a divider | give the panes in that row or stack the same size |
 | Cmd+W, Cmd+Q | close the pane (its tab with its last pane, the window with its last tab), quit |
 | Cmd+[ / Cmd+], Cmd+Option+arrows | previous / next pane, the pane in that direction |
 | Cmd+\` / Cmd+Shift+\` | the agent waiting on you longest / most recently; with none, the pane you were in before |
