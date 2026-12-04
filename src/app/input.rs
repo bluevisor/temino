@@ -17,6 +17,8 @@ impl App {
                 self.set_zoom(self.zoom, false);
             }
             UiEvent::Modifiers(mods) => self.modifiers_changed(mods),
+            // Every event draws a frame; this one asks for nothing else.
+            UiEvent::Redraw => {}
             UiEvent::Focus(focused) => {
                 let now = Instant::now();
                 self.focused = focused;
