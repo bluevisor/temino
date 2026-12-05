@@ -47,6 +47,7 @@ mod tabs;
 #[cfg(test)]
 mod tests;
 mod theme_edit;
+mod timers;
 mod zen;
 use chrome::*;
 use layout::*;
@@ -884,116 +885,6 @@ impl App {
             }
         }
         self.update_title();
-    }
-
-    fn tick(&mut self) {
-        let now = Instant::now();
-        // A whole minute of the window in use (analytics' gauge; the
-        // primary window only, and bump itself checks consent).
-        if self.primary && now.duration_since(self.active_at) >= Duration::from_secs(60) {
-            self.active_at = now;
-            crate::analytics::bump(crate::analytics::Counter::ActiveMinutes);
-        }
-        if self.primary && now >= self.daily_at {
-            self.daily_at = now + DAILY_CHECK_EVERY;
-            crate::update::check(self.ctx.sender.clone(), false);
-            crate::analytics::ping();
-        }
-        for pane in &mut self.panes {
-            if pane.tick(now) {
-                self.dirty = true;
-            }
-        }
-        if self.ctx.toast.as_ref().is_some_and(|(_, at)| now >= *at) {
-            self.ctx.toast = None;
-            self.dirty = true;
-        }
-        if self.animation_at.is_some_and(|at| now >= at) {
-            self.dirty = true;
-        }
-        if remote::watched() && now >= self.remote_at {
-            self.remote_at = now + REMOTE_EVERY;
-            let (state, lines) = self.remote_state();
-            remote::publish(platform::window_no(), state, lines);
-        }
-        if self.open_test.as_ref().is_some_and(|(at, _)| now >= *at) {
-            let (_, link) = self.open_test.take().unwrap();
-            if let Some(id) = self.focused_id() {
-                self.open_link(id, link);
-            }
-            self.dirty = true;
-        }
-        if self.type_test.as_ref().is_some_and(|(at, _)| now >= *at) {
-            let (_, mut commands) = self.type_test.take().unwrap();
-            if let Some(command) = commands.pop() {
-                self.type_text(command.as_bytes());
-                if !commands.is_empty() {
-                    self.type_text(b"\r");
-                    self.type_test = Some((now + Duration::from_secs(1), commands));
-                }
-            }
-            self.dirty = true;
-        }
-        if self.ask_test.as_ref().is_some_and(|(at, _)| now >= *at) {
-            let (_, request) = self.ask_test.take().unwrap();
-            let id = self.focused_id();
-            if let Some(pane) = self.panes.iter_mut().find(|p| Some(p.id) == id) {
-                pane.ask_test(&mut self.ctx, &request);
-            }
-            self.dirty = true;
-        }
-        if self.recap_test.is_some_and(|at| now >= at) {
-            self.recap_test = None;
-            // With TEMINO_MENU_TEST=account, the account menu instead; with
-            // tab or pane, that menu; with settings, the Settings tab.
-            let menu = std::env::var("TEMINO_MENU_TEST").unwrap_or_default();
-            let kind = match menu.as_str() {
-                "account" if self.hits.account_hit.w > 0.0 => {
-                    let (x, y) = self.account_menu_at();
-                    Some((MenuKind::Account, x, y))
-                }
-                "tab" => self.hits.tab_hits.first().map(|(row, _)| (MenuKind::Tab, row.x + 40.0, row.bottom() - 6.0)),
-                "pane" => Some((MenuKind::Pane, self.width * 0.5, self.height * 0.3)),
-                _ => None,
-            };
-            if let Some((kind, x, y)) = kind {
-                self.open_modal(Modal::Menu(TabMenu { tab: self.tabs.active_id(), x, y, kind, opened: now }));
-                self.dirty = true;
-                return;
-            }
-            if menu == "settings" {
-                self.open_settings();
-                self.dirty = true;
-                return;
-            }
-            if let Some(id) = self.focused_id() {
-                // With TEMINO_FIND_TEST=<query>, the search bar instead.
-                let find = std::env::var("TEMINO_FIND_TEST").ok();
-                let note = self.mark_note(id, now);
-                if let Some(pane) = self.pane(id) {
-                    match find {
-                        Some(query) => pane.find_test(&query),
-                        None => pane.focus_gained(now, None, note),
-                    }
-                }
-            }
-            self.dirty = true;
-        }
-    }
-
-    fn next_wakeup(&self) -> Option<Instant> {
-        let mut times: Vec<Option<Instant>> = self.panes.iter().map(Pane::next_wakeup).collect();
-        times.push(self.animation_at);
-        times.push(self.recap_test);
-        times.push(self.open_test.as_ref().map(|(at, _)| *at));
-        times.push(self.ask_test.as_ref().map(|(at, _)| *at));
-        times.push(self.type_test.as_ref().map(|(at, _)| *at));
-        times.push(self.ctx.toast.as_ref().map(|(_, at)| *at));
-        times.push(remote::watched().then_some(self.remote_at));
-        // Idle, the loop sleeps till the next of these: the daily check
-        // has to be one, or a quiet window would never get to it.
-        times.push(self.primary.then_some(self.daily_at));
-        times.into_iter().flatten().min()
     }
 
     fn update_title(&mut self) {

@@ -8,6 +8,7 @@
 //! tabs, so nothing is saved, checked for updates or sent anywhere.
 
 use super::persist::{key_name, pane_history_dir, resume_path, sessions_dir, tabs_path};
+use super::timers::Timer;
 use super::*;
 use std::sync::mpsc;
 
@@ -442,4 +443,27 @@ fn settings_waiting_for_a_shortcut_takes_the_next_key_and_escape_stops_it() {
     let at = window.row(window.tabs[0].id);
     window.press(at, buttons::PRIMARY);
     assert_eq!(window.recording_action(), None);
+}
+
+/// The loop sleeps until `next_wakeup`: whatever is running has to be in
+/// it, or it's acted on only when something else happens to wake the loop.
+#[test]
+fn the_window_wakes_for_every_timer_thats_running_and_no_later() {
+    let mut window = window(1);
+    window.ctx.show_toast("saved");
+    window.animation_at = Some(Instant::now() + Duration::from_secs(5));
+    window.recap_test = Some(Instant::now() + Duration::from_secs(7));
+    let wake = window.next_wakeup().expect("a wakeup");
+    for timer in [Timer::Toast, Timer::Animation, Timer::RecapTest] {
+        let at = window.timer_at(timer).unwrap_or_else(|| panic!("{timer:?} isn't running"));
+        assert!(wake <= at, "{timer:?}");
+    }
+    // A window that doesn't keep the tabs leaves the daily checks alone.
+    assert_eq!(window.timer_at(Timer::Daily), None);
+    // Come due, the toast goes away and stops asking for a wakeup.
+    window.ctx.toast.as_mut().unwrap().1 = Instant::now();
+    window.dirty = false;
+    window.tick();
+    assert!(window.ctx.toast.is_none() && window.dirty);
+    assert_eq!(window.timer_at(Timer::Toast), None);
 }
