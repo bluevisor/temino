@@ -247,15 +247,15 @@ impl App {
                     true
                 }
                 (_, Some('i')) if key.shift() => {
-                    self.toggle_mark(self.active, Mark::Important);
+                    self.toggle_mark(self.tabs.active(), Mark::Important);
                     true
                 }
                 (_, Some('l')) if key.shift() => {
-                    self.toggle_mark(self.active, Mark::Later);
+                    self.toggle_mark(self.tabs.active(), Mark::Later);
                     true
                 }
                 (_, Some('l')) => {
-                    self.toggle_mark(self.active, Mark::Waiting);
+                    self.toggle_mark(self.tabs.active(), Mark::Waiting);
                     true
                 }
                 (_, Some('i')) => {
@@ -351,7 +351,7 @@ impl App {
         }
         let Some(id) = self.focused_id() else { return };
         // Typing in a tab set aside means it's being dealt with.
-        if let Some(tab) = self.tabs.get_mut(self.active).filter(|tab| tab.mark.is_some_and(Mark::aside)) {
+        if let Some(tab) = self.tabs.current_mut().filter(|tab| tab.mark.is_some_and(Mark::aside)) {
             tab.mark = None;
             self.save_tabs();
         }
@@ -427,7 +427,7 @@ impl App {
         if self.account_hit.contains(x, y) {
             let (x, y) = self.account_menu_at();
             self.tab_menu =
-                Some(TabMenu { tab: self.active_tab_id(), x, y, kind: MenuKind::Account, opened: Instant::now() });
+                Some(TabMenu { tab: self.tabs.active_id(), x, y, kind: MenuKind::Account, opened: Instant::now() });
             self.dirty = true;
             return;
         }
@@ -461,11 +461,11 @@ impl App {
         // any more, and a press on where it was does nothing.
         let pane_hit = self.pane_hits.iter().find(|(r, _, _)| r.contains(x, y)).copied();
         if let Some((_, tab_id, id)) = pane_hit {
-            let Some(tab) = self.tab_index(tab_id).filter(|&tab| self.tabs[tab].root.contains(id)) else { return };
+            let Some(tab) = self.tabs.index_of(tab_id).filter(|&tab| self.tabs[tab].root.contains(id)) else { return };
             // A pane's line in the extended sidebar, or its agent header:
             // go to that pane. A right click on the line is the tab's, as
             // on the rest of its row: its menu.
-            if tab != self.active {
+            if tab != self.tabs.active() {
                 self.switch_tab(tab);
             }
             if self.focused_id() != Some(id) {
@@ -482,11 +482,11 @@ impl App {
         }
         if self.tab_area().contains(x, y) {
             if let Some(&(_, tab)) = self.close_hits.iter().find(|(r, _)| r.contains(x, y)) {
-                if let Some(index) = self.tab_index(tab) {
+                if let Some(index) = self.tabs.index_of(tab) {
                     self.close_tab(index);
                 }
             } else if let Some(&(_, tab)) = self.tab_hits.iter().find(|(r, _)| r.contains(x, y)) {
-                let Some(index) = self.tab_index(tab) else { return };
+                let Some(index) = self.tabs.index_of(tab) else { return };
                 if secondary {
                     // The tab's menu opens at the pointer.
                     self.open_tab_menu(index, x, y + 2.0);
@@ -510,7 +510,7 @@ impl App {
             // two panes meet in the middle, three in a row get a third each.
             if clicks >= 2 {
                 let path = divider.path.clone();
-                self.tabs[self.active].root.even_out(&path);
+                self.tabs.active_mut().root.even_out(&path);
                 self.relayout();
                 return;
             }
@@ -535,7 +535,7 @@ impl App {
         if secondary && !(reports && mods & platform::mods::SHIFT == 0) {
             self.finish_rename();
             self.tab_menu =
-                Some(TabMenu { tab: self.active_tab_id(), x, y, kind: MenuKind::Pane, opened: Instant::now() });
+                Some(TabMenu { tab: self.tabs.active_id(), x, y, kind: MenuKind::Pane, opened: Instant::now() });
             return;
         }
         self.pointer = Pointer::Pane(id);
@@ -561,7 +561,7 @@ impl App {
         let axis = if divider.axis == Axis::Row { Axis::Column } else { Axis::Row };
         divider.axis = axis;
         let path = divider.path.clone();
-        if let Some(Node::Split { axis: a, .. }) = self.tabs[self.active].root.at_path(&path) {
+        if let Some(Node::Split { axis: a, .. }) = self.tabs.active_mut().root.at_path(&path) {
             *a = axis;
         }
         self.set_cursor(if axis == Axis::Row { Cursor::ResizeColumn } else { Cursor::ResizeRow });
@@ -598,7 +598,7 @@ impl App {
         if let Pointer::Tab { tab, x: x0, y: y0, dragging } = self.pointer {
             // The tab pressed on may have closed under the press (its shell
             // exited, a phone closed it): then there's nothing to drag.
-            let index = self.tab_index(tab);
+            let index = self.tabs.index_of(tab);
             if pressed == 0 || index.is_none() {
                 self.pointer = Pointer::Idle;
             } else if let Some(index) = index {
@@ -638,7 +638,7 @@ impl App {
                 let low = (MIN_PANE / extent).min(0.5);
                 let ratio = ratio.clamp(low, 1.0 - low);
                 let ratio = if ((ratio - 0.5) * extent).abs() < MIDDLE_SNAP { 0.5 } else { ratio };
-                let tab = &mut self.tabs[self.active];
+                let tab = self.tabs.active_mut();
                 if let Some(Node::Split { ratio: r, .. }) = tab.root.at_path(&divider.path) {
                     *r = ratio;
                 }

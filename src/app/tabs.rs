@@ -107,18 +107,6 @@ fn numbered_rows(leaves: &[Vec<u64>], by_pane: bool) -> Vec<(usize, Option<u64>)
 }
 
 impl App {
-    pub(super) fn new_tab_id(&mut self) -> TabId {
-        self.next_tab += 1;
-        TabId(self.next_tab - 1)
-    }
-    /// Where tab `id` is in the list now, if it's still open.
-    pub(super) fn tab_index(&self, id: TabId) -> Option<usize> {
-        self.tabs.iter().position(|tab| tab.id == id)
-    }
-    /// The current tab's id (no tab's, in the moment a window has none).
-    pub(super) fn active_tab_id(&self) -> TabId {
-        self.tabs.get(self.active).map_or(TabId(0), |tab| tab.id)
-    }
     pub(super) fn close_tab(&mut self, index: usize) {
         if index >= self.tabs.len() {
             return;
@@ -131,18 +119,24 @@ impl App {
         }
     }
     pub(super) fn switch_tab(&mut self, index: usize) {
+        let before = self.focused_id();
+        self.show_tab(index, before, self.tabs.active());
+    }
+    /// Makes the tab at `index` the one showing. `before` is the pane that
+    /// had focus and `was` the place of the tab that showed, both as they
+    /// were before whatever led here (a tab closing, say) changed them.
+    pub(super) fn show_tab(&mut self, index: usize, before: Option<u64>, was: usize) {
         if index >= self.tabs.len() {
             return;
         }
-        let before = self.focused_id();
         if self.tabs[index].focus == SETTINGS && before != Some(SETTINGS) {
             self.settings_from = before;
         }
-        if index != self.active {
-            self.tabs[index].ai_title.recheck = true;
+        if index != was {
+            self.titles.entry(self.tabs[index].id).or_default().recheck = true;
             self.dirty = true;
         }
-        self.active = index;
+        self.tabs.select(index);
         self.relayout();
         self.focus_moved(before);
     }
@@ -177,7 +171,7 @@ impl App {
         };
         self.tab_digits = Some((number, now));
         match rows.get(number - 1) {
-            Some(&(index, Some(id))) if index == self.active => self.set_focus(id),
+            Some(&(index, Some(id))) if index == self.tabs.active() => self.set_focus(id),
             Some(&(index, pane)) => {
                 if let Some(id) = pane {
                     self.tabs[index].focus = id;
@@ -210,7 +204,7 @@ impl App {
     pub(super) fn step_tab(&mut self, delta: i32) {
         let n = self.tabs.len() as i32;
         if n > 1 {
-            self.switch_tab((self.active as i32 + delta).rem_euclid(n) as usize);
+            self.switch_tab((self.tabs.active() as i32 + delta).rem_euclid(n) as usize);
         }
     }
     /// Moves tab `from` to position `to` in the list; the active tab stays active.
@@ -256,29 +250,27 @@ impl App {
         })
     }
     pub(super) fn move_tab(&mut self, from: usize, to: usize) {
-        if from >= self.tabs.len() || to >= self.tabs.len() {
+        if !self.tabs.move_to(from, to) {
             return;
         }
-        let tab = self.tabs.remove(from);
-        self.tabs.insert(to, tab);
         // Every tab between the two ends moved; each slides over from where
         // it shows now.
         let now = Instant::now();
-        for tab in &mut self.tabs[from.min(to)..=from.max(to)] {
-            tab.slide = tab.shown.map(|at| (at, now));
+        for tab in self.tabs.iter().take(from.max(to) + 1).skip(from.min(to)) {
+            let slide = self.slides.entry(tab.id).or_default();
+            slide.from = slide.shown.map(|at| (at, now));
         }
-        // The current tab stays current; whatever else points at a tab
-        // holds its id, which doesn't move.
-        self.active = moved_place(self.active, from, to);
     }
     /// Opens `tab` just after the current one, the tabs below sliding down
     /// to make room, and switches to it.
     pub(super) fn open_tab(&mut self, tab: Tab) {
-        let at = (self.active + 1).min(self.tabs.len());
-        self.tabs.push(tab);
-        let last = self.tabs.len() - 1;
-        if at < last {
-            self.move_tab(last, at);
+        let at = self.tabs.add_after_active(tab);
+        // The tabs it pushed down slide from where they show now (the new
+        // one has been nowhere yet).
+        let now = Instant::now();
+        for tab in self.tabs.iter().skip(at) {
+            let slide = self.slides.entry(tab.id).or_default();
+            slide.from = slide.shown.map(|at| (at, now));
         }
         self.switch_tab(at);
     }
@@ -291,7 +283,7 @@ impl App {
     /// pane's title.
     pub(super) fn finish_rename(&mut self) {
         let Some(rename) = self.renaming.take() else { return };
-        if let Some(index) = self.tab_index(rename.tab) {
+        if let Some(index) = self.tabs.index_of(rename.tab) {
             let tab = &self.tabs[index];
             let name = rename.name.trim().to_owned();
             // Left as it was, the title keeps following the panes.
@@ -358,11 +350,11 @@ impl App {
                 | MenuAction::Close
                 | MenuAction::CloseOthers
         );
-        let index = self.tab_index(tab);
+        let index = self.tabs.index_of(tab);
         if on_tab && index.is_none() {
             return;
         }
-        let index = index.unwrap_or(self.active);
+        let index = index.unwrap_or(self.tabs.active());
         match action {
             MenuAction::Rename => self.start_rename(index),
             MenuAction::Color(color) => {
@@ -376,7 +368,7 @@ impl App {
             MenuAction::CloseOthers => {
                 let others: Vec<TabId> = self.tabs.iter().map(|t| t.id).filter(|&id| id != tab).collect();
                 for other in others.into_iter().rev() {
-                    if let Some(index) = self.tab_index(other) {
+                    if let Some(index) = self.tabs.index_of(other) {
                         self.close_tab(index);
                     }
                 }
@@ -421,7 +413,7 @@ impl App {
         tab.name
             .clone()
             .or_else(|| self.viewers.iter().find(|v| v.id == tab.focus).map(|v| v.title.clone()))
-            .or_else(|| tab.ai_title.title.clone())
+            .or_else(|| self.titles.get(&tab.id).and_then(|title| title.title.clone()))
             .unwrap_or_else(|| self.auto_title(index))
     }
     /// What the model titles tab `index` from: each terminal pane's folder
@@ -458,7 +450,7 @@ impl App {
         let mut leaves = Vec::new();
         self.tabs[index].root.leaves(&mut leaves);
         let mut parts = Vec::new();
-        if let Some(before) = &self.tabs[index].ai_title.summary {
+        if let Some(before) = self.titles.get(&self.tabs[index].id).and_then(|title| title.summary.as_ref()) {
             parts.push(format!("Before, the summary was: {before}"));
         }
         // Said apart from the panes: a long history is cut from its start,
@@ -483,6 +475,9 @@ impl App {
         if !crate::llm::enabled() {
             return;
         }
+        // A closed tab's title goes with it.
+        let Self { titles, tabs, .. } = self;
+        titles.retain(|id, _| tabs.index_of(*id).is_some());
         let mut wake: Option<Instant> = None;
         for index in 0..self.tabs.len() {
             let tab = &self.tabs[index];
@@ -490,7 +485,7 @@ impl App {
                 continue;
             }
             let context = self.title_context(index, now);
-            let title = &mut self.tabs[index].ai_title;
+            let title = self.titles.entry(tab.id).or_default();
             if let Some(answer) = &title.answer {
                 let Some(answer) = answer.locked().clone() else {
                     wake = Some(now + Duration::from_millis(250));
@@ -561,11 +556,7 @@ impl App {
     }
     /// The tab holding pane `id`, by index.
     pub(super) fn tab_index_of(&self, id: u64) -> Option<usize> {
-        self.tabs.iter().position(|tab| {
-            let mut leaves = Vec::new();
-            tab.root.leaves(&mut leaves);
-            leaves.contains(&id)
-        })
+        self.tabs.holding(id)
     }
     /// Pane `id` of this window, as a notification about it says: a click
     /// opens it.
@@ -578,7 +569,7 @@ impl App {
     pub(super) fn show_notifications(&mut self) {
         for (id, title, body) in std::mem::take(&mut self.ctx.notifications) {
             let Some(tab) = self.tab_index_of(id) else { continue };
-            if self.focused && tab == self.active {
+            if self.focused && tab == self.tabs.active() {
                 continue;
             }
             let title = title.unwrap_or_else(|| self.tab_title(tab));
@@ -598,7 +589,7 @@ impl App {
             .map(|index| {
                 let mut leaves = Vec::new();
                 self.tabs[index].root.leaves(&mut leaves);
-                let seen = index == self.active && self.focused;
+                let seen = index == self.tabs.active() && self.focused;
                 let panes = self.panes.iter_mut().filter(|pane| leaves.contains(&pane.id));
                 panes
                     .filter_map(|pane| {
@@ -704,32 +695,8 @@ pub(super) fn title_and_summary(reply: &str) -> Option<(String, Option<String>)>
     Some((title, summary))
 }
 
-/// Where the tab at `index` ends up when the one at `from` moves to `to`.
-fn moved_place(index: usize, from: usize, to: usize) -> usize {
-    if index == from {
-        to
-    } else if from < index && index <= to {
-        index - 1
-    } else if to <= index && index < from {
-        index + 1
-    } else {
-        index
-    }
-}
-
 #[cfg(test)]
 mod tests {
-    #[test]
-    fn tabs_keep_their_place_around_one_moved() {
-        use super::moved_place;
-        // A new tab opened last (5) and put after tab 1: 2–4 shift down.
-        let after: Vec<usize> = (0..6).map(|i| moved_place(i, 5, 2)).collect();
-        assert_eq!(after, [0, 1, 3, 4, 5, 2]);
-        // Dragged down from 1 to 3.
-        let after: Vec<usize> = (0..5).map(|i| moved_place(i, 1, 3)).collect();
-        assert_eq!(after, [0, 3, 1, 2, 4]);
-        assert_eq!(moved_place(2, 2, 2), 2);
-    }
     #[test]
     fn two_quick_digits_pick_a_two_digit_tab() {
         use super::{tab_number, DIGIT_WINDOW};
