@@ -36,6 +36,7 @@ mod draw;
 mod input;
 mod keys_edit;
 mod layout;
+mod model;
 mod overlays;
 mod pane_drag;
 mod persist;
@@ -47,6 +48,7 @@ mod theme_edit;
 mod zen;
 use chrome::*;
 use layout::*;
+use model::*;
 pub use overlays::*;
 use pane_drag::HeaderDrag;
 use prefs::*;
@@ -138,19 +140,6 @@ const LAYOUT_SEPARATOR: char = '\u{1f}';
 /// Shell panes count up from 1.
 const SETTINGS: u64 = 0;
 
-#[derive(Clone, Copy, PartialEq, Eq, Debug)]
-enum Axis {
-    /// Side by side, divided by a vertical line.
-    Row,
-    /// Stacked, divided by a horizontal line.
-    Column,
-}
-
-enum Node {
-    Leaf(u64),
-    Split { axis: Axis, ratio: f32, first: Box<Node>, second: Box<Node> },
-}
-
 #[derive(Clone)]
 struct Divider {
     line: Rect,
@@ -184,31 +173,12 @@ struct AiTitle {
     recheck: bool,
 }
 
-/// A tab's name for as long as it's open. Its place in the list changes
-/// under anything that outlives one pass of the loop (a press held, an
-/// open menu, a rename, last frame's hit areas) whenever a tab opens,
-/// closes or moves; those hold this and look the place up when they act.
-#[derive(Clone, Copy, PartialEq, Eq, Debug)]
-struct TabId(u64);
-
-struct Tab {
-    id: TabId,
-    root: Node,
-    focus: u64,
-    /// The focused pane fills the tab (Command+Enter).
-    zoomed: bool,
-    /// Set from the tab's menu; otherwise the tab shows its pane's title.
-    name: Option<String>,
-    /// An entry of TAB_COLORS.
-    color: Option<usize>,
-    /// Where its row was last drawn, and where it slides from after the
-    /// tabs are reordered.
+/// Where a tab's row was last drawn, and where it slides from after the
+/// tabs are reordered: the tab list's own, not the tab's.
+#[derive(Default)]
+struct Slide {
     shown: Option<(f32, f32)>,
-    slide: Option<((f32, f32), Instant)>,
-    mark: Option<Mark>,
-    /// When the mark was set, this run; a restored mark doesn't know.
-    marked_at: Option<Instant>,
-    ai_title: AiTitle,
+    from: Option<((f32, f32), Instant)>,
 }
 
 /// What a row of the tab menu does.
@@ -355,8 +325,11 @@ pub struct App {
     viewers: Vec<Viewer>,
     /// Where the viewers were last put.
     viewers_placed: Vec<(u64, [f32; 4], bool)>,
-    tabs: Vec<Tab>,
-    active: usize,
+    /// The tabs and which is current (model.rs), then what the app keeps
+    /// by tab beside them: its AI title, and where its row is drawn.
+    tabs: Tabs,
+    titles: HashMap<TabId, AiTitle>,
+    slides: HashMap<TabId, Slide>,
     /// The pane focused before this one, for Command+` with nothing waiting.
     last_focus: Option<u64>,
     /// The pane focused when Settings was switched to, so closing it goes back there.
@@ -379,7 +352,6 @@ pub struct App {
     /// once there is a second tab. Hidden, tabs still switch by key.
     tab_list: Option<bool>,
     next_id: u64,
-    next_tab: u64,
     /// The window's size in logical pixels, and physical pixels per logical one.
     window: (f32, f32),
     scale: f32,
@@ -570,8 +542,9 @@ impl App {
             panes: Vec::new(),
             viewers: Vec::new(),
             viewers_placed: Vec::new(),
-            tabs: Vec::new(),
-            active: 0,
+            tabs: Tabs::new(),
+            titles: HashMap::new(),
+            slides: HashMap::new(),
             last_focus: None,
             settings_from: None,
             strip: match std::env::var("TEMINO_TABS").ok().or_else(|| crate::setting("tabs")).as_deref() {
@@ -590,7 +563,6 @@ impl App {
             sidebar_shown: (usize::MAX, 0),
             tab_list: None,
             next_id: 1,
-            next_tab: 1,
             window: (width as f32, height as f32),
             scale: 1.0,
             zoom: 1.0,
@@ -697,7 +669,7 @@ impl App {
     }
 
     fn focused_id(&self) -> Option<u64> {
-        self.tabs.get(self.active).map(|tab| tab.focus)
+        self.tabs.get(self.tabs.active()).map(|tab| tab.focus)
     }
 
     /// A new pane, in the focused pane's directory.
@@ -737,20 +709,8 @@ impl App {
                 pane.run_when_ready(command);
             }
         }
-        let tab = self.new_tab_id();
-        self.open_tab(Tab {
-            id: tab,
-            root: Node::Leaf(id),
-            focus: id,
-            zoomed: false,
-            name: None,
-            color: None,
-            shown: None,
-            slide: None,
-            mark: None,
-            marked_at: None,
-            ai_title: AiTitle::default(),
-        });
+        let tab = self.tabs.tab(id);
+        self.open_tab(tab);
         crate::analytics::bump(crate::analytics::Counter::TabsOpened);
         self.save_tabs();
         Ok(())
@@ -900,7 +860,7 @@ impl App {
                 _ => None,
             };
             if let Some((kind, x, y)) = kind {
-                self.tab_menu = Some(TabMenu { tab: self.active_tab_id(), x, y, kind, opened: now });
+                self.tab_menu = Some(TabMenu { tab: self.tabs.active_id(), x, y, kind, opened: now });
                 self.dirty = true;
                 return;
             }

@@ -170,7 +170,7 @@ impl App {
         let Some(focus) = self.focused_id().filter(|&id| id != SETTINGS) else { return };
         match self.make_pane() {
             Ok(id) => {
-                let tab = &mut self.tabs[self.active];
+                let tab = self.tabs.active_mut();
                 tab.root.split(focus, id, axis, before);
                 tab.zoomed = false;
                 self.set_focus(id);
@@ -200,45 +200,35 @@ impl App {
             let mut pane = self.panes.remove(index);
             pane.hangup();
         }
-        let Some(tab_index) = self.tabs.iter().position(|t| t.root.contains(id)) else { return };
-        let tab = &mut self.tabs[tab_index];
-        if !tab.root.remove(id) {
-            self.tabs.remove(tab_index);
-            self.tab_menu = None;
-            self.renaming = None;
-            if !self.tabs.is_empty() {
+        match self.tabs.close_pane(id) {
+            Closed::Nothing => {}
+            Closed::Pane { .. } => {
+                self.relayout();
                 self.save_tabs();
             }
-            if self.tabs.is_empty() {
+            Closed::Tab { next: None, .. } => {
+                self.tab_menu = None;
+                self.renaming = None;
                 self.close_window();
-                return;
             }
-            // Closing Settings while it's showing goes back to the tab it was opened from.
-            let from =
-                if id == SETTINGS { self.settings_from.take().filter(|_| tab_index == self.active) } else { None };
-            if let Some(index) = from.and_then(|pane| self.tabs.iter().position(|t| t.root.contains(pane))) {
-                self.switch_tab(index);
-                return;
+            Closed::Tab { index, active_was, next: Some(next) } => {
+                self.tab_menu = None;
+                self.renaming = None;
+                // The pane that had focus, as this has always read it: the
+                // one in the tab now at the current tab's old place.
+                let before = self.tabs.get(active_was).map(|tab| tab.focus);
+                // Closing Settings while it's showing goes back to the tab it was opened from.
+                let from =
+                    if id == SETTINGS { self.settings_from.take().filter(|_| index == active_was) } else { None };
+                let back = from.and_then(|pane| self.tabs.holding(pane));
+                self.show_tab(back.unwrap_or(next), before, active_was);
+                self.save_tabs();
             }
-            self.switch_tab(if tab_index < self.active || self.active >= self.tabs.len() {
-                self.active.saturating_sub(1).min(self.tabs.len() - 1)
-            } else {
-                self.active
-            });
-            return;
         }
-        tab.zoomed = false;
-        if tab.focus == id {
-            let mut leaves = Vec::new();
-            tab.root.leaves(&mut leaves);
-            tab.focus = leaves[0];
-        }
-        self.relayout();
-        self.save_tabs();
     }
     pub(super) fn set_focus(&mut self, id: u64) {
         let before = self.focused_id();
-        if let Some(tab) = self.tabs.get_mut(self.active) {
+        if let Some(tab) = self.tabs.current_mut() {
             tab.focus = id;
         }
         self.relayout();
@@ -276,7 +266,7 @@ impl App {
     }
     /// The panes of the active tab in reading order, for Command+[ and ].
     pub(super) fn cycle_focus(&mut self, delta: i32) {
-        let Some(tab) = self.tabs.get(self.active) else { return };
+        let Some(tab) = self.tabs.get(self.tabs.active()) else { return };
         let mut leaves = Vec::new();
         tab.root.leaves(&mut leaves);
         let at = leaves.iter().position(|&id| id == tab.focus).unwrap_or(0) as i32;
@@ -312,16 +302,10 @@ impl App {
     }
     /// Focuses pane `id`, in whichever tab it's in.
     pub(super) fn reveal_pane(&mut self, id: u64) {
-        let Some(index) = self.tabs.iter().position(|tab| {
-            let mut leaves = Vec::new();
-            tab.root.leaves(&mut leaves);
-            leaves.contains(&id)
-        }) else {
-            return;
-        };
         let before = self.focused_id();
-        self.active = index;
-        self.tabs[index].focus = id;
+        if !self.tabs.reveal(id) {
+            return;
+        }
         self.relayout();
         self.focus_moved(before);
     }
@@ -346,7 +330,7 @@ impl App {
         }
     }
     pub(super) fn toggle_zoom(&mut self) {
-        if let Some(tab) = self.tabs.get_mut(self.active) {
+        if let Some(tab) = self.tabs.current_mut() {
             let mut leaves = Vec::new();
             tab.root.leaves(&mut leaves);
             tab.zoomed = !tab.zoomed && leaves.len() > 1;
@@ -453,7 +437,7 @@ impl App {
         if self.tabs.is_empty() {
             return Vec::new();
         }
-        self.tab_layout(self.active).0
+        self.tab_layout(self.tabs.active()).0
     }
     /// Gives every pane (in every tab) its place, so switching tabs never
     /// has to rewrap. Zoomed-away panes keep their size.
@@ -466,7 +450,7 @@ impl App {
                     pane.set_rect(rect, text);
                 }
             }
-            if index == self.active {
+            if index == self.tabs.active() {
                 self.dividers = dividers;
             }
         }
@@ -480,7 +464,7 @@ impl App {
                 TabStrip::Left => y >= r.y && y < r.bottom() + 4.0,
                 TabStrip::Top => x >= r.x && x < r.right() + 4.0,
             })
-            .and_then(|&(_, tab)| self.tab_index(tab))
+            .and_then(|&(_, tab)| self.tabs.index_of(tab))
     }
     pub(super) fn pane_at(&self, x: f32, y: f32) -> Option<(u64, Rect)> {
         self.visible_panes().into_iter().find(|(_, rect)| rect.contains(x, y))

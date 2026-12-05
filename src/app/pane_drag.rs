@@ -111,7 +111,7 @@ pub(super) fn rearrange(root: &mut Node, id: u64, target: u64, drop: Drop) -> bo
 impl App {
     /// The pane of the active tab whose header bar is at the point.
     pub(super) fn header_bar_at(&self, x: f32, y: f32) -> Option<u64> {
-        self.tab_slots(self.active)
+        self.tab_slots(self.tabs.active())
             .0
             .into_iter()
             .filter(|(id, _)| self.panes.iter().any(|pane| pane.id == *id))
@@ -121,7 +121,7 @@ impl App {
 
     /// Where pane `id`, dragged by its header, would land at the point.
     fn landing_at(&self, x: f32, y: f32, id: u64) -> Option<Landing> {
-        let slots = self.tab_slots(self.active).0;
+        let slots = self.tab_slots(self.tabs.active()).0;
         if self.tab_area().contains(x, y) {
             if self.new_tab_hit.contains(x, y) {
                 // A pane alone in its tab has its own tab already.
@@ -134,8 +134,8 @@ impl App {
                 .find(|(r, _)| r.contains(x, y))
                 .map(|&(_, tab)| tab)
                 .or_else(|| self.pane_hits.iter().find(|(r, _, _)| r.contains(x, y)).map(|&(_, tab, _)| tab))?;
-            let index = self.tab_index(tab)?;
-            let open = index != self.active && !self.tabs[index].root.contains(SETTINGS);
+            let index = self.tabs.index_of(tab)?;
+            let open = index != self.tabs.active() && !self.tabs[index].root.contains(SETTINGS);
             return open.then_some(Landing::Tab(tab));
         }
         slots
@@ -177,7 +177,7 @@ impl App {
         }
         match drag.target {
             Some(Landing::Pane(target, drop)) => {
-                let tab = &mut self.tabs[self.active];
+                let tab = self.tabs.active_mut();
                 if rearrange(&mut tab.root, drag.id, target, drop) {
                     tab.zoomed = false;
                     tab.focus = drag.id;
@@ -187,7 +187,7 @@ impl App {
             }
             // A tab that closed while the pane was held over it takes nothing.
             Some(Landing::Tab(to)) => {
-                if let Some(to) = self.tab_index(to) {
+                if let Some(to) = self.tabs.index_of(to) {
                     self.move_pane_to_tab(drag.id, Some(to));
                 }
             }
@@ -200,62 +200,12 @@ impl App {
     /// of what it shows, or (None) into a tab of its own after this one.
     /// A tab it leaves empty closes. Either way, its new tab comes up.
     fn move_pane_to_tab(&mut self, id: u64, to: Option<usize>) {
-        let from = self.active;
-        let count = self.tabs.len();
-        let source = &mut self.tabs[from];
-        if !source.root.contains(id) || to.is_some_and(|to| to == from || to >= count) {
-            return;
-        }
-        let emptied = !source.root.remove(id);
-        if emptied && to.is_none() {
-            return;
-        }
-        if !emptied {
-            source.zoomed = false;
-            if source.focus == id {
-                let mut leaves = Vec::new();
-                source.root.leaves(&mut leaves);
-                source.focus = leaves[0];
-            }
-        }
-        let mut target = match to {
-            Some(to) => {
-                let tab = &mut self.tabs[to];
-                let rest = std::mem::replace(&mut tab.root, Node::Leaf(id));
-                tab.root = join_right(rest, id);
-                tab.zoomed = false;
-                tab.focus = id;
-                to
-            }
-            None => {
-                let tab = Tab {
-                    id: self.new_tab_id(),
-                    root: Node::Leaf(id),
-                    focus: id,
-                    zoomed: false,
-                    name: None,
-                    color: None,
-                    shown: None,
-                    slide: None,
-                    mark: None,
-                    marked_at: None,
-                    ai_title: AiTitle::default(),
-                };
-                self.tabs.insert(from + 1, tab);
-                from + 1
-            }
-        };
-        if emptied {
-            self.tabs.remove(from);
+        let Some(moved) = self.tabs.move_pane(id, to) else { return };
+        if moved.emptied {
             self.tab_menu = None;
             self.renaming = None;
-            if target > from {
-                target -= 1;
-            }
-            // The tab that was showing is gone: the moved pane's is now.
-            self.active = target;
         }
-        self.switch_tab(target);
+        self.switch_tab(moved.target);
         self.relayout();
         self.save_tabs();
     }
@@ -267,7 +217,7 @@ impl App {
         if !drag.dragging {
             return;
         }
-        let slots = self.tab_slots(self.active).0;
+        let slots = self.tab_slots(self.tabs.active()).0;
         let slot = |id: u64| slots.iter().find(|(pane, _)| *pane == id).map(|&(_, rect)| rect);
         let target = match drag.target {
             Some(Landing::Pane(id, drop)) => slot(id).map(|rect| drop.area(rect).inset(6.0, 6.0)),
@@ -287,11 +237,6 @@ impl App {
         }
         scene.set_layer(LAYER_CONTENT);
     }
-}
-
-/// `rest` with pane `id` beside it on the right, taking half.
-fn join_right(rest: Node, id: u64) -> Node {
-    Node::Split { axis: Axis::Row, ratio: 0.5, first: Box::new(rest), second: Box::new(Node::Leaf(id)) }
 }
 
 #[cfg(test)]
@@ -370,13 +315,6 @@ mod tests {
         assert!(rearrange(&mut root, 1, 2, Drop::Bottom));
         assert_eq!(leaves(&root), [2, 1]);
         assert_eq!(axis_of(&root), Some(Axis::Column));
-    }
-
-    #[test]
-    fn a_pane_joining_a_tab_takes_its_right_half() {
-        let root = join_right(pair(Axis::Column, 1, 2), 3);
-        assert_eq!(leaves(&root), [1, 2, 3]);
-        assert_eq!(axis_of(&root), Some(Axis::Row));
     }
 
     #[test]

@@ -19,22 +19,13 @@ impl App {
             let root = self.restore_node(&mut layout.split(LAYOUT_SEPARATOR), &mut focus)?;
             let mut leaves = Vec::new();
             root.leaves(&mut leaves);
-            let id = self.new_tab_id();
-            self.tabs.push(Tab {
-                id,
-                focus: focus.unwrap_or(leaves[0]),
-                root,
-                zoomed: false,
-                name: name.filter(|n| !n.is_empty()).map(str::to_owned),
-                color: color.parse().ok().filter(|&c: &usize| c < TAB_COLORS.len()),
-                shown: None,
-                slide: None,
-                mark: mark.and_then(Mark::from_code),
-                marked_at: None,
-                ai_title: AiTitle::default(),
-            });
+            let mut tab = self.tabs.tab_of_tree(root, focus.unwrap_or(leaves[0]));
+            tab.name = name.filter(|n| !n.is_empty()).map(str::to_owned);
+            tab.color = color.parse().ok().filter(|&c: &usize| c < TAB_COLORS.len());
+            tab.mark = mark.and_then(Mark::from_code);
+            let index = self.tabs.add(tab);
             if current == "*" {
-                active = self.tabs.len() - 1;
+                active = index;
             }
         }
         if self.tabs.is_empty() {
@@ -139,7 +130,7 @@ impl App {
                 let mut layout = Vec::new();
                 self.save_node(&tab.root, tab.focus, &mut layout);
                 let layout = layout.join(&LAYOUT_SEPARATOR.to_string());
-                let current = if index == self.active { "*" } else { "" };
+                let current = if index == self.tabs.active() { "*" } else { "" };
                 let color = tab.color.map(|c| c.to_string()).unwrap_or_default();
                 let name = tab.name.as_deref().unwrap_or("");
                 let mark = tab.mark.map_or("", Mark::code);

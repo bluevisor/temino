@@ -109,7 +109,7 @@ impl App {
         let focus = self.focused_id();
         let sender = self.ctx.sender.clone();
         let mut moved = false;
-        let slots = self.tab_slots(self.active).0;
+        let slots = self.tab_slots(self.tabs.active()).0;
         let alone = slots.len() == 1;
         for (id, slot) in slots {
             let Some(index) = self.panes.iter().position(|pane| pane.id == id) else { continue };
@@ -137,7 +137,7 @@ impl App {
             };
             let label = server.as_deref().map(crate::pane::server_label);
             let link = label.as_deref().map(|label| (label, self.server_hover == Some(id)));
-            let tab = self.active_tab_id();
+            let tab = self.tabs.active_id();
             let Self { scene, ctx, pane_hits, header_hits, server_hits, panes, .. } = self;
             let Ctx { text, theme, .. } = ctx;
             let reach = match (info, program, shell) {
@@ -181,7 +181,7 @@ impl App {
         if top <= 0.0 {
             return;
         }
-        let summary = self.tabs.get(self.active).and_then(|tab| tab.ai_title.summary.clone());
+        let summary = self.titles.get(&self.tabs.active_id()).and_then(|title| title.summary.clone());
         let sidebar = self.strip == TabStrip::Left && self.tab_list_visible();
         let menu_open = self.tab_menu.as_ref().is_some_and(|menu| menu.kind == MenuKind::Account);
         let (mx, my) = self.mouse;
@@ -228,6 +228,9 @@ impl App {
     pub(super) fn draw_tab_bar(&mut self, agents: &[Option<AgentState>]) {
         self.tab_hits.clear();
         self.close_hits.clear();
+        // A closed tab's row slides nowhere.
+        let Self { slides, tabs, .. } = self;
+        slides.retain(|id, _| tabs.index_of(*id).is_some());
         self.rename_field = Rect::default();
         self.new_tab_hit = Rect::default();
         self.collapse_hit = Rect::default();
@@ -243,8 +246,11 @@ impl App {
                 let mut leaves = Vec::new();
                 self.tabs[index].root.leaves(&mut leaves);
                 // Only the current tab grows its lines; the rest stay one row.
-                let mut lines =
-                    if extended && index == self.active { self.pane_lines(index, &leaves, now) } else { Vec::new() };
+                let mut lines = if extended && index == self.tabs.active() {
+                    self.pane_lines(index, &leaves, now)
+                } else {
+                    Vec::new()
+                };
                 // A split tab in the full sidebar: a row per pane, each
                 // with its line.
                 let group = self.lists_panes() && leaves.len() > 1;
@@ -372,7 +378,7 @@ impl App {
     /// hit areas.
     /// As a group's `header`, it's the name alone, small, over the card.
     pub(super) fn draw_tab(&mut self, index: usize, tab: &TabView, rect: Rect, badge: Option<String>, header: bool) {
-        let current = index == self.active;
+        let current = index == self.tabs.active();
         let hovered = self.hover_tab == Some(tab.id);
         let left = self.strip == TabStrip::Left;
         let (font, number) = if header {
@@ -469,12 +475,13 @@ impl App {
     /// there while it slides after a reorder.
     pub(super) fn slid(&mut self, index: usize, rect: Rect) -> Rect {
         let now = Instant::now();
-        let Some(tab) = self.tabs.get_mut(index) else { return rect };
+        let Some(tab) = self.tabs.get(index) else { return rect };
+        let slide = self.slides.entry(tab.id).or_default();
         let mut drawn = rect;
-        if let Some(((x, y), at)) = tab.slide {
+        if let Some(((x, y), at)) = slide.from {
             let t = now.duration_since(at).as_secs_f32() / TAB_SLIDE.as_secs_f32();
             if t >= 1.0 {
-                tab.slide = None;
+                slide.from = None;
             } else {
                 // Ease out: quick to start, settling gently.
                 let left = (1.0 - t).powi(3);
@@ -484,7 +491,7 @@ impl App {
                 self.animation_at = Some(self.animation_at.map_or(next, |a| a.min(next)));
             }
         }
-        tab.shown = Some((drawn.x, drawn.y));
+        slide.shown = Some((drawn.x, drawn.y));
         drawn
     }
     /// The tabs as a strip across the top.
@@ -505,7 +512,7 @@ impl App {
                 &self.ctx.theme,
                 rect,
                 tab.color,
-                index == self.active,
+                index == self.tabs.active(),
                 false,
                 hovered,
             );
@@ -560,11 +567,11 @@ impl App {
         let content = 8.0 + heights.iter().map(|h| h + 4.0).sum::<f32>() + SIDEBAR_ROW + 4.0;
         self.sidebar_scroll_max = (content - list.h).max(0.0);
         // A tab switch or a new tab scrolls the current one into view.
-        let shown = (self.active, tabs.len());
-        if shown != self.sidebar_shown && self.active < heights.len() {
+        let shown = (self.tabs.active(), tabs.len());
+        if shown != self.sidebar_shown && self.tabs.active() < heights.len() {
             self.sidebar_shown = shown;
-            let top = 8.0 + heights[..self.active].iter().map(|h| h + 4.0).sum::<f32>();
-            let bottom = top + heights[self.active] + 4.0;
+            let top = 8.0 + heights[..self.tabs.active()].iter().map(|h| h + 4.0).sum::<f32>();
+            let bottom = top + heights[self.tabs.active()] + 4.0;
             if top - 8.0 < self.sidebar_scroll {
                 self.sidebar_scroll = top - 8.0;
             } else if bottom > self.sidebar_scroll + list.h {
@@ -575,7 +582,7 @@ impl App {
         let (tab_start, pane_start) = (self.tab_hits.len(), self.pane_hits.len());
         self.scene.push_clip(list);
         let dragged = match self.pointer {
-            Pointer::Tab { tab, dragging: true, .. } => self.tab_index(tab),
+            Pointer::Tab { tab, dragging: true, .. } => self.tabs.index_of(tab),
             _ => None,
         };
         let mut y = area.y + 8.0 - self.sidebar_scroll;
@@ -614,7 +621,7 @@ impl App {
                 &self.ctx.theme,
                 row,
                 tab.color,
-                index == self.active,
+                index == self.tabs.active(),
                 dragged == Some(index),
                 self.hover_tab == Some(tab.id) && dragged.is_none(),
             );
@@ -766,7 +773,7 @@ impl App {
     /// current tab is lit. Each row takes the next number down the list. A
     /// row's click goes to that pane.
     pub(super) fn draw_tab_group(&mut self, index: usize, tab: &TabView, area: Rect, dragged: bool, hovered: bool) {
-        let current = index == self.active;
+        let current = index == self.tabs.active();
         let head = Rect::new(area.x, area.y, area.w, GROUP_HEAD);
         let card = Rect::new(area.x, head.bottom(), area.w, (area.bottom() - head.bottom()).max(0.0));
         draw_tab_background(&mut self.scene, &self.ctx.theme, card, tab.color, current, dragged, hovered);
@@ -817,7 +824,7 @@ impl App {
     pub(super) fn draw_compact_tab(&mut self, index: usize, tab: &TabView, rect: Rect, dragged: bool) {
         let Self { scene, ctx, tab_hits, .. } = self;
         let Ctx { text, theme, blink_epoch, .. } = ctx;
-        let current = index == self.active;
+        let current = index == self.tabs.active();
         draw_tab_background(scene, theme, rect, tab.color, current, dragged, self.hover_tab == Some(tab.id));
         let center = (rect.x + rect.w / 2.0 + 1.0, rect.y + rect.h / 2.0);
         let t = blink_epoch.elapsed().as_secs_f32();
