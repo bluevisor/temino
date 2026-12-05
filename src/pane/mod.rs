@@ -31,6 +31,7 @@ mod attention;
 mod draw;
 mod mouse;
 mod server;
+mod track;
 mod typing;
 
 use draw::*;
@@ -233,28 +234,8 @@ pub struct Pane {
     queued_block: Option<u64>,
     /// When the prompt will have been quiet long enough for `queued`.
     settle_at: Option<Instant>,
-    /// What the running program last titled itself, whether it asked for
-    /// you (a notification or bell) and when, and whether it reports
-    /// progress: the clues to an agent's state.
-    program_title: String,
-    notified_at: Option<Instant>,
-    progress: bool,
-    /// What the agent's own hooks last said (`temino hook`), and when
-    /// Escape or Control+C last went to the running program.
-    hooked: Option<agent::Hooked>,
-    interrupted_at: Option<Instant>,
-    /// The agent's state as last read, the bottom of its screen as last
-    /// read and when, and whether it finished a turn you haven't seen.
-    agent_was: Option<AgentState>,
-    /// The block an agent was last seen running in: it stays an agent
-    /// whatever it titles itself next.
-    agent_block: Option<u64>,
-    /// Which agent that is, once known: Claude Code run under an alias is
-    /// only named by its resting `✳` title, which its spinner replaces
-    /// while it works.
-    agent_program: Option<&'static str>,
-    screen: Option<(Instant, Option<AgentState>)>,
-    pub agent_unseen: bool,
+    /// What it knows of the coding agent running here, if one is.
+    track: track::AgentTrack,
     /// Whether the agent's header is extended to show what it only has room
     /// to hint at: the whole prompt, the subagents' tasks, the queue.
     pub header_open: bool,
@@ -271,13 +252,6 @@ pub struct Pane {
     server: Option<server::ServerScan>,
     /// Claude Code's own account of the agent, read in the background.
     watcher: Option<agent::Watcher>,
-    /// What's been typed to the agent since the last Enter, and the last
-    /// line sent: its prompt, for agents with no records we can read.
-    typed: String,
-    typed_prompt: Option<String>,
-    /// When the agent's current turn began, and how long the last one took.
-    turn: Option<Instant>,
-    last_turn: Option<Duration>,
     /// When focus last left the pane (or the window), and the recap shown
     /// on coming back to it after a while.
     left_at: Option<Instant>,
@@ -388,16 +362,7 @@ impl Pane {
             queued: None,
             queued_block: None,
             settle_at: None,
-            program_title: String::new(),
-            notified_at: None,
-            progress: false,
-            hooked: None,
-            interrupted_at: None,
-            agent_was: None,
-            agent_block: None,
-            agent_program: None,
-            screen: None,
-            agent_unseen: false,
+            track: track::AgentTrack::default(),
             header_open: false,
             header_reach: 0.0,
             program_now: None,
@@ -409,10 +374,6 @@ impl Pane {
             ran: History::local(),
             asked_here: History::local(),
             watcher: None,
-            typed: String::new(),
-            typed_prompt: None,
-            turn: None,
-            last_turn: None,
             left_at: None,
             recap: None,
             ai: false,
@@ -461,7 +422,7 @@ impl Pane {
         let claude = self.session.foreground_group().and_then(agent::claude_session_id);
         let program = match claude {
             Some(_) => Some("claude"),
-            None => agent::agent_program(&block.command).or_else(|| agent::title_program(&self.program_title)),
+            None => agent::agent_program(&block.command).or_else(|| agent::title_program(&self.track.title)),
         };
         crate::resume::line(&block.command, program, claude.as_deref())
     }
@@ -497,7 +458,7 @@ impl Pane {
                         block.command = title.clone();
                     }
                 }
-                self.program_title = title;
+                self.track.title = title;
             }
             Notice::Clipboard(text) => {
                 platform::clipboard_set(&text);
@@ -505,25 +466,19 @@ impl Pane {
             }
             Notice::Bell => {
                 self.bell = Some(Instant::now());
-                self.notified_at = self.bell;
+                self.track.notified_at = self.bell;
             }
             Notice::Notify(title, body) => {
-                self.notified_at = Some(Instant::now());
+                self.track.notified_at = Some(Instant::now());
                 ctx.notifications.push((self.id, title, body));
             }
-            Notice::Progress(busy) => self.progress = busy,
+            Notice::Progress(busy) => self.track.progress = busy,
             Notice::Clear => {
-                self.forget_program();
+                self.track.forget_program();
                 self.clear_blocks();
             }
-            Notice::Finished => self.forget_program(),
+            Notice::Finished => self.track.forget_program(),
         }
-    }
-
-    fn forget_program(&mut self) {
-        self.program_title.clear();
-        self.notified_at = None;
-        self.progress = false;
     }
 
     /// Advances animations; true when the pane needs a new frame.

@@ -593,7 +593,7 @@ impl App {
                 panes
                     .filter_map(|pane| {
                         if seen {
-                            pane.agent_unseen = false;
+                            pane.agent_seen();
                         }
                         let state = pane.agent(now);
                         moved |= state.is_some() != pane.agent_now.is_some();
