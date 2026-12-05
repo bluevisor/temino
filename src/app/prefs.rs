@@ -3,17 +3,17 @@ use super::*;
 impl App {
     /// Light or Dark: the one picked, else the theme's own.
     pub(super) fn shown_mode(&self) -> Mode {
-        self.mode.unwrap_or_else(|| self.themes.current().mode())
+        self.prefs.mode.unwrap_or_else(|| self.prefs.themes.current().mode())
     }
     /// Settings ▸ Appearance ▸ Light or dark: every theme in `mode` from now on.
     pub(super) fn set_mode(&mut self, mode: Mode) {
-        self.mode = Some(mode);
+        self.prefs.mode = Some(mode);
         crate::save_setting("appearance", &mode.name().to_lowercase());
         self.apply_theme();
     }
     pub(super) fn set_background(&mut self, index: usize) {
         let Some(&(name, _)) = backgrounds(self.shown_mode()).get(index) else { return };
-        self.background = Some(index);
+        self.prefs.background = Some(index);
         crate::save_setting("background", name);
         self.apply_theme();
     }
@@ -48,7 +48,7 @@ impl App {
     }
     /// The font at `index` in the font list, picked.
     pub(super) fn pick_font(&mut self, index: usize) {
-        let Some(choice) = self.font_choices.get(index).cloned() else { return };
+        let Some(choice) = self.settings.font_choices.get(index).cloned() else { return };
         if !self.use_font(choice.as_deref()) {
             self.ctx.show_toast(&format!("{} won't load", choice.as_deref().unwrap_or("JetBrains Mono")));
         }
@@ -70,23 +70,23 @@ impl App {
     /// Settings ▸ Theme: the scheme `step` places along the library; its
     /// own background replaces one picked before.
     pub(super) fn step_theme(&mut self, step: i32) {
-        self.themes.step(step);
+        self.prefs.themes.step(step);
         self.theme_picked();
     }
     /// Settings ▸ Theme ▸ the list: the theme called `name`, if it's
     /// still there.
     pub(super) fn pick_theme(&mut self, name: &str) {
-        if self.themes.select(name) {
+        if self.prefs.themes.select(name) {
             self.theme_picked();
         }
     }
     /// A theme was picked: it's saved as the one to use, and shown.
     fn theme_picked(&mut self) {
-        self.background = None;
+        self.prefs.background = None;
         crate::save_setting("background", "");
-        crate::save_setting("theme", &self.themes.current().name);
+        crate::save_setting("theme", &self.prefs.themes.current().name);
         // The editor stays open from one theme of your own to the next.
-        self.open_theme_editor(self.theme_edit.is_some());
+        self.open_theme_editor(self.settings.theme_edit.is_some());
         self.apply_theme();
     }
     /// `quick_terminal=<keys>` in the settings file: the hotkey that brings
@@ -107,24 +107,24 @@ impl App {
     }
     pub(super) fn apply_theme(&mut self) {
         let mode = self.shown_mode();
-        let palette = self.themes.current();
-        self.ctx.theme = build_theme(palette, self.background, self.ctx.theme.opacity, mode);
+        let palette = self.prefs.themes.current();
+        self.ctx.theme = build_theme(palette, self.prefs.background, self.ctx.theme.opacity, mode);
         platform::set_background(self.ctx.theme.background.to_rgb8());
         let names = backgrounds(mode).map(|(name, _)| name);
-        platform::set_background_menu(&names, self.background.unwrap_or(usize::MAX));
+        platform::set_background_menu(&names, self.prefs.background.unwrap_or(usize::MAX));
         self.dirty = true;
     }
     pub(super) fn set_opacity(&mut self, index: usize) {
         let Some(&percent) = OPACITIES.get(index) else { return };
         self.ctx.theme.opacity = percent as f32 / 100.0;
-        self.opacity = index;
+        self.prefs.opacity = index;
         crate::save_setting("opacity", &percent.to_string());
         self.apply_blur();
         self.dirty = true;
     }
     /// The window blurs what's behind it only while it is see-through.
     pub(super) fn apply_blur(&self) {
-        platform::set_blur(self.blur && self.ctx.theme.opacity < 1.0);
+        platform::set_blur(self.prefs.blur && self.ctx.theme.opacity < 1.0);
     }
     /// Settings ▸ Shell: new panes start this shell; a missing one is
     /// installed first, in a new tab, and picked once that succeeds.
@@ -194,7 +194,7 @@ impl App {
             Install::Shell(kind) => kind,
             Install::Fetch(index) => {
                 let fetch = &FETCHES[index];
-                self.fetches_installed = fetch::installed();
+                self.settings.fetches_installed = fetch::installed();
                 if shells::which(fetch.name).is_some() {
                     crate::save_setting("fetch", fetch.name);
                     self.ctx.show_toast(&format!("New tabs open with {}", fetch.name));
@@ -226,18 +226,18 @@ impl App {
     }
     /// The zoom as Settings and the toast show it: 100% at the default size.
     pub(super) fn zoom_percent(&self) -> f32 {
-        self.zoom * BASE_FONT_SIZE / DEFAULT_FONT_SIZE * 100.0
+        self.size.zoom * BASE_FONT_SIZE / DEFAULT_FONT_SIZE * 100.0
     }
     /// Lays everything out at `zoom`: a smaller logical window drawn at a
     /// larger scale, so every size in the UI grows together.
     pub(super) fn set_zoom(&mut self, zoom: f32, announce: bool) {
         let zoom = zoom.clamp(8.0 / BASE_FONT_SIZE, 32.0 / BASE_FONT_SIZE);
-        let changed = zoom != self.zoom;
-        self.zoom = zoom;
-        self.width = self.window.0 / zoom;
-        self.height = self.window.1 / zoom;
-        if self.ctx.text.scale != self.scale * zoom {
-            self.ctx.text.set_scale(self.scale * zoom);
+        let changed = zoom != self.size.zoom;
+        self.size.zoom = zoom;
+        self.size.width = self.size.window.0 / zoom;
+        self.size.height = self.size.window.1 / zoom;
+        if self.ctx.text.scale != self.size.scale * zoom {
+            self.ctx.text.set_scale(self.size.scale * zoom);
             for pane in &mut self.panes {
                 pane.cells_changed(&self.ctx.text);
             }
@@ -250,9 +250,9 @@ impl App {
     }
     /// Command+,: the Settings tab, opened after the others or switched to.
     pub(super) fn open_settings(&mut self) {
-        self.installed = KINDS.map(|kind| shells::find(kind).is_some());
-        self.fetches_installed = fetch::installed();
-        self.default_terminal = crate::opener::is_default();
+        self.settings.installed = KINDS.map(|kind| shells::find(kind).is_some());
+        self.settings.fetches_installed = fetch::installed();
+        self.settings.default_terminal = crate::opener::is_default();
         if let Some(index) = self.tabs.iter().position(|tab| tab.focus == SETTINGS) {
             self.switch_tab(index);
             return;
@@ -263,44 +263,45 @@ impl App {
     }
     pub(super) fn settings_values(&self) -> settings::Values {
         settings::Values {
-            background: self.background,
-            theme: self.themes.current().name.clone(),
-            themes: self.themes.all().len(),
-            palettes: match self.settings.open {
-                Some(List::Themes) => self.themes.all().iter().map(|p| p.in_mode(self.shown_mode())).collect(),
+            background: self.prefs.background,
+            theme: self.prefs.themes.current().name.clone(),
+            themes: self.prefs.themes.all().len(),
+            palettes: match self.settings.page.open {
+                Some(List::Themes) => self.prefs.themes.all().iter().map(|p| p.in_mode(self.shown_mode())).collect(),
                 _ => Vec::new(),
             },
-            palette: self.themes.index(),
+            palette: self.prefs.themes.index(),
             editor: self.theme_edit_values(),
             mode: self.shown_mode(),
-            keys: self.bindings.list.clone(),
+            keys: self.prefs.bindings.list.clone(),
             recording: self.recording_action(),
             ligatures: self.ctx.text.ligatures,
             font: crate::setting("font").filter(|f| !f.is_empty()).unwrap_or_else(|| "JetBrains Mono".to_owned()),
-            fonts: match self.settings.open {
+            fonts: match self.settings.page.open {
                 Some(List::Fonts) => self
+                    .settings
                     .font_choices
                     .iter()
                     .map(|c| c.clone().unwrap_or_else(|| "JetBrains Mono (built in)".to_owned()))
                     .collect(),
                 _ => Vec::new(),
             },
-            font_index: App::font_at(&self.font_choices),
+            font_index: App::font_at(&self.settings.font_choices),
             quick_terminal: platform::QUICK_TERMINAL.then(App::quick_terminal_key),
-            opacity: self.opacity,
-            blur: self.blur,
+            opacity: self.prefs.opacity,
+            blur: self.prefs.blur,
             shell: shells::Kind::of_path(&self.ctx.shell).and_then(|kind| KINDS.iter().position(|&k| k == kind)),
-            installed: self.installed,
+            installed: self.settings.installed,
             fetch: fetch::chosen().map_or(0, |index| index + 1),
-            fetches_installed: self.fetches_installed,
-            default_terminal: self.default_terminal,
-            tabs_top: self.strip == TabStrip::Top,
-            extended: self.extended,
+            fetches_installed: self.settings.fetches_installed,
+            default_terminal: self.settings.default_terminal,
+            tabs_top: self.prefs.strip == TabStrip::Top,
+            extended: self.prefs.extended,
             notifications: crate::notify::enabled(),
             resume_programs: crate::resume::Kind::Program.enabled(),
             resume_servers: crate::resume::Kind::Server.enabled(),
             zoom: self.zoom_percent(),
-            points: self.zoom * BASE_FONT_SIZE,
+            points: self.size.zoom * BASE_FONT_SIZE,
             line_spacing: crate::text::LINE_SPACINGS
                 .iter()
                 .position(|&(_, leading)| leading == self.ctx.text.leading())
@@ -316,7 +317,7 @@ impl App {
                 Modal::Field(field, text, selected) => Some((*field, text.clone(), *selected)),
                 _ => None,
             },
-            previewing: self.previewing.is_some(),
+            previewing: self.settings.previewing.is_some(),
             remote: Some(crate::relay::signed_in()),
             remote_account: ["account_login", "account_name"]
                 .into_iter()
@@ -346,29 +347,29 @@ impl App {
                     List::Themes => {
                         // The one in use deleted elsewhere: what shows
                         // follows what the list now marks.
-                        if !self.themes.reload() {
+                        if !self.prefs.themes.reload() {
                             self.apply_theme();
                         }
                     }
-                    List::Fonts => self.font_choices = App::font_choices(),
+                    List::Fonts => self.settings.font_choices = App::font_choices(),
                 }
-                self.settings.toggle(list);
+                self.settings.page.toggle(list);
             }
             Action::PickTheme(index) => {
-                self.settings.open = None;
-                self.previewing = None;
+                self.settings.page.open = None;
+                self.settings.previewing = None;
                 // By name: the list may read differently by now.
-                if let Some(name) = self.themes.all().get(index).map(|t| t.name.clone()) {
+                if let Some(name) = self.prefs.themes.all().get(index).map(|t| t.name.clone()) {
                     self.pick_theme(&name);
                 }
             }
             Action::PickFont(index) => {
-                self.settings.open = None;
+                self.settings.page.open = None;
                 self.commit_font(index);
             }
             Action::Customize => {
-                self.settings.open = None;
-                self.previewing = None;
+                self.settings.page.open = None;
+                self.settings.previewing = None;
                 self.finish_field();
                 self.customize_theme();
             }
@@ -408,13 +409,13 @@ impl App {
             }
             Action::Opacity(index) => self.set_opacity(index),
             Action::Blur(on) => {
-                self.blur = on;
+                self.prefs.blur = on;
                 crate::save_setting("blur", if on { "on" } else { "off" });
                 self.apply_blur();
             }
             Action::Shell(index) => {
                 self.set_shell(index);
-                self.installed = KINDS.map(|kind| shells::find(kind).is_some());
+                self.settings.installed = KINDS.map(|kind| shells::find(kind).is_some());
             }
             Action::Fetch(index) => self.set_fetch(index),
             Action::FetchConfig => {
@@ -425,7 +426,7 @@ impl App {
                 }
             }
             Action::TabsTop(top) => {
-                self.strip = if top { TabStrip::Top } else { TabStrip::Left };
+                self.prefs.strip = if top { TabStrip::Top } else { TabStrip::Left };
                 crate::save_setting("tabs", if top { "top" } else { "left" });
                 self.relayout();
             }
@@ -449,8 +450,8 @@ impl App {
                 }
                 // macOS applies it a few seconds later: show what was asked
                 // for, and read it back next time Settings opens.
-                if self.default_terminal.is_some() {
-                    self.default_terminal = Some(on);
+                if self.settings.default_terminal.is_some() {
+                    self.settings.default_terminal = Some(on);
                 }
             }
             Action::ResumePrograms(on) => crate::save_setting("resume_programs", if on { "on" } else { "off" }),
@@ -508,7 +509,7 @@ impl App {
                 crate::cursor::set_blinks(on);
                 self.ctx.blink_epoch = Instant::now();
             }
-            Action::Section(section) => self.settings.show(section),
+            Action::Section(section) => self.settings.page.show(section),
             Action::LineSpacing(index) => {
                 let Some(&(name, leading)) = crate::text::LINE_SPACINGS.get(index) else { return };
                 crate::save_setting("line_spacing", &name.to_lowercase());

@@ -10,7 +10,7 @@ impl App {
             return (1.0, 0.0);
         }
         let next = Instant::now() + Duration::from_millis(16);
-        self.animation_at = Some(self.animation_at.map_or(next, |a| a.min(next)));
+        self.view.animation_at = Some(self.view.animation_at.map_or(next, |a| a.min(next)));
         // Ease out: quick to start, settling gently.
         let ease = 1.0 - (1.0 - t).powi(3);
         (ease, (1.0 - ease) * APPEAR_TRAVEL)
@@ -22,8 +22,8 @@ impl App {
         let Some((opened, up)) =
             self.open_menu().map(|menu| (menu.opened, menu.kind == MenuKind::Account && account_up))
         else {
-            self.hits.menu_hits.clear();
-            self.hits.menu_rect = Rect::default();
+            self.view.hits.menu_hits.clear();
+            self.view.hits.menu_rect = Rect::default();
             return;
         };
         let (fade, short) = self.appear(opened);
@@ -35,8 +35,8 @@ impl App {
     }
     /// The open tab menu: Rename, a row of colors, Close.
     fn draw_open_menu(&mut self) {
-        self.hits.menu_hits.clear();
-        self.hits.menu_rect = Rect::default();
+        self.view.hits.menu_hits.clear();
+        self.view.hits.menu_rect = Rect::default();
         let Some(menu) = self.open_menu() else { return };
         match menu.kind {
             MenuKind::Pane => return self.draw_pane_menu(),
@@ -50,11 +50,11 @@ impl App {
         let several = self.tabs.len() > 1;
         let rows = if several { 5.0 } else { 4.0 };
         let h = rows * MENU_ROW + 12.0 + 9.0;
-        let x = menu.x.min(self.width - MENU_WIDTH - 8.0).max(4.0);
-        let y = menu.y.min(self.height - h - 8.0).max(4.0);
+        let x = menu.x.min(self.size.width - MENU_WIDTH - 8.0).max(4.0);
+        let y = menu.y.min(self.size.height - h - 8.0).max(4.0);
         let rect = Rect::new(x, y, MENU_WIDTH, h);
         let (mx, my) = self.mouse;
-        let Self { scene, ctx, hits, .. } = self;
+        let Self { scene, ctx, view: View { hits, .. }, .. } = self;
         let Hits { menu_hits, menu_rect, .. } = hits;
         let Ctx { text, theme, .. } = ctx;
         scene.set_layer(LAYER_OVERLAY);
@@ -137,12 +137,12 @@ impl App {
     /// Whether the account menu drops down from its button (in the title
     /// bar) rather than rising from it (at the sidebar's foot).
     pub(super) fn account_menu_down(&self) -> bool {
-        self.hits.account_hit.y < self.top()
+        self.view.hits.account_hit.y < self.top()
     }
     /// Where the account menu opens: under its button in the title bar,
     /// its right edge with the button's; over it at the sidebar's foot.
     pub(super) fn account_menu_at(&self) -> (f32, f32) {
-        let hit = self.hits.account_hit;
+        let hit = self.view.hits.account_hit;
         if self.account_menu_down() {
             (hit.right() - MENU_WIDTH, hit.bottom() + 6.0)
         } else {
@@ -163,11 +163,11 @@ impl App {
         } else {
             h += MENU_ROW;
         }
-        let x = menu.x.min(self.width - MENU_WIDTH - 8.0).max(4.0);
-        let y = if down { menu.y.min(self.height - h - 8.0).max(4.0) } else { (menu.y - h).max(4.0) };
+        let x = menu.x.min(self.size.width - MENU_WIDTH - 8.0).max(4.0);
+        let y = if down { menu.y.min(self.size.height - h - 8.0).max(4.0) } else { (menu.y - h).max(4.0) };
         let rect = Rect::new(x, y, MENU_WIDTH, h);
         let (mx, my) = self.mouse;
-        let Self { scene, ctx, hits, .. } = self;
+        let Self { scene, ctx, view: View { hits, .. }, .. } = self;
         let Hits { menu_hits, menu_rect, .. } = hits;
         let Ctx { text, theme, .. } = ctx;
         scene.set_layer(LAYER_OVERLAY);
@@ -244,11 +244,11 @@ impl App {
         }
         rows.push(("Close Pane", cmd("W"), MenuAction::ClosePane));
         let h = rows.len() as f32 * MENU_ROW + 12.0 + 2.0 * 9.0;
-        let x = menu.x.min(self.width - MENU_WIDTH - 8.0).max(4.0);
-        let y = menu.y.min(self.height - h - 8.0).max(4.0);
+        let x = menu.x.min(self.size.width - MENU_WIDTH - 8.0).max(4.0);
+        let y = menu.y.min(self.size.height - h - 8.0).max(4.0);
         let rect = Rect::new(x, y, MENU_WIDTH, h);
         let (mx, my) = self.mouse;
-        let Self { scene, ctx, hits, .. } = self;
+        let Self { scene, ctx, view: View { hits, .. }, .. } = self;
         let Hits { menu_hits, menu_rect, .. } = hits;
         let Ctx { text, theme, .. } = ctx;
         scene.set_layer(LAYER_OVERLAY);
@@ -280,14 +280,14 @@ impl App {
     /// An offered update: a pill at the foot of the sidebar, and above it
     /// the card with the release's version, size and date.
     pub(super) fn draw_update(&mut self) {
-        self.hits.update_hits.clear();
-        self.hits.update_card = Rect::default();
+        self.view.hits.update_hits.clear();
+        self.view.hits.update_card = Rect::default();
         let Some(offer) = &self.update else { return };
-        let sidebar = self.tab_list_visible() && self.strip == TabStrip::Left;
+        let sidebar = self.tab_list_visible() && self.prefs.strip == TabStrip::Left;
         let area = self.tab_area();
         let (mx, my) = self.mouse;
-        let height = self.height;
-        let Self { scene, ctx, compact, hits, .. } = self;
+        let height = self.size.height;
+        let Self { scene, ctx, prefs: Prefs { compact, .. }, view: View { hits, .. }, .. } = self;
         let Hits { update_hits, update_card, .. } = hits;
         let Ctx { text, theme, .. } = ctx;
         let ascent = text.ui_ascent(12.0);
@@ -416,11 +416,11 @@ impl App {
     /// A card at the top for each phone asking to control this machine:
     /// its name, the code to compare with what it shows, Deny and Allow.
     pub(super) fn draw_asks(&mut self) {
-        self.hits.ask_hits.clear();
+        self.view.hits.ask_hits.clear();
         let (mx, my) = self.mouse;
-        let width = self.width;
+        let width = self.size.width;
         let top = self.top();
-        let Self { scene, ctx, asks, hits, .. } = self;
+        let Self { scene, ctx, asks, view: View { hits, .. }, .. } = self;
         let Hits { ask_hits, .. } = hits;
         let Ctx { text, theme, .. } = ctx;
         const W: f32 = 340.0;
@@ -467,17 +467,17 @@ impl App {
     }
     pub(super) fn draw_toast(&mut self) {
         let Some((message, until)) = &self.ctx.toast else {
-            self.toast_shown = None;
+            self.view.toast_shown = None;
             return;
         };
         let (message, until) = (message.clone(), *until);
         // In: up into place as it fades in. Out: fading over its last moments.
         let now = Instant::now();
-        let shown = match &self.toast_shown {
+        let shown = match &self.view.toast_shown {
             Some((last, at)) if *last == message => *at,
             _ => now,
         };
-        self.toast_shown = Some((message.clone(), shown));
+        self.view.toast_shown = Some((message.clone(), shown));
         let (mut fade, short) = self.appear(shown);
         let left = until.saturating_duration_since(now);
         let wake = if left < TOAST_FADE {
@@ -486,10 +486,10 @@ impl App {
         } else {
             until - TOAST_FADE
         };
-        self.animation_at = Some(self.animation_at.map_or(wake, |a| a.min(wake)));
+        self.view.animation_at = Some(self.view.animation_at.map_or(wake, |a| a.min(wake)));
         let (right, bottom) = match self.focused_id().and_then(|id| self.panes.iter().find(|p| p.id == id)) {
             Some(pane) => (pane.rect.right(), pane.rect.y + pane.input_top()),
-            None => (self.width, self.height),
+            None => (self.size.width, self.size.height),
         };
         let Self { scene, ctx, .. } = self;
         let Ctx { text, theme, .. } = ctx;

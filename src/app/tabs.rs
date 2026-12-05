@@ -139,7 +139,7 @@ impl App {
     }
     /// The full sidebar lists a split tab's panes, a row and a number apiece.
     pub(super) fn lists_panes(&self) -> bool {
-        self.strip == TabStrip::Left && !self.compact
+        self.prefs.strip == TabStrip::Left && !self.prefs.compact
     }
     /// The tab list's rows in order, as `numbered_rows` gives them: the
     /// numbers the sidebar shows and ⌘-digits pick, from 1 at the start.
@@ -181,7 +181,7 @@ impl App {
     }
     pub(super) fn toggle_tab_list(&mut self) {
         let visible = !self.tab_list_visible();
-        self.tab_list = Some(visible);
+        self.prefs.tab_list = Some(visible);
         self.relayout();
         if !visible {
             self.ctx.show_toast(&format!("Tabs hidden · {} shows them", platform::shortcut("B")));
@@ -190,13 +190,13 @@ impl App {
     /// ⌘\: the sidebar between compact (numbers only) and full, as its
     /// button at the bottom does; a hidden one comes back.
     pub(super) fn toggle_compact(&mut self) {
-        if self.strip != TabStrip::Left {
+        if self.prefs.strip != TabStrip::Left {
             return;
         }
         if !self.tab_list_visible() {
-            self.tab_list = Some(true);
+            self.prefs.tab_list = Some(true);
         }
-        self.set_compact(!self.compact);
+        self.set_compact(!self.prefs.compact);
     }
     pub(super) fn step_tab(&mut self, delta: i32) {
         let n = self.tabs.len() as i32;
@@ -383,7 +383,7 @@ impl App {
             MenuAction::Settings => self.open_settings(),
             MenuAction::Account => {
                 self.open_settings();
-                self.settings.to_remote = true;
+                self.settings.page.to_remote = true;
                 self.dirty = true;
             }
             MenuAction::SignIn => crate::relay::sign_in(),
@@ -529,7 +529,7 @@ impl App {
             wake = Some(wake.map_or(now + Duration::from_millis(250), |w| w.min(now + Duration::from_millis(250))));
         }
         if let Some(at) = wake {
-            self.animation_at = Some(self.animation_at.map_or(at, |a| a.min(at)));
+            self.view.animation_at = Some(self.view.animation_at.map_or(at, |a| a.min(at)));
         }
     }
     /// A tab's title when it isn't named: its panes' folders, in layout
@@ -650,7 +650,7 @@ impl App {
             None => None,
         };
         if let Some(at) = wake {
-            self.animation_at = Some(self.animation_at.map_or(at, |a| a.min(at)));
+            self.view.animation_at = Some(self.view.animation_at.map_or(at, |a| a.min(at)));
         }
     }
 }

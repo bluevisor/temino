@@ -9,12 +9,12 @@ impl App {
                 self.key(key);
             }
             UiEvent::Resize { width, height, scale } => {
-                if (width as f32, height as f32) != self.window || scale != self.scale {
+                if (width as f32, height as f32) != self.size.window || scale != self.size.scale {
                     crate::debug_log!("window: {width}x{height} at {scale}x");
                 }
-                self.window = (width as f32, height as f32);
-                self.scale = scale;
-                self.set_zoom(self.zoom, false);
+                self.size.window = (width as f32, height as f32);
+                self.size.scale = scale;
+                self.set_zoom(self.size.zoom, false);
             }
             UiEvent::Modifiers(mods) => self.modifiers_changed(mods),
             // Every event draws a frame; this one asks for nothing else.
@@ -56,7 +56,7 @@ impl App {
                 }
             }
             UiEvent::Text(text) => {
-                self.preedit.clear();
+                self.view.preedit.clear();
                 self.ctx.blink_epoch = Instant::now();
                 if let Some((field, selected)) = self.field_mut() {
                     if std::mem::take(selected) {
@@ -72,15 +72,15 @@ impl App {
                     }
                 }
             }
-            UiEvent::Preedit(text) => self.preedit = text,
+            UiEvent::Preedit(text) => self.view.preedit = text,
             UiEvent::Background(index) => self.set_background(index),
             UiEvent::Shell(index) => self.set_shell(index),
             UiEvent::Wheel { dy, x, y, precise, .. } => {
-                let (x, y) = (x / self.zoom, y / self.zoom);
-                if self.strip == TabStrip::Left && self.tab_area().contains(x, y) {
+                let (x, y) = (x / self.size.zoom, y / self.size.zoom);
+                if self.prefs.strip == TabStrip::Left && self.tab_area().contains(x, y) {
                     self.scroll_sidebar(dy * if precise { 48.0 } else { SIDEBAR_ROW });
                 } else if let Some((SETTINGS, _)) = self.pane_at(x, y) {
-                    self.settings.wheel(dy, x, y);
+                    self.settings.page.wheel(dy, x, y);
                 } else if let Some((id, rect)) = self.pane_at(x, y) {
                     let Self { panes, ctx, .. } = self;
                     if let Some(pane) = panes.iter_mut().find(|p| p.id == id) {
@@ -89,10 +89,10 @@ impl App {
                 }
             }
             UiEvent::MouseDown { x, y, buttons, clicks, mods } => {
-                self.mouse_down(x / self.zoom, y / self.zoom, buttons, clicks, mods)
+                self.mouse_down(x / self.size.zoom, y / self.size.zoom, buttons, clicks, mods)
             }
-            UiEvent::MouseMoved { x, y, buttons } => self.mouse_moved(x / self.zoom, y / self.zoom, buttons),
-            UiEvent::MouseUp { x, y } => self.mouse_up(x / self.zoom, y / self.zoom),
+            UiEvent::MouseMoved { x, y, buttons } => self.mouse_moved(x / self.size.zoom, y / self.size.zoom, buttons),
+            UiEvent::MouseUp { x, y } => self.mouse_up(x / self.size.zoom, y / self.size.zoom),
         }
     }
     /// A key: the keys file's binding for it, else the default.
@@ -102,11 +102,11 @@ impl App {
             return;
         }
         if !self.is_renaming() && !self.is_editing_field() {
-            if self.bindings.refresh() && !self.bindings.errors.is_empty() {
-                let errors = &self.bindings.errors;
+            if self.prefs.bindings.refresh() && !self.prefs.bindings.errors.is_empty() {
+                let errors = &self.prefs.bindings.errors;
                 self.ctx.show_toast(&format!("Keys file: {} not understood ({})", errors.len(), errors[0]));
             }
-            if let Some(bind) = self.bindings.find(&key).cloned() {
+            if let Some(bind) = self.prefs.bindings.find(&key).cloned() {
                 self.dirty = true;
                 match bind {
                     Bind::Ignore => {}
@@ -158,7 +158,7 @@ impl App {
             return;
         }
         if key.named == Some(Named::Escape) {
-            if self.settings.open.take().is_some() {
+            if self.settings.page.open.take().is_some() {
                 self.dirty = true;
                 return;
             }
@@ -270,7 +270,7 @@ impl App {
                     true
                 }
                 (_, Some('b')) if key.shift() => {
-                    self.set_extended(!self.extended);
+                    self.set_extended(!self.prefs.extended);
                     true
                 }
                 (_, Some('b')) => {
@@ -363,55 +363,55 @@ impl App {
     pub(super) fn mouse_down(&mut self, x: f32, y: f32, pressed: i32, clicks: i32, mods: u32) {
         // A click off the field being typed in ends it.
         let on_field = matches!(self.pane_at(x, y), Some((SETTINGS, _)))
-            && matches!(self.settings.action_at(x, y), Some(Action::Edit(_)));
+            && matches!(self.settings.page.action_at(x, y), Some(Action::Edit(_)));
         if !on_field {
             self.finish_field();
         }
         // So does a click off the box a tab's name is typed in, keeping
         // the name, whatever else the click then does.
-        let on_rename = self.is_renaming() && self.hits.rename_field.contains(x, y);
+        let on_rename = self.is_renaming() && self.view.hits.rename_field.contains(x, y);
         if !on_rename {
             self.finish_rename();
         }
         let in_settings = matches!(self.pane_at(x, y), Some((SETTINGS, _)));
-        let action = if in_settings { self.settings.action_at(x, y) } else { None };
+        let action = if in_settings { self.settings.page.action_at(x, y) } else { None };
         // A click anywhere but a shortcut stops waiting for keys.
         if self.recording_action().is_some() && !matches!(action, Some(Action::RecordKey(_))) {
             self.modal = Modal::None;
             self.dirty = true;
         }
         // A click off the open list closes it, and does nothing else.
-        if self.settings.open.is_some() {
+        if self.settings.page.open.is_some() {
             let on_list = matches!(
                 action,
                 Some(Action::PickTheme(_) | Action::PickFont(_) | Action::List(_) | Action::Customize)
             );
             if !on_list {
-                self.settings.open = None;
+                self.settings.page.open = None;
                 self.dirty = true;
                 return;
             }
         }
         if let Some(menu) = self.take_menu() {
             // A click anywhere else only closes the menu.
-            if let Some(&(_, action)) = self.hits.menu_hits.iter().find(|(r, _)| r.contains(x, y)) {
+            if let Some(&(_, action)) = self.view.hits.menu_hits.iter().find(|(r, _)| r.contains(x, y)) {
                 self.menu_action(menu.tab, action);
-            } else if self.hits.menu_rect.contains(x, y) {
+            } else if self.view.hits.menu_rect.contains(x, y) {
                 self.modal = Modal::Menu(menu);
             }
             return;
         }
-        if let Some((_, device, allow)) = self.hits.ask_hits.iter().find(|(r, _, _)| r.contains(x, y)).cloned() {
+        if let Some((_, device, allow)) = self.view.hits.ask_hits.iter().find(|(r, _, _)| r.contains(x, y)).cloned() {
             crate::relay::decide(&device, allow);
             self.asks.retain(|(d, _, _)| *d != device);
             self.dirty = true;
             return;
         }
-        if let Some(&(_, action)) = self.hits.update_hits.iter().find(|(r, _)| r.contains(x, y)) {
+        if let Some(&(_, action)) = self.view.hits.update_hits.iter().find(|(r, _)| r.contains(x, y)) {
             self.update_action(action);
             return;
         }
-        if self.hits.update_card.contains(x, y) {
+        if self.view.hits.update_card.contains(x, y) {
             return;
         }
         // A click elsewhere puts the card away, and goes on to what it hit.
@@ -420,11 +420,11 @@ impl App {
         }
         // The sidebar's collapse button and the account button: in the
         // title bar on macOS, else at the sidebar's foot.
-        if self.hits.collapse_hit.contains(x, y) {
-            self.set_compact(!self.compact);
+        if self.view.hits.collapse_hit.contains(x, y) {
+            self.set_compact(!self.prefs.compact);
             return;
         }
-        if self.hits.account_hit.contains(x, y) {
+        if self.view.hits.account_hit.contains(x, y) {
             let (x, y) = self.account_menu_at();
             let menu = TabMenu { tab: self.tabs.active_id(), x, y, kind: MenuKind::Account, opened: Instant::now() };
             self.open_modal(Modal::Menu(menu));
@@ -435,7 +435,7 @@ impl App {
             self.pointer = Pointer::Sidebar;
             return;
         }
-        if let Some((_, id, url)) = self.hits.server_hits.iter().find(|(r, _, _)| r.contains(x, y)).cloned() {
+        if let Some((_, id, url)) = self.view.hits.server_hits.iter().find(|(r, _, _)| r.contains(x, y)).cloned() {
             // The link to a local server a pane runs: open it beside it.
             self.open_link(id, url);
             self.dirty = true;
@@ -444,7 +444,7 @@ impl App {
         // A pane's header goes to that pane; dragged, it moves the pane
         // (see pane_drag). An agent's header, or its extension, clicked,
         // opens or closes.
-        let agent = self.hits.header_hits.iter().find(|(r, _)| r.contains(x, y)).map(|&(_, id)| id);
+        let agent = self.view.hits.header_hits.iter().find(|(r, _)| r.contains(x, y)).map(|&(_, id)| id);
         if let Some(id) = agent.or_else(|| self.header_bar_at(x, y)) {
             if self.focused_id() != Some(id) {
                 self.set_focus(id);
@@ -459,7 +459,7 @@ impl App {
             pressed & buttons::SECONDARY != 0 || (cfg!(target_os = "macos") && mods & platform::mods::CONTROL != 0);
         // Hit areas are last frame's: a tab closed since has none of its own
         // any more, and a press on where it was does nothing.
-        let pane_hit = self.hits.pane_hits.iter().find(|(r, _, _)| r.contains(x, y)).copied();
+        let pane_hit = self.view.hits.pane_hits.iter().find(|(r, _, _)| r.contains(x, y)).copied();
         if let Some((_, tab_id, id)) = pane_hit {
             let Some(tab) = self.tabs.index_of(tab_id).filter(|&tab| self.tabs[tab].root.contains(id)) else { return };
             // A pane's line in the extended sidebar, or its agent header:
@@ -481,11 +481,11 @@ impl App {
             return;
         }
         if self.tab_area().contains(x, y) {
-            if let Some(&(_, tab)) = self.hits.close_hits.iter().find(|(r, _)| r.contains(x, y)) {
+            if let Some(&(_, tab)) = self.view.hits.close_hits.iter().find(|(r, _)| r.contains(x, y)) {
                 if let Some(index) = self.tabs.index_of(tab) {
                     self.close_tab(index);
                 }
-            } else if let Some(&(_, tab)) = self.hits.tab_hits.iter().find(|(r, _)| r.contains(x, y)) {
+            } else if let Some(&(_, tab)) = self.view.hits.tab_hits.iter().find(|(r, _)| r.contains(x, y)) {
                 let Some(index) = self.tabs.index_of(tab) else { return };
                 if secondary {
                     // The tab's menu opens at the pointer.
@@ -498,14 +498,14 @@ impl App {
                     self.switch_tab(index);
                     self.pointer = Pointer::Tab { tab, x, y, dragging: false };
                 }
-            } else if self.hits.new_tab_hit.contains(x, y) {
+            } else if self.view.hits.new_tab_hit.contains(x, y) {
                 if let Err(error) = self.new_tab() {
                     self.ctx.show_toast(&error);
                 }
             }
             return;
         }
-        if let Some(divider) = self.hits.dividers.iter().find(|d| d.grab_area().contains(x, y)) {
+        if let Some(divider) = self.view.hits.dividers.iter().find(|d| d.grab_area().contains(x, y)) {
             // A double click gives the panes it sits between the same room:
             // two panes meet in the middle, three in a row get a third each.
             if clicks >= 2 {
@@ -519,7 +519,7 @@ impl App {
         }
         let Some((id, rect)) = self.pane_at(x, y) else { return };
         if id == SETTINGS {
-            if let Some(action) = self.settings.action_at(x, y) {
+            if let Some(action) = self.settings.page.action_at(x, y) {
                 self.settings_action(action);
             }
             return;
@@ -573,9 +573,9 @@ impl App {
     pub(super) fn mouse_moved(&mut self, x: f32, y: f32, pressed: i32) {
         let edge_hover = |px, py| {
             self.sidebar_edge().contains(px, py)
-                || self.hits.dividers.iter().any(|d| d.grab_area().contains(px, py))
-                || self.hits.collapse_hit.contains(px, py)
-                || self.hits.account_hit.contains(px, py)
+                || self.view.hits.dividers.iter().any(|d| d.grab_area().contains(px, py))
+                || self.view.hits.collapse_hit.contains(px, py)
+                || self.view.hits.account_hit.contains(px, py)
         };
         if edge_hover(self.mouse.0, self.mouse.1) || edge_hover(x, y) {
             self.dirty = true;
@@ -583,14 +583,21 @@ impl App {
         self.mouse = (x, y);
         // A choice under the pointer previews, and one left stops (see `preview`).
         let previewable = matches!(self.pane_at(x, y), Some((SETTINGS, _)))
-            && self.settings.action_at(x, y).and_then(|a| settings::Preview::of(a, self.settings.open)).is_some();
-        if previewable || self.previewing.is_some() || self.settings.open.is_some() {
+            && self
+                .settings
+                .page
+                .action_at(x, y)
+                .and_then(|a| settings::Preview::of(a, self.settings.page.open))
+                .is_some();
+        if previewable || self.settings.previewing.is_some() || self.settings.page.open.is_some() {
             self.dirty = true;
         }
-        if !self.hits.update_hits.is_empty() {
+        if !self.view.hits.update_hits.is_empty() {
             // The pill and the card's buttons light up under the pointer.
             self.dirty = true;
-            if self.hits.update_card.contains(x, y) || self.hits.update_hits.iter().any(|(r, _)| r.contains(x, y)) {
+            if self.view.hits.update_card.contains(x, y)
+                || self.view.hits.update_hits.iter().any(|(r, _)| r.contains(x, y))
+            {
                 self.set_cursor(Cursor::Arrow);
                 return;
             }
@@ -620,12 +627,12 @@ impl App {
             }
             self.pointer = Pointer::Idle;
         }
-        let hover = self.hits.tab_hits.iter().find(|(r, _)| r.contains(x, y)).map(|&(_, tab)| tab);
-        if hover != self.hover_tab {
+        let hover = self.view.hits.tab_hits.iter().find(|(r, _)| r.contains(x, y)).map(|&(_, tab)| tab);
+        if hover != self.view.hover_tab {
             self.dirty = true;
-            self.hover_at = Instant::now();
+            self.view.hover_at = Instant::now();
         }
-        self.hover_tab = hover;
+        self.view.hover_tab = hover;
         match &self.pointer {
             Pointer::Divider(divider) if pressed != 0 => {
                 let divider = divider.clone();
@@ -646,9 +653,9 @@ impl App {
                 return;
             }
             Pointer::Sidebar if pressed != 0 => {
-                self.compact = x < SIDEBAR_SNAP;
-                if !self.compact {
-                    self.sidebar_width = sidebar_drag_width(x, self.width);
+                self.prefs.compact = x < SIDEBAR_SNAP;
+                if !self.prefs.compact {
+                    self.prefs.sidebar_width = sidebar_drag_width(x, self.size.width);
                 }
                 self.set_cursor(Cursor::ResizeColumn);
                 self.relayout();
@@ -668,7 +675,7 @@ impl App {
         // Only the pane under the pointer underlines a link.
         let over_chrome = self.sidebar_edge().contains(x, y)
             || self.tab_area().contains(x, y)
-            || self.hits.dividers.iter().any(|d| d.grab_area().contains(x, y));
+            || self.view.hits.dividers.iter().any(|d| d.grab_area().contains(x, y));
         let hovered = self.pane_at(x, y).map(|(id, _)| id).filter(|_| !over_chrome);
         for pane in self.panes.iter_mut().filter(|pane| Some(pane.id) != hovered) {
             pane.pointer_left();
@@ -683,24 +690,24 @@ impl App {
             self.dirty = true;
             return;
         }
-        if let Some(divider) = self.hits.dividers.iter().find(|d| d.grab_area().contains(x, y)) {
+        if let Some(divider) = self.view.hits.dividers.iter().find(|d| d.grab_area().contains(x, y)) {
             let cursor = if divider.axis == Axis::Row { Cursor::ResizeColumn } else { Cursor::ResizeRow };
             self.set_cursor(cursor);
             return;
         }
-        let server = self.hits.server_hits.iter().find(|(r, _, _)| r.contains(x, y)).map(|&(_, id, _)| id);
-        if server != self.server_hover {
-            self.server_hover = server;
+        let server = self.view.hits.server_hits.iter().find(|(r, _, _)| r.contains(x, y)).map(|&(_, id, _)| id);
+        if server != self.view.server_hover {
+            self.view.server_hover = server;
             self.dirty = true;
         }
         if server.is_some() {
             self.set_cursor(Cursor::Link);
             return;
         }
-        let header = self.hits.header_hits.iter().find(|(r, _)| r.contains(x, y)).map(|&(_, id)| id);
-        if header != self.header_hover {
+        let header = self.view.hits.header_hits.iter().find(|(r, _)| r.contains(x, y)).map(|&(_, id)| id);
+        if header != self.view.header_hover {
             // The header's toggle lights up under the pointer.
-            self.header_hover = header;
+            self.view.header_hover = header;
             self.dirty = true;
         }
         if header.is_some() {
@@ -722,11 +729,11 @@ impl App {
     }
     /// Scrolls the sidebar's list `dy` points down (up when negative).
     fn scroll_sidebar(&mut self, dy: f32) {
-        let scroll = (self.sidebar_scroll + dy).clamp(0.0, self.sidebar_scroll_max);
-        if scroll != self.sidebar_scroll {
-            self.sidebar_scroll = scroll;
+        let scroll = (self.view.sidebar_scroll + dy).clamp(0.0, self.view.sidebar_scroll_max);
+        if scroll != self.view.sidebar_scroll {
+            self.view.sidebar_scroll = scroll;
             // The row under the pointer is a different one now.
-            self.hover_tab = None;
+            self.view.hover_tab = None;
             self.dirty = true;
         }
     }
@@ -758,10 +765,10 @@ impl App {
     /// The input method's composition, over the text at the cursor, underlined.
     pub(super) fn draw_preedit(&mut self) {
         let Some(caret) = self.scene.caret else { return };
-        if self.preedit.is_empty() {
+        if self.view.preedit.is_empty() {
             return;
         }
-        let Self { scene, ctx, preedit, .. } = self;
+        let Self { scene, ctx, view: View { preedit, .. }, .. } = self;
         let cell = ctx.text.cell;
         let width = crate::editor::columns(preedit) as f32 * cell.width;
         scene.set_origin(0.0, 0.0);
@@ -780,10 +787,10 @@ impl App {
     /// candidate window opens beside it.
     pub(super) fn report_caret(&mut self) {
         let Some(caret) = self.scene.caret else { return };
-        let zoom = self.zoom;
+        let zoom = self.size.zoom;
         let at = [(caret.x * zoom) as i32, (caret.y * zoom) as i32, (caret.h * zoom) as i32];
-        if self.caret_sent != Some(at) {
-            self.caret_sent = Some(at);
+        if self.view.caret_sent != Some(at) {
+            self.view.caret_sent = Some(at);
             platform::set_text_caret(at[0], at[1], at[2]);
         }
     }

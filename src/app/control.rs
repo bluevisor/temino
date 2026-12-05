@@ -251,7 +251,7 @@ impl App {
             divider: rgb(theme.divider),
             dim: rgb(theme.text_dim),
             faint: rgb(theme.text_faint),
-            font_size: self.ctx.text.cell.size * self.zoom,
+            font_size: self.ctx.text.cell.size * self.size.zoom,
             dark: luma < 0.5,
         }
     }
@@ -294,7 +294,7 @@ impl App {
     /// Where each viewer's native view goes (hidden when its tab isn't
     /// showing). It slides itself in, header and all.
     pub(super) fn draw_viewers(&mut self, visible: &[(PaneId, Rect)]) {
-        let zoom = self.zoom;
+        let zoom = self.size.zoom;
         let placed: Vec<_> = self
             .viewers
             .iter()

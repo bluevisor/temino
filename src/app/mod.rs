@@ -29,6 +29,7 @@ use crate::update::{self, Release};
 use crate::viewer::{self, Viewer};
 use crate::Msg;
 use crate::PaneId;
+use state::*;
 
 mod api;
 mod chrome;
@@ -44,6 +45,7 @@ mod persist;
 mod prefs;
 mod preview;
 mod start;
+mod state;
 mod tabs;
 #[cfg(test)]
 mod tests;
@@ -385,94 +387,34 @@ pub struct App {
     tabs: Tabs,
     titles: HashMap<TabId, AiTitle>,
     slides: HashMap<TabId, Slide>,
-    strip: TabStrip,
-    /// The sidebar's width when not compact, and whether it is compact;
-    /// or extended, its rows grown to say what each pane is doing.
-    sidebar_width: f32,
-    compact: bool,
-    extended: bool,
-    /// Zen mode: the current tab alone, framed, and nothing else.
-    zen: bool,
-    /// How far the sidebar's list is scrolled down, and the most it can
-    /// be (from the last frame).
-    sidebar_scroll: f32,
-    sidebar_scroll_max: f32,
-    /// The current tab and the tab count the list last scrolled to show.
-    sidebar_shown: (usize, usize),
-    /// Command+B's choice to show or hide the tab list; until then it shows
-    /// once there is a second tab. Hidden, tabs still switch by key.
-    tab_list: Option<bool>,
-    /// The window's size in logical pixels, and physical pixels per logical one.
-    window: (f32, f32),
-    scale: f32,
-    /// Command+plus/minus: everything is drawn this much larger.
-    zoom: f32,
-    /// The window's size in zoomed pixels, which everything is laid out in.
-    width: f32,
-    height: f32,
+    /// The choices you made for how windows look, saved in settings.
+    prefs: Prefs,
+    /// What the window's chrome shows beside the tabs: hovers, scroll,
+    /// the toast, and what the last frame laid out.
+    view: View,
+    /// The window's size and zoom, which everything is laid out in.
+    size: Size,
     focused: bool,
     dirty: bool,
     title: String,
-    cursor: Cursor,
     quitting: bool,
     /// Closes this window or quits, once the loop has ended and the GPU is
     /// let go: the main thread exits right after, and the Vulkan driver
     /// tearing itself down then mustn't race this core destroying its device.
     leave: Option<fn()>,
-    /// When the frame on screen goes stale on its own (spinner, blink).
-    animation_at: Option<Instant>,
     pointer: Pointer,
-    /// What the last frame laid out for the pointer to land on.
-    hits: Hits,
-    /// The agent header under the pointer, and the pane whose server
-    /// link is.
-    header_hover: Option<PaneId>,
-    server_hover: Option<PaneId>,
     /// What has the keyboard and the next click before the panes do.
     modal: Modal,
     /// The tab number a ⌘-digit just picked and when: a quick next digit
     /// extends it (⌘1 ⌘2 → tab 12).
     tab_digits: Option<(usize, Instant)>,
-    hover_tab: Option<TabId>,
-    /// When the pointer came onto the hovered tab, for its path's label.
-    hover_at: Instant,
     mouse: (f32, f32),
     /// The modifier keys held, as last reported.
     held: u32,
-    /// What an input method is composing, drawn at the cursor.
-    preedit: String,
-    /// The caret last reported to the platform, in window pixels.
-    caret_sent: Option<[i32; 3]>,
     /// The pane installing a shell or a fetch from Settings ▸ Shell, and which.
     installing: Option<(PaneId, Install)>,
-    /// The Settings tab's page, and what it shows that the theme doesn't.
-    settings: settings::Page,
-    /// The theme library, the scheme in use, and the background picked
-    /// over it (None: the scheme's own).
-    themes: Themes,
-    /// The keys file, as last read.
-    bindings: Bindings,
-    /// The choice the pointer is over in Settings, shown for now in place
-    /// of the one in use (see `preview`), and whether it failed to load.
-    previewing: Option<settings::Preview>,
-    preview_failed: bool,
-    /// The theme editor, open on a theme of your own: the color it's
-    /// changing, and whether Delete was clicked once already.
-    theme_edit: Option<(theme::Slot, bool)>,
-    background: Option<usize>,
-    /// Light or Dark, as picked in Settings; None: each theme's own.
-    mode: Option<Mode>,
-    /// The fonts Settings' font list offers (None: the bundled one), as of
-    /// it opening.
-    font_choices: Vec<Option<String>>,
-    opacity: usize,
-    blur: bool,
-    /// Which of KINDS are installed, as of the Settings tab opening.
-    installed: [bool; KINDS.len()],
-    /// Which of fetch::FETCHES are installed, as of opening Settings.
-    fetches_installed: [bool; FETCHES.len()],
-    /// Temino is the system's terminal, as of the Settings tab opening.
-    default_terminal: Option<bool>,
+    /// The Settings tab: its page, and what it looked up when it opened.
+    settings: SettingsState,
     update: Option<UpdateOffer>,
     /// When the current foreground minute began (analytics' gauge).
     active_at: Instant,
@@ -482,28 +424,14 @@ pub struct App {
     /// Phones asking to control this machine (device, name, code), and
     /// where their Allow and Deny buttons are.
     asks: Vec<(String, String, String)>,
-    /// The toast on screen and when it came up: it fades in from there.
-    toast_shown: Option<(String, Instant)>,
     /// Quitting to start the installed update.
     relaunch: bool,
     /// Whether this window keeps the tabs (and their output) for the next
     /// launch, and checks for updates: the first one does, and when it
     /// closes the oldest left takes over.
     primary: bool,
-    /// `TEMINO_RECAP_TEST=<seconds>`: show the focused pane's recap this
-    /// long after launch, as Command+I would, for screenshots.
-    recap_test: Option<Instant>,
-    /// `TEMINO_OPEN_TEST=<link>`: open it from the focused pane two
-    /// seconds after launch, as a click on it would, for screenshots.
-    open_test: Option<(Instant, String)>,
-    /// `TEMINO_ASK_TEST=<request>`: ask it in AI mode from the focused pane
-    /// two seconds after launch, as typing it and Enter would, for screenshots.
-    ask_test: Option<(Instant, String)>,
-    /// `TEMINO_TYPE_TEST=<command>|<command>…`: type each into the focused
-    /// pane and press Enter, the first two seconds after launch and the rest
-    /// a second apart, for screenshots. A last one left without `|` after it
-    /// stays in the input, unsent.
-    type_test: Option<(Instant, Vec<String>)>,
+    /// Launch-time stand-ins for a hand on the keyboard, for screenshots.
+    demos: Demos,
     /// When the state for remotes is next built, while any watch.
     remote_at: Instant,
 }
@@ -585,84 +513,94 @@ impl App {
             tabs: Tabs::new(),
             titles: HashMap::new(),
             slides: HashMap::new(),
-            strip: match std::env::var("TEMINO_TABS").ok().or_else(|| crate::setting("tabs")).as_deref() {
-                Some("top") => TabStrip::Top,
-                _ => TabStrip::Left,
+            prefs: Prefs {
+                strip: match std::env::var("TEMINO_TABS").ok().or_else(|| crate::setting("tabs")).as_deref() {
+                    Some("top") => TabStrip::Top,
+                    _ => TabStrip::Left,
+                },
+                sidebar_width: crate::setting("sidebar_width")
+                    .and_then(|w| w.parse().ok())
+                    .unwrap_or(SIDEBAR_WIDTH)
+                    .clamp(SIDEBAR_MIN, SIDEBAR_MAX),
+                compact: crate::setting("sidebar").as_deref() == Some("compact"),
+                extended: crate::setting("sidebar").as_deref() == Some("extended"),
+                zen: crate::setting("zen").as_deref() == Some("on"),
+                tab_list: None,
+                themes,
+                bindings: Bindings::default(),
+                background,
+                mode,
+                opacity,
+                blur: crate::setting("blur").as_deref() == Some("on"),
             },
-            sidebar_width: crate::setting("sidebar_width")
-                .and_then(|w| w.parse().ok())
-                .unwrap_or(SIDEBAR_WIDTH)
-                .clamp(SIDEBAR_MIN, SIDEBAR_MAX),
-            compact: crate::setting("sidebar").as_deref() == Some("compact"),
-            extended: crate::setting("sidebar").as_deref() == Some("extended"),
-            zen: crate::setting("zen").as_deref() == Some("on"),
-            sidebar_scroll: 0.0,
-            sidebar_scroll_max: 0.0,
-            sidebar_shown: (usize::MAX, 0),
-            tab_list: None,
-            window: (width as f32, height as f32),
-            scale: 1.0,
-            zoom: 1.0,
-            width: width as f32,
-            height: height as f32,
+            view: View {
+                sidebar_scroll: 0.0,
+                sidebar_scroll_max: 0.0,
+                sidebar_shown: (usize::MAX, 0),
+                cursor: Cursor::IBeam,
+                animation_at: None,
+                hits: Hits::default(),
+                header_hover: None,
+                server_hover: None,
+                hover_tab: None,
+                hover_at: Instant::now(),
+                preedit: String::new(),
+                caret_sent: None,
+                toast_shown: None,
+            },
+            size: Size {
+                window: (width as f32, height as f32),
+                scale: 1.0,
+                zoom: 1.0,
+                width: width as f32,
+                height: height as f32,
+            },
             focused: true,
             dirty: true,
             title: String::new(),
-            cursor: Cursor::IBeam,
             quitting: false,
             leave: None,
-            animation_at: None,
             pointer: Pointer::Idle,
-            hits: Hits::default(),
-            header_hover: None,
-            server_hover: None,
             modal: Modal::None,
             tab_digits: None,
-            hover_tab: None,
-            hover_at: Instant::now(),
             mouse: (0.0, 0.0),
             held: 0,
-            preedit: String::new(),
-            caret_sent: None,
             installing: None,
-            settings: settings::Page::default(),
-            themes,
-            bindings: Bindings::default(),
-            previewing: None,
-            preview_failed: false,
-            theme_edit: None,
-            background,
-            mode,
-            font_choices: Vec::new(),
-            opacity,
-            blur: crate::setting("blur").as_deref() == Some("on"),
-            installed: [false; KINDS.len()],
-            fetches_installed: [false; FETCHES.len()],
-            default_terminal: None,
+            settings: SettingsState {
+                page: settings::Page::default(),
+                previewing: None,
+                preview_failed: false,
+                theme_edit: None,
+                font_choices: Vec::new(),
+                installed: [false; KINDS.len()],
+                fetches_installed: [false; FETCHES.len()],
+                default_terminal: None,
+            },
             update: None,
             active_at: Instant::now(),
             daily_at: Instant::now() + DAILY_CHECK_EVERY,
             asks: Vec::new(),
-            toast_shown: None,
             remote_at: Instant::now(),
-            open_test: std::env::var("TEMINO_OPEN_TEST")
-                .ok()
-                .map(|link| (Instant::now() + Duration::from_secs(2), link)),
-            ask_test: std::env::var("TEMINO_ASK_TEST")
-                .ok()
-                .map(|request| (Instant::now() + Duration::from_secs(2), request)),
-            type_test: std::env::var("TEMINO_TYPE_TEST").ok().map(|commands| {
-                (Instant::now() + Duration::from_secs(2), commands.split('|').rev().map(str::to_owned).collect())
-            }),
-            recap_test: std::env::var("TEMINO_RECAP_TEST")
-                .ok()
-                .and_then(|seconds| seconds.parse::<f32>().ok())
-                .map(|seconds| Instant::now() + Duration::from_secs_f32(seconds)),
+            demos: Demos {
+                open: std::env::var("TEMINO_OPEN_TEST")
+                    .ok()
+                    .map(|link| (Instant::now() + Duration::from_secs(2), link)),
+                ask: std::env::var("TEMINO_ASK_TEST")
+                    .ok()
+                    .map(|request| (Instant::now() + Duration::from_secs(2), request)),
+                typing: std::env::var("TEMINO_TYPE_TEST").ok().map(|commands| {
+                    (Instant::now() + Duration::from_secs(2), commands.split('|').rev().map(str::to_owned).collect())
+                }),
+                recap: std::env::var("TEMINO_RECAP_TEST")
+                    .ok()
+                    .and_then(|seconds| seconds.parse::<f32>().ok())
+                    .map(|seconds| Instant::now() + Duration::from_secs_f32(seconds)),
+            },
             relaunch: false,
             primary: matches!(start, Start::Restore),
         };
         app.apply_blur();
-        app.bindings.refresh();
+        app.prefs.bindings.refresh();
         app.apply_quick_terminal();
         app.set_zoom(
             crate::setting("zoom").and_then(|z| z.parse().ok()).unwrap_or(DEFAULT_FONT_SIZE / BASE_FONT_SIZE),
@@ -902,9 +840,9 @@ impl App {
     }
 
     fn set_cursor(&mut self, cursor: Cursor) {
-        if cursor != self.cursor {
+        if cursor != self.view.cursor {
             platform::set_cursor(cursor);
-            self.cursor = cursor;
+            self.view.cursor = cursor;
         }
     }
 

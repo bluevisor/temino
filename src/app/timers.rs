@@ -77,12 +77,12 @@ impl App {
         match timer {
             Timer::Daily => self.primary.then_some(self.daily_at),
             Timer::Toast => self.ctx.toast.as_ref().map(|(_, at)| *at),
-            Timer::Animation => self.animation_at,
+            Timer::Animation => self.view.animation_at,
             Timer::Remote => remote::watched().then_some(self.remote_at),
-            Timer::OpenTest => self.open_test.as_ref().map(|(at, _)| *at),
-            Timer::TypeTest => self.type_test.as_ref().map(|(at, _)| *at),
-            Timer::AskTest => self.ask_test.as_ref().map(|(at, _)| *at),
-            Timer::RecapTest => self.recap_test,
+            Timer::OpenTest => self.demos.open.as_ref().map(|(at, _)| *at),
+            Timer::TypeTest => self.demos.typing.as_ref().map(|(at, _)| *at),
+            Timer::AskTest => self.demos.ask.as_ref().map(|(at, _)| *at),
+            Timer::RecapTest => self.demos.recap,
         }
     }
 
@@ -106,7 +106,7 @@ impl App {
                 remote::publish(platform::window_no(), state, lines);
             }
             Timer::OpenTest => {
-                if let Some((_, link)) = self.open_test.take() {
+                if let Some((_, link)) = self.demos.open.take() {
                     if let Some(id) = self.focused_id() {
                         self.open_link(id, link);
                     }
@@ -114,19 +114,19 @@ impl App {
                 self.dirty = true;
             }
             Timer::TypeTest => {
-                if let Some((_, mut commands)) = self.type_test.take() {
+                if let Some((_, mut commands)) = self.demos.typing.take() {
                     if let Some(command) = commands.pop() {
                         self.type_text(command.as_bytes());
                         if !commands.is_empty() {
                             self.type_text(b"\r");
-                            self.type_test = Some((now + Duration::from_secs(1), commands));
+                            self.demos.typing = Some((now + Duration::from_secs(1), commands));
                         }
                     }
                 }
                 self.dirty = true;
             }
             Timer::AskTest => {
-                if let Some((_, request)) = self.ask_test.take() {
+                if let Some((_, request)) = self.demos.ask.take() {
                     let id = self.focused_id();
                     if let Some(pane) = self.panes.iter_mut().find(|p| Some(p.id) == id) {
                         pane.ask_test(&mut self.ctx, &request);
@@ -135,7 +135,7 @@ impl App {
                 self.dirty = true;
             }
             Timer::RecapTest => {
-                self.recap_test = None;
+                self.demos.recap = None;
                 self.fire_recap_test(now);
             }
         }
@@ -147,12 +147,12 @@ impl App {
         // tab or pane, that menu; with settings, the Settings tab.
         let menu = std::env::var("TEMINO_MENU_TEST").unwrap_or_default();
         let kind = match menu.as_str() {
-            "account" if self.hits.account_hit.w > 0.0 => {
+            "account" if self.view.hits.account_hit.w > 0.0 => {
                 let (x, y) = self.account_menu_at();
                 Some((MenuKind::Account, x, y))
             }
-            "tab" => self.hits.tab_hits.first().map(|(row, _)| (MenuKind::Tab, row.x + 40.0, row.bottom() - 6.0)),
-            "pane" => Some((MenuKind::Pane, self.width * 0.5, self.height * 0.3)),
+            "tab" => self.view.hits.tab_hits.first().map(|(row, _)| (MenuKind::Tab, row.x + 40.0, row.bottom() - 6.0)),
+            "pane" => Some((MenuKind::Pane, self.size.width * 0.5, self.size.height * 0.3)),
             _ => None,
         };
         if let Some((kind, x, y)) = kind {

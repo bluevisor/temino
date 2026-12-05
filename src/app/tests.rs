@@ -76,7 +76,7 @@ impl Window {
 
     /// The middle of tab `id`'s row in the tab list, as last drawn.
     fn row(&self, id: TabId) -> (f32, f32) {
-        let (rect, _) = self.hits.tab_hits.iter().find(|(_, tab)| *tab == id).expect("the tab's row");
+        let (rect, _) = self.view.hits.tab_hits.iter().find(|(_, tab)| *tab == id).expect("the tab's row");
         (rect.x + rect.w / 2.0, rect.y + rect.h / 2.0)
     }
 
@@ -99,7 +99,7 @@ fn a_window_opens_draws_and_takes_new_tabs_with_no_gpu() {
     assert_eq!(window.shape(), [[1], [2]]);
     assert_eq!(window.tabs.active(), 1);
     // Both tabs have a row to click.
-    assert_eq!(window.hits.tab_hits.len(), 2);
+    assert_eq!(window.view.hits.tab_hits.len(), 2);
 }
 
 /// #189: a press held on the last tab while another tab's shell exits,
@@ -228,7 +228,7 @@ fn every_frame_lays_out_after_tabs_and_panes_come_and_go() {
     window.close_tab(0);
     window.render();
     assert_eq!(window.shape(), [[2, 3]]);
-    assert_eq!(window.hits.tab_hits.len(), usize::from(window.tab_list_visible()));
+    assert_eq!(window.view.hits.tab_hits.len(), usize::from(window.tab_list_visible()));
 }
 
 /// The one window in these tests that keeps its tabs for the next launch,
@@ -456,8 +456,8 @@ fn settings_waiting_for_a_shortcut_takes_the_next_key_and_escape_stops_it() {
 fn the_window_wakes_for_every_timer_thats_running_and_no_later() {
     let mut window = window(1);
     window.ctx.show_toast("saved");
-    window.animation_at = Some(Instant::now() + Duration::from_secs(5));
-    window.recap_test = Some(Instant::now() + Duration::from_secs(7));
+    window.view.animation_at = Some(Instant::now() + Duration::from_secs(5));
+    window.demos.recap = Some(Instant::now() + Duration::from_secs(7));
     let wake = window.next_wakeup().expect("a wakeup");
     for timer in [Timer::Toast, Timer::Animation, Timer::RecapTest] {
         let at = window.timer_at(timer).unwrap_or_else(|| panic!("{timer:?} isn't running"));
@@ -499,7 +499,7 @@ fn the_editor_deletes_the_theme_in_use_after_another_was_added_before_it() {
     window.delete_theme();
     assert!(!std::path::Path::new(&file("Test Zed")).exists());
     assert!(std::path::Path::new(&file("Test Aaa")).exists());
-    assert_eq!(window.themes.current().name, "Test Aaa");
+    assert_eq!(window.prefs.themes.current().name, "Test Aaa");
     let _ = std::fs::remove_file(file("Test Aaa"));
     crate::save_setting("theme", "");
 }

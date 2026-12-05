@@ -9,25 +9,25 @@ use crate::theme::{Channel, Slot};
 impl App {
     /// The theme in use, if it's one of your own.
     fn own_theme(&self) -> Option<&Palette> {
-        Some(self.themes.current()).filter(|t| t.file.is_some())
+        Some(self.prefs.themes.current()).filter(|t| t.file.is_some())
     }
 
     /// What the editor draws, while it's open on a theme of your own.
     pub(super) fn theme_edit_values(&self) -> Option<settings::ThemeEdit> {
-        let (slot, confirm_delete) = self.theme_edit?;
+        let (slot, confirm_delete) = self.settings.theme_edit?;
         let palette = self.own_theme()?.clone();
         Some(settings::ThemeEdit { palette, slot, confirm_delete })
     }
 
     /// Opens the editor on the theme in use if it's yours, or closes it.
     pub(super) fn open_theme_editor(&mut self, open: bool) {
-        self.theme_edit = (open && self.own_theme().is_some()).then_some((Slot::Background, false));
+        self.settings.theme_edit = (open && self.own_theme().is_some()).then_some((Slot::Background, false));
     }
 
     /// Picks the theme called `name` from a freshly read library.
     fn select_theme(&mut self, name: &str) {
-        self.themes.select(name);
-        crate::save_setting("theme", &self.themes.current().name);
+        self.prefs.themes.select(name);
+        crate::save_setting("theme", &self.prefs.themes.current().name);
         self.apply_theme();
     }
 
@@ -45,15 +45,15 @@ impl App {
     /// background picked over it included), saved as a theme of your own
     /// and opened in the editor.
     pub(super) fn duplicate_theme(&mut self) {
-        self.themes.reload();
+        self.prefs.themes.reload();
         let mode = self.shown_mode();
-        let current = self.themes.current();
+        let current = self.prefs.themes.current();
         // Named for the version shown when it isn't the theme's own.
         let base =
             if current.mode() == mode { current.name.clone() } else { format!("{} {}", current.name, mode.name()) };
-        let name = theme::copy_name(self.themes.all(), &base);
+        let name = theme::copy_name(self.prefs.themes.all(), &base);
         let mut copy = current.in_mode(mode).copy_as(&name);
-        if let Some(&(_, rgb)) = self.background.and_then(|i| backgrounds(mode).get(i)) {
+        if let Some(&(_, rgb)) = self.prefs.background.and_then(|i| backgrounds(mode).get(i)) {
             copy.background = rgb;
         }
         let dir = themes_dir();
@@ -64,7 +64,7 @@ impl App {
             return;
         }
         // The copy has the background in it now.
-        self.background = None;
+        self.prefs.background = None;
         crate::save_setting("background", "");
         self.select_theme(&name);
         self.open_theme_editor(true);
@@ -74,44 +74,44 @@ impl App {
     /// Delete asks once; the second click removes the theme's file and
     /// goes back to the theme before it in the list.
     pub(super) fn delete_theme(&mut self) {
-        let Some((slot, armed)) = self.theme_edit else { return };
+        let Some((slot, armed)) = self.settings.theme_edit else { return };
         if !armed {
-            self.theme_edit = Some((slot, true));
+            self.settings.theme_edit = Some((slot, true));
             return;
         }
         let Some(own) = self.own_theme() else { return };
         let (name, path) = (own.name.clone(), own.file.clone().unwrap_or_default());
-        let previous = self.themes.name_before();
+        let previous = self.prefs.themes.name_before();
         if let Err(error) = std::fs::remove_file(&path) {
             crate::store::log(&format!("delete theme {}: {error}", path.display()));
             self.ctx.show_toast(&format!("Couldn't delete {name}"));
             return;
         }
         self.select_theme(&previous);
-        self.theme_edit = None;
+        self.settings.theme_edit = None;
         self.ctx.show_toast(&format!("Deleted {name}"));
     }
 
     pub(super) fn pick_slot(&mut self, slot: Slot) {
-        if let Some(edit) = &mut self.theme_edit {
+        if let Some(edit) = &mut self.settings.theme_edit {
             *edit = (slot, false);
         }
     }
 
     /// Sets the picked color of the theme being edited, saves it, and shows it.
     fn set_color(&mut self, rgb: u32) {
-        let Some((slot, _)) = self.theme_edit else { return };
-        let Some(own) = Some(self.themes.current_mut()).filter(|t| t.file.is_some()) else { return };
+        let Some((slot, _)) = self.settings.theme_edit else { return };
+        let Some(own) = Some(self.prefs.themes.current_mut()).filter(|t| t.file.is_some()) else { return };
         slot.set(own, rgb);
         if let Err(error) = own.save() {
             self.ctx.show_toast(&error);
         }
-        self.theme_edit = Some((slot, false));
+        self.settings.theme_edit = Some((slot, false));
         self.apply_theme();
     }
 
     pub(super) fn nudge_color(&mut self, channel: Channel, step: i32) {
-        let (Some((slot, _)), Some(own)) = (self.theme_edit, self.own_theme()) else { return };
+        let (Some((slot, _)), Some(own)) = (self.settings.theme_edit, self.own_theme()) else { return };
         if step != 0 {
             self.set_color(theme::nudge(slot.get(own), channel, step));
         }
@@ -119,7 +119,7 @@ impl App {
 
     /// What a theme editor field starts with when clicked.
     pub(super) fn theme_field_text(&self, field: Field) -> String {
-        let (Some((slot, _)), Some(own)) = (self.theme_edit, self.own_theme()) else { return String::new() };
+        let (Some((slot, _)), Some(own)) = (self.settings.theme_edit, self.own_theme()) else { return String::new() };
         match field {
             Field::ThemeName => own.name.clone(),
             _ => theme::hex(slot.get(own)),
@@ -137,7 +137,7 @@ impl App {
             return;
         }
         let Some(own) = self.own_theme().cloned() else { return };
-        let name = match theme::check_name(self.themes.all(), text, Some(self.themes.index())) {
+        let name = match theme::check_name(self.prefs.themes.all(), text, Some(self.prefs.themes.index())) {
             Ok(name) if name == own.name => return,
             Ok(name) => name,
             Err(why) => return self.ctx.show_toast(&why),

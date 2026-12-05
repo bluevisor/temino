@@ -123,14 +123,14 @@ impl App {
     fn landing_at(&self, x: f32, y: f32, id: PaneId) -> Option<Landing> {
         let slots = self.tab_slots(self.tabs.active()).0;
         if self.tab_area().contains(x, y) {
-            if self.hits.new_tab_hit.contains(x, y) {
+            if self.view.hits.new_tab_hit.contains(x, y) {
                 // A pane alone in its tab has its own tab already.
                 return (slots.len() > 1).then_some(Landing::NewTab);
             }
             // A tab's row, or one of its pane lines under it.
             let tab =
-                self.hits.tab_hits.iter().find(|(r, _)| r.contains(x, y)).map(|&(_, tab)| tab).or_else(|| {
-                    self.hits.pane_hits.iter().find(|(r, _, _)| r.contains(x, y)).map(|&(_, tab, _)| tab)
+                self.view.hits.tab_hits.iter().find(|(r, _)| r.contains(x, y)).map(|&(_, tab)| tab).or_else(|| {
+                    self.view.hits.pane_hits.iter().find(|(r, _, _)| r.contains(x, y)).map(|&(_, tab, _)| tab)
                 })?;
             let index = self.tabs.index_of(tab)?;
             let open = index != self.tabs.active() && !self.tabs[index].root.contains(SETTINGS);
@@ -218,8 +218,8 @@ impl App {
         let slot = |id: PaneId| slots.iter().find(|(pane, _)| *pane == id).map(|&(_, rect)| rect);
         let target = match drag.target {
             Some(Landing::Pane(id, drop)) => slot(id).map(|rect| drop.area(rect).inset(6.0, 6.0)),
-            Some(Landing::Tab(to)) => self.hits.tab_hits.iter().find(|(_, tab)| *tab == to).map(|&(rect, _)| rect),
-            Some(Landing::NewTab) => Some(self.hits.new_tab_hit),
+            Some(Landing::Tab(to)) => self.view.hits.tab_hits.iter().find(|(_, tab)| *tab == to).map(|&(rect, _)| rect),
+            Some(Landing::NewTab) => Some(self.view.hits.new_tab_hit),
             None => None,
         };
         let source = slot(drag.id);

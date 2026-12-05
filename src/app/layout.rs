@@ -309,15 +309,15 @@ impl App {
         self.relayout();
     }
     pub(super) fn tab_list_visible(&self) -> bool {
-        !self.zen && self.tab_list.unwrap_or(self.tabs.len() > 1)
+        !self.prefs.zen && self.prefs.tab_list.unwrap_or(self.tabs.len() > 1)
     }
     /// How much of the window's top the title bar takes, in zoomed pixels:
     /// none in zen mode.
     pub(super) fn top(&self) -> f32 {
-        if self.zen {
+        if self.prefs.zen {
             0.0
         } else {
-            platform::TITLEBAR / self.zoom
+            platform::TITLEBAR / self.size.zoom
         }
     }
     /// The tab list's area, under the title bar; empty while it is hidden.
@@ -325,56 +325,56 @@ impl App {
         if !self.tab_list_visible() {
             return Rect::default();
         }
-        let (top, height) = (self.top(), (self.height - self.top()).max(1.0));
-        match self.strip {
-            TabStrip::Left if self.compact => Rect::new(0.0, top, SIDEBAR_COMPACT, height),
-            TabStrip::Left => Rect::new(0.0, top, self.sidebar_width.min(self.width / 2.0), height),
-            TabStrip::Top => Rect::new(0.0, top, self.width, TAB_BAR_HEIGHT),
+        let (top, height) = (self.top(), (self.size.height - self.top()).max(1.0));
+        match self.prefs.strip {
+            TabStrip::Left if self.prefs.compact => Rect::new(0.0, top, SIDEBAR_COMPACT, height),
+            TabStrip::Left => Rect::new(0.0, top, self.prefs.sidebar_width.min(self.size.width / 2.0), height),
+            TabStrip::Top => Rect::new(0.0, top, self.size.width, TAB_BAR_HEIGHT),
         }
     }
     /// Where a press grabs the sidebar's edge; empty without a sidebar.
     pub(super) fn sidebar_edge(&self) -> Rect {
         let area = self.tab_area();
-        if self.strip != TabStrip::Left || area.w == 0.0 {
+        if self.prefs.strip != TabStrip::Left || area.w == 0.0 {
             return Rect::default();
         }
         Rect::new(area.right() - GRAB, area.y, 2.0 * GRAB, area.h)
     }
     pub(super) fn set_compact(&mut self, compact: bool) {
-        self.compact = compact;
+        self.prefs.compact = compact;
         self.relayout();
         self.save_sidebar();
     }
     pub(super) fn set_extended(&mut self, extended: bool) {
-        self.extended = extended;
-        if extended && self.compact {
-            self.compact = false;
+        self.prefs.extended = extended;
+        if extended && self.prefs.compact {
+            self.prefs.compact = false;
             self.relayout();
         }
         if extended && !self.tab_list_visible() {
-            self.tab_list = Some(true);
+            self.prefs.tab_list = Some(true);
             self.relayout();
         }
         self.dirty = true;
         self.save_sidebar();
     }
     pub(super) fn save_sidebar(&self) {
-        let mode = match (self.compact, self.extended) {
+        let mode = match (self.prefs.compact, self.prefs.extended) {
             (true, _) => "compact",
             (false, true) => "extended",
             (false, false) => "full",
         };
         crate::save_setting("sidebar", mode);
-        crate::save_setting("sidebar_width", &format!("{}", self.sidebar_width.round()));
+        crate::save_setting("sidebar_width", &format!("{}", self.prefs.sidebar_width.round()));
     }
     pub(super) fn content_rect(&self) -> Rect {
-        if self.zen {
+        if self.prefs.zen {
             return self.zen_frame();
         }
-        let (width, top) = (self.width, self.top());
-        let height = (self.height - top).max(1.0);
+        let (width, top) = (self.size.width, self.top());
+        let height = (self.size.height - top).max(1.0);
         let area = self.tab_area();
-        match self.strip {
+        match self.prefs.strip {
             TabStrip::Left => Rect::new(area.w, top, (width - area.w).max(1.0), height),
             TabStrip::Top => Rect::new(0.0, top + area.h, width, (height - area.h).max(1.0)),
         }
@@ -385,7 +385,7 @@ impl App {
         let (mut panes, dividers) = self.tab_slots(index);
         for (id, rect) in &mut panes {
             // Zen mode has no headers.
-            if let Some(pane) = self.panes.iter().find(|pane| pane.id == *id).filter(|_| !self.zen) {
+            if let Some(pane) = self.panes.iter().find(|pane| pane.id == *id).filter(|_| !self.prefs.zen) {
                 *rect = under_header(*rect, pane.view.header_reach);
             }
         }
@@ -422,17 +422,18 @@ impl App {
                 }
             }
             if index == self.tabs.active() {
-                self.hits.dividers = dividers;
+                self.view.hits.dividers = dividers;
             }
         }
         self.dirty = true;
     }
     /// The tab whose slot in the list is under the pointer, along the list.
     pub(super) fn tab_slot_at(&self, x: f32, y: f32) -> Option<usize> {
-        self.hits
+        self.view
+            .hits
             .tab_hits
             .iter()
-            .find(|(r, _)| match self.strip {
+            .find(|(r, _)| match self.prefs.strip {
                 TabStrip::Left => y >= r.y && y < r.bottom() + 4.0,
                 TabStrip::Top => x >= r.x && x < r.right() + 4.0,
             })

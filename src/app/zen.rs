@@ -20,10 +20,10 @@ thread_local! {
 impl App {
     /// ⇧⌘↩: into zen mode or out of it, remembered for next launch.
     pub(super) fn toggle_zen(&mut self) {
-        self.zen = !self.zen;
-        crate::save_setting("zen", if self.zen { "on" } else { "off" });
+        self.prefs.zen = !self.prefs.zen;
+        crate::save_setting("zen", if self.prefs.zen { "on" } else { "off" });
         self.relayout();
-        if self.zen {
+        if self.prefs.zen {
             let key =
                 if cfg!(target_os = "macos") { "⇧⌘↩".to_owned() } else { platform::shortcut("Shift+Enter") };
             self.ctx.show_toast(&format!("Zen mode · {key} leaves it"));
@@ -31,22 +31,22 @@ impl App {
     }
     /// The tab's place in zen mode: the window less its margin.
     pub(super) fn zen_frame(&self) -> Rect {
-        let margin = ZEN_MARGIN / self.zoom;
-        Rect::new(margin, margin, (self.width - 2.0 * margin).max(1.0), (self.height - 2.0 * margin).max(1.0))
+        let margin = ZEN_MARGIN / self.size.zoom;
+        Rect::new(margin, margin, (self.size.width - 2.0 * margin).max(1.0), (self.size.height - 2.0 * margin).max(1.0))
     }
     /// Tells the window (once per change) to hide or bring back its title
     /// bar's controls.
     pub(super) fn sync_zen(&self) {
-        if SENT.get() != Some(self.zen) {
-            SENT.set(Some(self.zen));
-            platform::set_zen(self.zen, ZEN_MARGIN);
+        if SENT.get() != Some(self.prefs.zen) {
+            SENT.set(Some(self.prefs.zen));
+            platform::set_zen(self.prefs.zen, ZEN_MARGIN);
         }
     }
     /// Under the tab: the margin a shade darker, and the card's shadow
     /// falling on it (only on it: the card itself stays the window's color).
     pub(super) fn draw_zen_ground(&mut self) {
         let card = self.zen_frame();
-        let (w, h) = (self.width, self.height);
+        let (w, h) = (self.size.width, self.size.height);
         let theme = &self.ctx.theme;
         let (shade, shadow) = (theme.shadow(0.12), theme.shadow(0.32));
         let scene = &mut self.scene;

@@ -45,15 +45,15 @@ impl App {
         if !crate::store::write_atomic(&bindings::path(), text.as_bytes(), true) {
             self.ctx.show_toast("Couldn't save the keys file");
         }
-        self.bindings.refresh();
+        self.prefs.bindings.refresh();
         self.dirty = true;
     }
 
     /// `action` on `combo` alone (None: on no key), said in a toast when
     /// the key was another action's.
     pub(super) fn rebind(&mut self, action: &'static str, combo: Option<Combo>) {
-        self.bindings.refresh();
-        let taken = combo.and_then(|c| bindings::owner(&self.bindings.list, &c)).filter(|&other| other != action);
+        self.prefs.bindings.refresh();
+        let taken = combo.and_then(|c| bindings::owner(&self.prefs.bindings.list, &c)).filter(|&other| other != action);
         self.write_keys(&bindings::set(&App::keys_text(), action, combo));
         let name = bindings::label(action);
         match (combo, taken) {
