@@ -57,12 +57,7 @@ impl App {
     /// viewers and tabs of viewers alone left out, as `save_tabs` leaves
     /// them out, so the numbers match the panes they reopen as.
     pub(super) fn saved_panes(&self) -> Vec<u64> {
-        let mut leaves = Vec::new();
-        for tab in self.tabs.iter().filter(|tab| tab.focus != SETTINGS && self.has_shell(&tab.root)) {
-            tab.root.leaves(&mut leaves);
-        }
-        leaves.retain(|&id| !self.is_viewer(id));
-        leaves
+        self.tabs.saved_panes()
     }
     /// Each pane's finished blocks and own history, for `restore_tabs` to
     /// bring back. The history is kept even with output restore off: it's
@@ -125,7 +120,7 @@ impl App {
             .iter()
             .enumerate()
             // The Settings tab isn't reopened, nor viewers.
-            .filter(|(_, tab)| tab.focus != SETTINGS && self.has_shell(&tab.root))
+            .filter(|&(index, _)| self.tabs.is_saved(index))
             .map(|(index, tab)| {
                 let mut layout = Vec::new();
                 self.save_node(&tab.root, tab.focus, &mut layout);
@@ -146,11 +141,7 @@ impl App {
         write_node(node, focus, &|id| self.is_viewer(id), &cwd, out);
     }
     pub(super) fn is_viewer(&self, id: u64) -> bool {
-        self.viewers.iter().any(|v| v.id == id)
-    }
-    /// Whether a part of a tab has a shell pane in it, not only viewers.
-    pub(super) fn has_shell(&self, node: &Node) -> bool {
-        node_has_shell(node, &|id| self.is_viewer(id))
+        self.tabs.is_viewer(id)
     }
     /// Whether anything in a viewer is unsaved, warning about it the first
     /// time it's asked, so that the second Quit goes ahead.

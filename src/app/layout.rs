@@ -170,9 +170,7 @@ impl App {
         let Some(focus) = self.focused_id().filter(|&id| id != SETTINGS) else { return };
         match self.make_pane() {
             Ok(id) => {
-                let tab = self.tabs.active_mut();
-                tab.root.split(focus, id, axis, before);
-                tab.zoomed = false;
+                self.tabs.split(focus, id, axis, before);
                 self.set_focus(id);
                 self.save_tabs();
             }
@@ -211,26 +209,20 @@ impl App {
                 self.renaming = None;
                 self.close_window();
             }
-            Closed::Tab { index, active_was, next: Some(next) } => {
+            Closed::Tab { active_was, next: Some(next), .. } => {
                 self.tab_menu = None;
                 self.renaming = None;
                 // The pane that had focus, as this has always read it: the
                 // one in the tab now at the current tab's old place.
                 let before = self.tabs.get(active_was).map(|tab| tab.focus);
-                // Closing Settings while it's showing goes back to the tab it was opened from.
-                let from =
-                    if id == SETTINGS { self.settings_from.take().filter(|_| index == active_was) } else { None };
-                let back = from.and_then(|pane| self.tabs.holding(pane));
-                self.show_tab(back.unwrap_or(next), before, active_was);
+                self.show_tab(next, before, active_was);
                 self.save_tabs();
             }
         }
     }
     pub(super) fn set_focus(&mut self, id: u64) {
         let before = self.focused_id();
-        if let Some(tab) = self.tabs.current_mut() {
-            tab.focus = id;
-        }
+        self.tabs.focus(id);
         self.relayout();
         self.focus_moved(before);
     }
@@ -240,8 +232,8 @@ impl App {
         if before == after {
             return;
         }
-        if before.is_some() {
-            self.last_focus = before;
+        if let Some(before) = before {
+            self.tabs.focus_left(before);
         }
         // The keyboard goes to a viewer's native view, or back from one.
         let viewer = after.filter(|&id| self.is_viewer(id));
@@ -266,12 +258,9 @@ impl App {
     }
     /// The panes of the active tab in reading order, for Command+[ and ].
     pub(super) fn cycle_focus(&mut self, delta: i32) {
-        let Some(tab) = self.tabs.get(self.tabs.active()) else { return };
-        let mut leaves = Vec::new();
-        tab.root.leaves(&mut leaves);
-        let at = leaves.iter().position(|&id| id == tab.focus).unwrap_or(0) as i32;
-        let next = leaves[(at + delta).rem_euclid(leaves.len() as i32) as usize];
-        self.set_focus(next);
+        if let Some(next) = self.tabs.focus_step(delta) {
+            self.set_focus(next);
+        }
     }
     /// Command+`: the pane whose agent has waited on you longest, else the
     /// one longest done with a turn you haven't seen; with Shift, the
@@ -294,7 +283,7 @@ impl App {
                 a.1.cmp(&b.1)
             })
         });
-        let back = self.last_focus.filter(|id| Some(*id) != focus && self.panes.iter().any(|pane| pane.id == *id));
+        let back = self.tabs.focus_back();
         match needs.first().map(|need| need.2).or(back) {
             Some(id) => self.reveal_pane(id),
             None => self.ctx.show_toast("Nothing needs you"),
@@ -313,29 +302,13 @@ impl App {
     pub(super) fn focus_toward(&mut self, dx: f32, dy: f32) {
         let Some(focus) = self.focused_id() else { return };
         let Some(from) = self.panes.iter().find(|p| p.id == focus).map(|p| p.rect) else { return };
-        let (cx, cy) = (from.x + from.w / 2.0, from.y + from.h / 2.0);
-        let best = self
-            .visible_panes()
-            .into_iter()
-            .filter(|(id, _)| *id != focus)
-            .filter_map(|(id, r)| {
-                let (px, py) = (r.x + r.w / 2.0, r.y + r.h / 2.0);
-                let along = (px - cx) * dx + (py - cy) * dy;
-                let across = ((px - cx) * dy).abs() + ((py - cy) * dx).abs();
-                (along > 0.0).then_some((id, along + 2.0 * across))
-            })
-            .min_by(|a, b| a.1.total_cmp(&b.1));
-        if let Some((id, _)) = best {
+        if let Some(id) = nearest(&self.visible_panes(), focus, from, dx, dy) {
             self.set_focus(id);
         }
     }
     pub(super) fn toggle_zoom(&mut self) {
-        if let Some(tab) = self.tabs.current_mut() {
-            let mut leaves = Vec::new();
-            tab.root.leaves(&mut leaves);
-            tab.zoomed = !tab.zoomed && leaves.len() > 1;
-            self.relayout();
-        }
+        self.tabs.toggle_zoom();
+        self.relayout();
     }
     pub(super) fn tab_list_visible(&self) -> bool {
         !self.zen && self.tab_list.unwrap_or(self.tabs.len() > 1)

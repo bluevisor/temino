@@ -136,9 +136,6 @@ const SWATCHES: usize = 6;
 
 /// Separates the panes of a tab in the saved tabs file.
 const LAYOUT_SEPARATOR: char = '\u{1f}';
-/// The Settings tab's one "pane": no shell, the settings page instead.
-/// Shell panes count up from 1.
-const SETTINGS: u64 = 0;
 
 #[derive(Clone)]
 struct Divider {
@@ -330,10 +327,6 @@ pub struct App {
     tabs: Tabs,
     titles: HashMap<TabId, AiTitle>,
     slides: HashMap<TabId, Slide>,
-    /// The pane focused before this one, for Command+` with nothing waiting.
-    last_focus: Option<u64>,
-    /// The pane focused when Settings was switched to, so closing it goes back there.
-    settings_from: Option<u64>,
     strip: TabStrip,
     /// The sidebar's width when not compact, and whether it is compact;
     /// or extended, its rows grown to say what each pane is doing.
@@ -351,7 +344,6 @@ pub struct App {
     /// Command+B's choice to show or hide the tab list; until then it shows
     /// once there is a second tab. Hidden, tabs still switch by key.
     tab_list: Option<bool>,
-    next_id: u64,
     /// The window's size in logical pixels, and physical pixels per logical one.
     window: (f32, f32),
     scale: f32,
@@ -545,8 +537,6 @@ impl App {
             tabs: Tabs::new(),
             titles: HashMap::new(),
             slides: HashMap::new(),
-            last_focus: None,
-            settings_from: None,
             strip: match std::env::var("TEMINO_TABS").ok().or_else(|| crate::setting("tabs")).as_deref() {
                 Some("top") => TabStrip::Top,
                 _ => TabStrip::Left,
@@ -562,7 +552,6 @@ impl App {
             sidebar_scroll_max: 0.0,
             sidebar_shown: (usize::MAX, 0),
             tab_list: None,
-            next_id: 1,
             window: (width as f32, height as f32),
             scale: 1.0,
             zoom: 1.0,
@@ -669,14 +658,13 @@ impl App {
     }
 
     fn focused_id(&self) -> Option<u64> {
-        self.tabs.get(self.tabs.active()).map(|tab| tab.focus)
+        self.tabs.focused()
     }
 
     /// A new pane, in the focused pane's directory.
     /// A new pane, in `cwd` or else the focused pane's directory.
     fn make_pane_in(&mut self, cwd: Option<String>) -> Result<u64, String> {
-        let id = self.next_id;
-        self.next_id += 1;
+        let id = self.tabs.new_pane_id();
         let cwd = cwd.or_else(|| {
             self.focused_id().and_then(|f| self.panes.iter().find(|p| p.id == f)).map(|p| p.session.cwd.clone())
         });

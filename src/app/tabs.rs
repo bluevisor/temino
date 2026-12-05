@@ -129,14 +129,11 @@ impl App {
         if index >= self.tabs.len() {
             return;
         }
-        if self.tabs[index].focus == SETTINGS && before != Some(SETTINGS) {
-            self.settings_from = before;
-        }
         if index != was {
             self.titles.entry(self.tabs[index].id).or_default().recheck = true;
             self.dirty = true;
         }
-        self.tabs.select(index);
+        self.tabs.select_from(index, before);
         self.relayout();
         self.focus_moved(before);
     }
