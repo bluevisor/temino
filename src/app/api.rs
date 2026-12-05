@@ -58,7 +58,7 @@ impl App {
                 if let Some(id) = params.num_at("pane") {
                     self.api_focus(id as u64)?;
                 }
-                let before = self.next_id;
+                let before = self.tabs.next_pane_id();
                 let axis = if params.str_at("direction") == Some("down") { Axis::Column } else { Axis::Row };
                 self.split(axis, false);
                 let id = self.focused_id().filter(|&id| id >= before).ok_or("couldn't split it")?;

@@ -20,14 +20,11 @@ impl App {
             self.set_focus(id);
             return;
         }
-        let id = self.next_id;
-        self.next_id += 1;
+        let id = self.tabs.new_viewer_id();
         platform::viewer_open(id, kind, &target, style);
         self.viewers.push(Viewer::new(id, kind, target));
         crate::analytics::bump(crate::analytics::Counter::ViewerOpens);
-        let tab = self.tabs.active_mut();
-        tab.root.split(from, id, Axis::Row, false);
-        tab.zoomed = false;
+        self.tabs.split(from, id, Axis::Row, false);
         self.set_focus(id);
     }
     /// A browser with nothing in it yet, its address bar waiting: beside
@@ -39,8 +36,7 @@ impl App {
         }
         let from = self.focused_id().filter(|&id| id != SETTINGS);
         let style = self.viewer_style();
-        let id = self.next_id;
-        self.next_id += 1;
+        let id = self.tabs.new_viewer_id();
         platform::viewer_open(id, viewer::Kind::Web, viewer::BLANK, style);
         self.viewers.push(Viewer::new(id, viewer::Kind::Web, viewer::BLANK.to_owned()));
         crate::analytics::bump(crate::analytics::Counter::ViewerOpens);
