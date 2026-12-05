@@ -48,3 +48,11 @@ debug = "line-tables-only"
 # (the last contour is never closed upstream).
 [patch.crates-io]
 ttf-parser = { git = "https://github.com/bluevisor/ttf-parser", rev = "0d3fe68aa270b5eba1d816123e4d07b6a57d0152" }
+
+# Reading fonts is most of a debug build's start-up (5 s of it unoptimized).
+[profile.dev.package.fontdue]
+opt-level = 3
+[profile.dev.package.ttf-parser]
+opt-level = 3
+[profile.dev.package.rustybuzz]
+opt-level = 3

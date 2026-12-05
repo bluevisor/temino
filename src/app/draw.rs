@@ -72,10 +72,15 @@ impl App {
         self.draw_preedit();
         self.report_caret();
         crate::trace("render: scene built");
+        self.present();
+    }
+    /// Puts the frame just laid out on screen. With no GPU there's no
+    /// screen: the frame, and the hit areas laid out with it, are all.
+    fn present(&mut self) {
+        let Some(gpu) = self.gpu.as_mut() else { return };
         let capture = std::env::var_os("TEMINO_CAPTURE");
-        let on_screen = self.gpu.on_screen();
-        match self.gpu.render(&self.scene, &mut self.ctx.text.atlas, &mut self.ctx.text.color_atlas, capture.is_some())
-        {
+        let on_screen = gpu.on_screen();
+        match gpu.render(&self.scene, &mut self.ctx.text.atlas, &mut self.ctx.text.color_atlas, capture.is_some()) {
             Ok(Some(pixels)) => {
                 let (pw, ph) = self.scene.pixel_size();
                 if let Some(path) = &capture {

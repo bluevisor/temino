@@ -44,6 +44,8 @@ mod prefs;
 mod preview;
 mod start;
 mod tabs;
+#[cfg(test)]
+mod tests;
 mod theme_edit;
 mod zen;
 use chrome::*;
@@ -314,7 +316,10 @@ enum Pointer {
 }
 
 pub struct App {
-    gpu: Gpu,
+    /// What draws the frames. None runs the window with no picture: every
+    /// event is handled and every frame laid out, but nothing is shown
+    /// (the tests in app/tests.rs).
+    gpu: Option<Gpu>,
     scene: Scene,
     ctx: Ctx,
     panes: Vec<Pane>,
@@ -488,7 +493,19 @@ const QUICK_TERMINAL_KEY: &str = "ctrl+`";
 
 impl App {
     fn new(sender: Sender<Msg>, width: u32, height: u32, start: Start) -> Result<App, String> {
-        let gpu = Gpu::new()?;
+        App::build(Some(Gpu::new()?), shells::default_shell(), sender, width, height, start)
+    }
+
+    /// The window's state, drawn by `gpu` (or not at all), its new panes
+    /// running `shell`.
+    fn build(
+        gpu: Option<Gpu>,
+        shell: String,
+        sender: Sender<Msg>,
+        width: u32,
+        height: u32,
+        start: Start,
+    ) -> Result<App, String> {
         let mut text = TextSystem::new(BASE_FONT_SIZE);
         text.ligatures = crate::setting("ligatures").as_deref() != Some("off");
         text.set_leading(load_line_spacing());
@@ -509,7 +526,6 @@ impl App {
         platform::set_background(theme.background.to_rgb8());
         let names = backgrounds(shown_mode).map(|(name, _)| name);
         platform::set_background_menu(&names, background.unwrap_or(usize::MAX));
-        let shell = shells::default_shell();
         let (shell_names, selected) = shells::menu(&shell);
         platform::set_shell_menu(&shell_names, selected);
         let ctx = Ctx {
@@ -520,7 +536,7 @@ impl App {
             commands: Commands::new(),
             sender,
             user_host: user_host(),
-            device_name: gpu.device_name.clone(),
+            device_name: gpu.as_ref().map_or_else(|| "no GPU".to_owned(), |gpu| gpu.device_name.clone()),
             blink_epoch: Instant::now(),
             toast: None,
             notifications: Vec::new(),
