@@ -155,13 +155,16 @@ impl Pane {
         let lines = if self.session.editor_active() { self.editor.line_count().min(MAX_EDITOR_LINES) } else { 1 };
         INPUT_PAD + CHIP_HEIGHT + 8.0 + lines as f32 * text.cell.height + INPUT_PAD + 2.0
     }
+    /// The command wraps at the pane's right edge, one cell kept free for
+    /// the caret at the end of a full row: set before a frame, for the
+    /// drawing and the keys that move up and down in it.
+    pub fn fit(&mut self, text: &TextSystem) {
+        let cell = text.cell;
+        let room = (self.rect.w - 2.0 * PAD_X - 2.0 * cell.width) / cell.width;
+        self.editor.wrap = (room.floor() as usize).saturating_sub(1).max(8);
+    }
     pub(super) fn draw_main(&mut self, scene: &mut Scene, ctx: &mut Ctx, focused: bool) {
         let (width, height) = (self.rect.w, self.rect.h);
-        // The command wraps at the pane's right edge, one cell kept free
-        // for the caret at the end of a full row.
-        let cell = ctx.text.cell;
-        let room = (width - 2.0 * PAD_X - 2.0 * cell.width) / cell.width;
-        self.editor.wrap = (room.floor() as usize).saturating_sub(1).max(8);
         let input_height = self.input_height(&ctx.text);
         let welcome = self.view.welcome && self.session.blocks.is_empty();
         let welcome_height = if welcome { self.welcome_height(&ctx.text) } else { 0.0 };
@@ -511,12 +514,12 @@ impl Pane {
         let cell = ctx.text.cell;
         let blink = ctx.blink_on() && focused;
         let phase = self.session.phase;
-        let hint = if self.completion.is_none() { self.suggestion(ctx) } else { None };
+        let hint = if self.view.completion.is_none() { self.suggestion(ctx) } else { None };
         // Coming back to the pane, its recap takes the hint's place (an
         // agent's goes in its header instead).
         let recap = self.recap.as_ref().filter(|_| self.agent_now.is_none()).map(Recap::line);
         let Ctx { text, theme, commands, user_host, .. } = ctx;
-        let Pane { session, editor, view: View { layout, .. }, completion, ai, .. } = self;
+        let Pane { session, editor, view: View { layout, completion, .. }, ai, .. } = self;
         let ai = *ai && phase == Phase::Ready;
         let panel = Rect::new(0.0, y, width, height);
         layout.input = panel;

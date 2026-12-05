@@ -282,13 +282,13 @@ impl Pane {
         }
         if let Some((_, item)) = self.view.layout.menu_rows.iter().find(|(rect, _)| rect.contains(x, y)) {
             let item = *item;
-            if let Some(completion) = &mut self.completion {
+            if let Some(completion) = &mut self.view.completion {
                 completion.selected = item;
             }
             self.accept_completion();
             return;
         }
-        self.completion = None;
+        self.view.completion = None;
         if self.view.layout.input.contains(x, y) {
             // A click places the caret and starts a drag selection, a double
             // click selects a word and a triple click the line, like any text

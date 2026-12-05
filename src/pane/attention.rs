@@ -417,7 +417,7 @@ impl Pane {
         }
         let editor = if self.session.editor_active() {
             let cursor = self.editor.text[..self.editor.cursor.min(self.editor.text.len())].chars().count();
-            let menu = self.completion.as_ref().map_or("null".to_owned(), |c| {
+            let menu = self.view.completion.as_ref().map_or("null".to_owned(), |c| {
                 let items: Vec<String> = c
                     .candidates
                     .iter()

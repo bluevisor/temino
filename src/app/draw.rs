@@ -1,18 +1,48 @@
 use super::*;
 
 impl App {
+    /// A frame: what changed on its own brought up to date, then drawn
+    /// from it, then shown.
     pub(super) fn render(&mut self) {
         crate::trace("render: begin");
+        let agents = self.update(Instant::now());
+        self.draw(&agents);
+        crate::trace("render: scene built");
+        self.present();
+    }
+    /// What changes with no event to say so, brought up to date before a
+    /// frame draws it: the Settings preview under the pointer, the agents'
+    /// states (and the alerts they raise), the tab titles the model writes,
+    /// zen mode at the platform, and each editor's wrap at its pane's
+    /// width. The agents' states, tab by tab, go to the drawing.
+    fn update(&mut self, now: Instant) -> Vec<Option<AgentState>> {
         self.preview();
+        let agents = self.refresh_agents();
+        if self.tab_list_visible() {
+            self.refresh_titles(now);
+        }
+        self.sync_zen();
+        let visible = self.visible_panes();
+        // Its QR code is up: the phones should come to this machine.
+        if visible.iter().any(|&(id, _)| id == SETTINGS) && self.settings.page.section == settings::Section::Remote {
+            crate::relay::beckon();
+        }
+        let Self { panes, ctx, .. } = self;
+        for pane in panes.iter_mut().filter(|pane| visible.iter().any(|&(id, _)| id == pane.id)) {
+            pane.fit(&ctx.text);
+        }
+        agents
+    }
+    /// Lays the frame out and draws it from the model: what it changes is
+    /// view state (scroll, hit areas, the header's reach) and nothing else.
+    fn draw(&mut self, agents: &[Option<AgentState>]) {
         self.dirty = false;
         let (width, height) = (self.size.width, self.size.height);
         self.scene.reset(width, height, self.size.scale * self.size.zoom, self.ctx.theme.window());
         self.ctx.composing = !self.view.preedit.is_empty();
-        let agents = self.refresh_agents();
         let focus = self.focused_id();
         let visible = self.visible_panes();
         let several = visible.len() > 1;
-        self.sync_zen();
         if self.prefs.zen {
             self.draw_zen_ground();
         }
@@ -22,10 +52,6 @@ impl App {
                 let values = self.settings_values();
                 let Self { scene, ctx, mouse, settings: SettingsState { page: settings, .. }, .. } = self;
                 settings.draw(scene, &mut ctx.text, &ctx.theme, rect, &values, *mouse);
-                // Its QR code is up: the phones should come to this machine.
-                if settings.section == settings::Section::Remote {
-                    crate::relay::beckon();
-                }
                 if std::mem::take(&mut settings.redraw) {
                     self.dirty = true;
                 }
@@ -48,7 +74,7 @@ impl App {
         }
         self.view.animation_at = animation;
         self.draw_viewers(&visible);
-        self.wake_for_agents(&agents);
+        self.wake_for_agents(agents);
         self.view.hits.pane_hits.clear();
         self.draw_agent_headers();
         self.draw_remote_marks(&visible);
@@ -62,7 +88,7 @@ impl App {
         if self.prefs.zen {
             self.draw_zen_edge();
         }
-        self.draw_tab_bar(&agents);
+        self.draw_tab_bar(agents);
         self.draw_header_drag();
         self.draw_titlebar();
         self.draw_update();
@@ -71,8 +97,6 @@ impl App {
         self.draw_toast();
         self.draw_preedit();
         self.report_caret();
-        crate::trace("render: scene built");
-        self.present();
     }
     /// Puts the frame just laid out on screen. With no GPU there's no
     /// screen: the frame, and the hit areas laid out with it, are all.
@@ -246,7 +270,6 @@ impl App {
             return;
         }
         let now = Instant::now();
-        self.refresh_titles(now);
         let extended = self.prefs.extended && !self.prefs.compact && self.prefs.strip == TabStrip::Left;
         let mut tabs: Vec<TabView> = (0..self.tabs.len())
             .map(|index| {

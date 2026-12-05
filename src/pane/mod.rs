@@ -196,11 +196,6 @@ pub struct Pane {
     /// recall, so one pane's history doesn't mix into another's.
     ran: History,
     asked_here: History,
-    completion: Option<Completion>,
-    /// The last completion hint worked out, keyed by cwd and editor text.
-    hint: Option<(String, Option<String>)>,
-    /// The history suggestion, by the folder, text and history it's for.
-    history_hint: Option<(String, Option<String>)>,
     /// A link a plain click let go of, for the app to open in a viewer.
     pub clicked_link: Option<String>,
     credits: Arc<Credits>,
@@ -268,6 +263,12 @@ impl Queued {
 /// shell or the agent did; all of it can go and the pane is the same.
 #[derive(Default)]
 pub struct View {
+    /// The Tab completion menu, while it's open.
+    completion: Option<Completion>,
+    /// The last completion hint worked out, keyed by cwd and editor text.
+    hint: Option<(String, Option<String>)>,
+    /// The history suggestion, by the folder, text and history it's for.
+    history_hint: Option<(String, Option<String>)>,
     /// Where the pointer is over this pane, for underlining the link under it.
     pointer: Option<(f32, f32)>,
     /// A link pressed with a plain click: it opens if the button comes up
@@ -367,9 +368,6 @@ impl Pane {
             key: crate::store::random_key(),
             session,
             editor: Editor::new(),
-            completion: None,
-            hint: None,
-            history_hint: None,
             clicked_link: None,
             credits,
             view: View { welcome, ..View::default() },
