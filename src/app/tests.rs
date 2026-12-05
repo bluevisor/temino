@@ -42,8 +42,13 @@ impl Drop for Window {
 
 /// A window of `tabs` tabs, one shell pane each, the last one current.
 fn window(tabs: usize) -> Window {
+    window_of("/bin/sh", tabs)
+}
+
+/// The same, its panes running `shell`.
+fn window_of(shell: &str, tabs: usize) -> Window {
     let (sender, events) = mpsc::channel();
-    let app = App::build(None, "/bin/sh".to_owned(), sender, 980, 640, Start::Fresh(None)).expect("a window");
+    let app = App::build(None, shell.to_owned(), sender, 980, 640, Start::Fresh(None)).expect("a window");
     let mut window = Window { app, _events: events };
     for _ in 1..tabs {
         window.new_tab().expect("a tab");
@@ -526,4 +531,38 @@ fn a_remote_closes_the_tab_it_named_and_none_once_thats_gone() {
     // And the state it's sent says which tab is which.
     let (state, _) = window.remote_state();
     assert!(state.contains(&format!(r#""index":0,"id":{},"#, ids[2])), "{state}");
+}
+
+impl Window {
+    /// Hands the window what its shells say until `done` holds, or panics
+    /// after `seconds`.
+    fn until(&mut self, seconds: u64, mut done: impl FnMut(&mut App) -> bool) {
+        let end = Instant::now() + Duration::from_secs(seconds);
+        while !done(&mut self.app) {
+            assert!(Instant::now() < end, "timed out");
+            if let Ok(msg) = self._events.recv_timeout(Duration::from_millis(20)) {
+                self.app.handle(msg);
+            }
+            self.app.tick();
+        }
+    }
+}
+
+/// A command queued on a new pane waits for the shell's prompt, runs as
+/// if typed, and its exit status is there once it's done.
+#[test]
+fn a_command_queued_on_a_new_pane_runs_at_the_prompt_and_reports_how_it_ended() {
+    // A shell Temino knows the prompt of: sh has no hooks to say so.
+    let mut window = window_of("/bin/bash", 1);
+    window.pane(PaneId(1)).unwrap().run_when_ready("echo queued; (exit 3)".to_owned());
+    let mut code = None;
+    window.until(20, |app| {
+        code = app.pane(PaneId(1)).unwrap().take_queued_exit();
+        code.is_some()
+    });
+    assert_eq!(code, Some(3));
+    // Taken once: there's no second status to take.
+    assert_eq!(window.pane(PaneId(1)).unwrap().take_queued_exit(), None);
+    let pane = window.pane(PaneId(1)).unwrap();
+    assert!(pane.session.blocks.iter().any(|block| block.command == "echo queued; (exit 3)"));
 }

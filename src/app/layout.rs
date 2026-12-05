@@ -386,7 +386,7 @@ impl App {
         for (id, rect) in &mut panes {
             // Zen mode has no headers.
             if let Some(pane) = self.panes.iter().find(|pane| pane.id == *id).filter(|_| !self.zen) {
-                *rect = under_header(*rect, pane.header_reach);
+                *rect = under_header(*rect, pane.view.header_reach);
             }
         }
         (panes, dividers)

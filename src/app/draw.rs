@@ -169,8 +169,8 @@ impl App {
             pane_hits.push((bar, tab, id));
             // The terminal makes room for what the header now takes.
             let pane = &mut panes[index];
-            if (reach - pane.header_reach).abs() >= 1.0 {
-                pane.header_reach = reach;
+            if (reach - pane.view.header_reach).abs() >= 1.0 {
+                pane.view.header_reach = reach;
                 moved = true;
             }
         }

@@ -6,20 +6,20 @@ impl Pane {
         if visible.is_empty() {
             return;
         }
-        let index = match self.selected.and_then(|id| visible.iter().position(|&v| v == id)) {
+        let index = match self.view.selected.and_then(|id| visible.iter().position(|&v| v == id)) {
             Some(i) => (i as i32 + direction).clamp(0, visible.len() as i32 - 1) as usize,
             None if direction < 0 => visible.len() - 1,
             None => return,
         };
-        self.selected = Some(visible[index]);
+        self.view.selected = Some(visible[index]);
         self.scroll_into_view(visible[index]);
     }
     pub(super) fn scroll_into_view(&mut self, id: u64) {
-        let Some(layout) = self.layout.blocks.iter().find(|b| b.id == id) else {
+        let Some(layout) = self.view.layout.blocks.iter().find(|b| b.id == id) else {
             // Off screen: lay out happens in render; approximate by index.
             return;
         };
-        let list = self.layout.list;
+        let list = self.view.layout.list;
         if layout.rect.y < list.y {
             self.scroll_by(list.y - layout.rect.y + 8.0);
         } else if layout.rect.bottom() > list.bottom() {
@@ -28,7 +28,7 @@ impl Pane {
     }
     /// The text under the mouse selection, if any.
     pub(super) fn selection_text(&self) -> Option<String> {
-        let selection = self.selection?;
+        let selection = self.view.selection?;
         let block = self.session.blocks.iter().find(|b| b.id == selection.block)?;
         let mut text = String::new();
         if let Some(((l0, c0), (l1, c1))) = self.command_span(block.id) {
@@ -55,9 +55,9 @@ impl Pane {
     pub(super) fn copy(&mut self, ctx: &mut Ctx, command_only: bool) {
         let text = if let Some(text) = self.editor.selected_text().filter(|_| self.session.editor_active()) {
             Some(text.to_owned())
-        } else if self.selection.is_some() {
+        } else if self.view.selection.is_some() {
             self.selection_text()
-        } else if let Some(id) = self.selected {
+        } else if let Some(id) = self.view.selected {
             self.session.blocks.iter_mut().find(|b| b.id == id).map(|block| {
                 if command_only {
                     block.command.clone()
@@ -105,7 +105,7 @@ impl Pane {
     }
     /// Whether the full-screen program here takes mouse clicks itself.
     pub fn reports_mouse(&self) -> bool {
-        self.layout.alt.is_some_and(|(index, _, _)| {
+        self.view.layout.alt.is_some_and(|(index, _, _)| {
             self.session.blocks.get(index).is_some_and(|block| block.term.mode().intersects(TermMode::MOUSE_MODE))
         })
     }
@@ -115,11 +115,11 @@ impl Pane {
         if self.session.active().is_some() {
             self.track_typing(text);
             self.session.write(text.as_bytes());
-            self.selection = None;
+            self.view.selection = None;
             self.pin_to_bottom();
         } else if self.session.editor_active() {
             self.editor.insert(text);
-            self.selected = None;
+            self.view.selected = None;
         }
     }
     /// Bytes for the running program, as they are (a key binding's `\xff`
@@ -128,7 +128,7 @@ impl Pane {
         self.recap = None;
         self.track_typing(&String::from_utf8_lossy(bytes));
         self.session.write(bytes);
-        self.selection = None;
+        self.view.selection = None;
         self.pin_to_bottom();
     }
     pub(super) fn paste(&mut self, text: Option<String>) {
@@ -166,12 +166,12 @@ impl Pane {
                 // steps once a notch. Whole steps only: trackpads send
                 // fractions, and a turn back drops what was left over.
                 let steps = if precise { dy * 3.0 } else { dy };
-                if steps * self.wheel_rest < 0.0 {
-                    self.wheel_rest = 0.0;
+                if steps * self.view.wheel_rest < 0.0 {
+                    self.view.wheel_rest = 0.0;
                 }
-                self.wheel_rest += steps;
-                let lines = self.wheel_rest.trunc();
-                self.wheel_rest -= lines;
+                self.view.wheel_rest += steps;
+                let lines = self.view.wheel_rest.trunc();
+                self.view.wheel_rest -= lines;
                 if lines == 0.0 {
                     return;
                 }
@@ -204,11 +204,11 @@ impl Pane {
         // A trackpad's deltas are already smooth: follow the fingers
         // exactly instead of easing after them.
         if precise {
-            self.scroll = self.scroll_target;
+            self.view.scroll = self.view.scroll_target;
         }
     }
     pub(super) fn alt_cell(&self, ctx: &Ctx, x: f32, y: f32) -> Option<(usize, usize)> {
-        let (_, ox, oy) = self.layout.alt?;
+        let (_, ox, oy) = self.view.layout.alt?;
         let cell = ctx.text.cell;
         let column = ((x - ox) / cell.width).floor().max(0.0) as usize;
         let line = ((y - oy) / cell.height).floor().max(0.0) as usize;
@@ -234,13 +234,15 @@ impl Pane {
         } else {
             0
         };
-        self.link_click = None;
-        if let Some((track, thumb)) = self.layout.scrollbar.filter(|(track, _)| button == 0 && track.contains(x, y)) {
+        self.view.link_click = None;
+        if let Some((track, thumb)) =
+            self.view.layout.scrollbar.filter(|(track, _)| button == 0 && track.contains(x, y))
+        {
             // Grab the thumb where it was pressed; a press beside it jumps
             // there and grabs it by the middle.
             let top = self.thumb_top(track, thumb);
             let grab = if (top..top + thumb).contains(&y) { y - top } else { thumb / 2.0 };
-            self.bar_grab = Some(grab);
+            self.view.bar_grab = Some(grab);
             self.drag_scrollbar(y);
             return;
         }
@@ -253,10 +255,10 @@ impl Pane {
                     platform::open_url(&link.url);
                     return;
                 }
-                self.link_click = Some(link.url);
+                self.view.link_click = Some(link.url);
             }
         }
-        if let Some((index, _, _)) = self.layout.alt {
+        if let Some((index, _, _)) = self.view.layout.alt {
             let block = &self.session.blocks[index];
             let mode = *block.term.mode();
             if mode.intersects(TermMode::MOUSE_MODE) && !shift {
@@ -278,7 +280,7 @@ impl Pane {
         if button == 1 {
             return self.paste(platform::selection_get());
         }
-        if let Some((_, item)) = self.layout.menu_rows.iter().find(|(rect, _)| rect.contains(x, y)) {
+        if let Some((_, item)) = self.view.layout.menu_rows.iter().find(|(rect, _)| rect.contains(x, y)) {
             let item = *item;
             if let Some(completion) = &mut self.completion {
                 completion.selected = item;
@@ -287,11 +289,11 @@ impl Pane {
             return;
         }
         self.completion = None;
-        if self.layout.input.contains(x, y) {
+        if self.view.layout.input.contains(x, y) {
             // A click places the caret and starts a drag selection, a double
             // click selects a word and a triple click the line, like any text
             // field; Shift+click extends the selection.
-            self.selected = None;
+            self.view.selected = None;
             if !self.session.editor_active() {
                 return;
             }
@@ -313,20 +315,21 @@ impl Pane {
                 _ => {
                     self.place_editor_cursor(ctx, x, y, false);
                     self.editor.anchor = Some(self.editor.cursor);
-                    self.editor_dragging = true;
+                    self.view.editor_dragging = true;
                 }
             }
             return;
         }
         let hit = self
+            .view
             .layout
             .blocks
             .iter()
             .find(|b| b.rect.contains(x, y))
             .map(|b| (b.id, b.output_x, b.output_y, b.lines, b.command_y, b.command_rows));
         let Some((id, ox, oy, lines, cy, rows)) = hit else {
-            self.selected = None;
-            self.selection = None;
+            self.view.selected = None;
+            self.view.selection = None;
             return;
         };
         let cell = ctx.text.cell;
@@ -335,14 +338,14 @@ impl Pane {
         if button == 0 && lines > 0 && y >= oy && y < oy + lines as f32 * cell.height {
             let line = ((y - oy) / cell.height) as usize;
             self.start_selection(id, false, line.min(lines - 1), column, clicks);
-            self.selected = Some(id);
+            self.view.selected = Some(id);
         } else if button == 0 && rows > 0 && y >= cy && y < cy + rows as f32 * cell.height {
             let row = ((y - cy) / cell.height) as usize;
             self.start_selection(id, true, row.min(rows - 1), column, clicks);
-            self.selected = Some(id);
+            self.view.selected = Some(id);
         } else {
-            self.selection = None;
-            self.selected = if self.selected == Some(id) && button == 0 { None } else { Some(id) };
+            self.view.selection = None;
+            self.view.selected = if self.view.selected == Some(id) && button == 0 { None } else { Some(id) };
         }
     }
     pub(super) fn start_selection(&mut self, block: u64, command: bool, line: usize, column: usize, clicks: i32) {
@@ -352,22 +355,22 @@ impl Pane {
             _ => SelectMode::Char,
         };
         let spot = (!command, line, column);
-        self.selection = Some(Selection { block, anchor: spot, head: spot, mode });
-        self.dragging = true;
+        self.view.selection = Some(Selection { block, anchor: spot, head: spot, mode });
+        self.view.dragging = true;
     }
     /// The pointer moved over (or, while dragging, away from) the pane;
     /// returns the pointer shape it wants.
     pub fn mouse_moved(&mut self, ctx: &Ctx, x: f32, y: f32, buttons: i32) -> Cursor {
         // Pointer shape: an arrow over chrome, the I-beam over text.
-        let over_text = self.layout.alt.is_some()
-            || self.layout.input.contains(x, y)
-            || self.layout.blocks.iter().any(|b| b.rect.contains(x, y) && y >= b.command_y);
-        self.pointer = Some((x, y));
-        if self.bar_grab.is_some() && buttons != 0 {
+        let over_text = self.view.layout.alt.is_some()
+            || self.view.layout.input.contains(x, y)
+            || self.view.layout.blocks.iter().any(|b| b.rect.contains(x, y) && y >= b.command_y);
+        self.view.pointer = Some((x, y));
+        if self.view.bar_grab.is_some() && buttons != 0 {
             self.drag_scrollbar(y);
             return Cursor::Arrow;
         }
-        if self.layout.scrollbar.is_some_and(|(track, _)| track.contains(x, y)) {
+        if self.view.layout.scrollbar.is_some_and(|(track, _)| track.contains(x, y)) {
             return Cursor::Arrow;
         }
         let cursor = if buttons == 0 && self.link_under(ctx, x, y).is_some() {
@@ -378,7 +381,7 @@ impl Pane {
             Cursor::Arrow
         };
 
-        if let Some((index, _, _)) = self.layout.alt {
+        if let Some((index, _, _)) = self.view.layout.alt {
             let mode = *self.session.blocks[index].term.mode();
             if buttons != 0 && mode.intersects(TermMode::MOUSE_DRAG | TermMode::MOUSE_MOTION) {
                 if let Some((column, line)) = self.alt_cell(ctx, x, y) {
@@ -387,7 +390,7 @@ impl Pane {
                 return cursor;
             }
         }
-        if self.editor_dragging {
+        if self.view.editor_dragging {
             if buttons != 0 {
                 if let Some(at) = self.editor_offset_at(ctx, x, y, true) {
                     self.editor.cursor = at;
@@ -395,17 +398,17 @@ impl Pane {
             }
             return cursor;
         }
-        if !self.dragging || buttons == 0 {
+        if !self.view.dragging || buttons == 0 {
             return cursor;
         }
-        let Some(mut selection) = self.selection else { return cursor };
+        let Some(mut selection) = self.view.selection else { return cursor };
         let cell = ctx.text.cell;
-        let spot = if let Some((_, ox, oy)) = self.layout.alt {
+        let spot = if let Some((_, ox, oy)) = self.view.layout.alt {
             let column = ((x - ox) / cell.width).max(0.0) as usize;
             let line = ((y - oy) / cell.height).max(0.0) as usize;
             (true, line.min(self.session.size.lines - 1), column)
         } else {
-            let Some(layout) = self.layout.blocks.iter().find(|b| b.id == selection.block) else { return cursor };
+            let Some(layout) = self.view.layout.blocks.iter().find(|b| b.id == selection.block) else { return cursor };
             // Above the output, the command's rows; below them, the output's
             // lines: one drag can take both.
             let in_command = layout.command_rows > 0 && (layout.lines == 0 || y < layout.output_y);
@@ -420,13 +423,13 @@ impl Pane {
         };
         let (output, line, column) = spot;
         selection.head = (output, line, column.min(self.session.size.columns - 1));
-        self.selection = Some(selection);
+        self.view.selection = Some(selection);
         cursor
     }
     pub fn mouse_up(&mut self, ctx: &Ctx, x: f32, y: f32) {
-        self.editor_dragging = false;
-        let link = self.link_click.take();
-        if let Some((index, _, _)) = self.layout.alt {
+        self.view.editor_dragging = false;
+        let link = self.view.link_click.take();
+        if let Some((index, _, _)) = self.view.layout.alt {
             let mode = *self.session.blocks[index].term.mode();
             if mode.intersects(TermMode::MOUSE_MODE) {
                 if let Some((column, line)) = self.alt_cell(ctx, x, y) {
@@ -437,16 +440,16 @@ impl Pane {
                 // pressed on opens it.
                 self.clicked_link =
                     link.filter(|url| self.link_under(ctx, x, y).is_some_and(|(_, under)| under.url == *url));
-                self.bar_grab = None;
-                self.dragging = false;
+                self.view.bar_grab = None;
+                self.view.dragging = false;
                 return;
             }
         }
-        self.bar_grab = None;
-        let was_dragging = std::mem::take(&mut self.dragging);
-        if let Some(selection) = self.selection {
+        self.view.bar_grab = None;
+        let was_dragging = std::mem::take(&mut self.view.dragging);
+        if let Some(selection) = self.view.selection {
             if selection.mode == SelectMode::Char && selection.anchor == selection.head {
-                self.selection = None;
+                self.view.selection = None;
                 self.clicked_link = link;
             } else if was_dragging {
                 if let Some(text) = self.selection_text() {
@@ -457,34 +460,34 @@ impl Pane {
     }
     /// Where the scroll bar's thumb starts, for the current scroll.
     pub(super) fn thumb_top(&self, track: Rect, thumb: f32) -> f32 {
-        track.y + (1.0 - self.scroll / self.max_scroll().max(1.0)) * (track.h - thumb)
+        track.y + (1.0 - self.view.scroll / self.max_scroll().max(1.0)) * (track.h - thumb)
     }
     /// Scrolls so the grabbed point of the thumb sits at `y`.
     pub(super) fn drag_scrollbar(&mut self, y: f32) {
-        let (Some((track, thumb)), Some(grab)) = (self.layout.scrollbar, self.bar_grab) else { return };
+        let (Some((track, thumb)), Some(grab)) = (self.view.layout.scrollbar, self.view.bar_grab) else { return };
         let travel = (track.h - thumb).max(1.0);
         let fraction = ((y - grab - track.y) / travel).clamp(0.0, 1.0);
-        self.scroll_target = (1.0 - fraction) * self.max_scroll();
-        self.scroll = self.scroll_target;
+        self.view.scroll_target = (1.0 - fraction) * self.max_scroll();
+        self.view.scroll = self.view.scroll_target;
     }
     /// The pointer left this pane.
     pub fn pointer_left(&mut self) {
-        self.pointer = None;
+        self.view.pointer = None;
     }
     /// The link under pane point (`x`, `y`), with the index of its block.
     pub(super) fn link_under(&self, ctx: &Ctx, x: f32, y: f32) -> Option<(usize, Link)> {
         let cell = ctx.text.cell;
-        let (index, ox, oy, lines) = if let Some((index, ox, oy)) = self.layout.alt {
+        let (index, ox, oy, lines) = if let Some((index, ox, oy)) = self.view.layout.alt {
             (index, ox, oy, self.session.size.lines)
         } else {
-            let hit = self.layout.blocks.iter().find(|b| b.rect.contains(x, y))?;
+            let hit = self.view.layout.blocks.iter().find(|b| b.rect.contains(x, y))?;
             let index = self.session.blocks.iter().position(|b| b.id == hit.id)?;
             (index, hit.output_x, hit.output_y, hit.lines)
         };
-        if x < ox || y < oy || self.layout.input.contains(x, y) {
+        if x < ox || y < oy || self.view.layout.input.contains(x, y) {
             return None;
         }
-        if self.layout.scrollbar.is_some_and(|(track, _)| track.contains(x, y)) {
+        if self.view.layout.scrollbar.is_some_and(|(track, _)| track.contains(x, y)) {
             return None;
         }
         let column = ((x - ox) / cell.width) as usize;
@@ -494,22 +497,22 @@ impl Pane {
         }
         let block = &self.session.blocks[index];
         // The alternate screen is drawn from its top, not its scrollback.
-        let line = if self.layout.alt.is_some() { line + block.term.grid().history_size() } else { line };
+        let line = if self.view.layout.alt.is_some() { line + block.term.grid().history_size() } else { line };
         block.link_at(line, column).map(|link| (index, link))
     }
     /// Underlines the link under the pointer.
     pub(super) fn draw_link(&self, scene: &mut Scene, ctx: &Ctx) {
-        let Some((x, y)) = self.pointer else { return };
+        let Some((x, y)) = self.view.pointer else { return };
         let Some((index, link)) = self.link_under(ctx, x, y) else { return };
         let cell = ctx.text.cell;
         let block = &self.session.blocks[index];
-        let (ox, oy, skip) = if let Some((_, ox, oy)) = self.layout.alt {
+        let (ox, oy, skip) = if let Some((_, ox, oy)) = self.view.layout.alt {
             (ox, oy, block.term.grid().history_size())
         } else {
-            let Some(layout) = self.layout.blocks.iter().find(|b| b.id == block.id) else { return };
+            let Some(layout) = self.view.layout.blocks.iter().find(|b| b.id == block.id) else { return };
             (layout.output_x, layout.output_y, 0)
         };
-        let input_top = if self.layout.input.h > 0.0 { self.layout.input.y } else { f32::MAX };
+        let input_top = if self.view.layout.input.h > 0.0 { self.view.layout.input.y } else { f32::MAX };
         for &(line, from, to) in &link.cells {
             let Some(line) = line.checked_sub(skip) else { continue };
             let row = oy + line as f32 * cell.height;
@@ -532,8 +535,8 @@ impl Pane {
             return None;
         }
         let cell = ctx.text.cell;
-        let line = ((y - self.layout.editor_y) / cell.height).floor().max(0.0) as usize;
-        let column = (x - self.layout.editor_x) / cell.width;
+        let line = ((y - self.view.layout.editor_y) / cell.height).floor().max(0.0) as usize;
+        let column = (x - self.view.layout.editor_x) / cell.width;
         let column = if gap { column.round() } else { column.floor() }.max(0.0) as usize;
         // Rows scrolled out of view above, with the caret further down.
         let line = (line + self.editor.first_row(MAX_EDITOR_LINES)).min(self.editor.line_count() - 1);

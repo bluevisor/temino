@@ -48,7 +48,7 @@ impl Pane {
         let session = &mut self.session;
         let state = self.track.read(seen, now, || screen_tail(session).as_deref().and_then(agent::screen_state));
         if state.is_none() {
-            self.header_open = false;
+            self.view.header_open = false;
             self.watcher = None;
         } else if let Some(group) = self.session.foreground_group() {
             self.watcher.get_or_insert_with(agent::Watcher::new).set_group(group);
@@ -108,7 +108,7 @@ impl Pane {
             recap: self.recap.as_ref().map(Recap::line),
             cwd: self.session.cwd.clone(),
             branch: self.session.branch.clone(),
-            open: self.header_open,
+            open: self.view.header_open,
         })
     }
     pub fn focus_lost(&mut self, now: Instant) {

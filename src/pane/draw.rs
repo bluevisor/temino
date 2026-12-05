@@ -3,8 +3,8 @@ use super::*;
 impl Pane {
     /// The top of the command input, in pane coordinates (toasts sit above it).
     pub fn input_top(&self) -> f32 {
-        if self.layout.input.h > 0.0 {
-            self.layout.input.y
+        if self.view.layout.input.h > 0.0 {
+            self.view.layout.input.y
         } else {
             self.rect.h
         }
@@ -13,7 +13,7 @@ impl Pane {
     pub fn draw(&mut self, scene: &mut Scene, ctx: &mut Ctx, focused: bool) {
         scene.set_origin(self.rect.x, self.rect.y);
         scene.push_clip(Rect::new(0.0, 0.0, self.rect.w, self.rect.h));
-        self.layout = Layout::default();
+        self.view.layout = Layout::default();
         let alt = self.session.active().is_some_and(|b| b.alt_screen());
         if alt {
             self.draw_alt(scene, ctx, focused);
@@ -32,7 +32,7 @@ impl Pane {
         scene.set_origin(0.0, 0.0);
     }
     pub(super) fn selection_span(&self, id: u64) -> Option<Span> {
-        let selection = self.selection.filter(|s| s.block == id)?;
+        let selection = self.view.selection.filter(|s| s.block == id)?;
         let block = self.session.blocks.iter().find(|b| b.id == id)?;
         let (from, to) = normalize(selection);
         if !to.0 {
@@ -66,7 +66,7 @@ impl Pane {
     }
     /// The selection within a block's command, in its wrapped rows.
     pub(super) fn command_span(&self, id: u64) -> Option<Span> {
-        let selection = self.selection.filter(|s| s.block == id)?;
+        let selection = self.view.selection.filter(|s| s.block == id)?;
         let block = self.session.blocks.iter().find(|b| b.id == id)?;
         let (from, to) = normalize(selection);
         if from.0 {
@@ -119,7 +119,7 @@ impl Pane {
         let selection = self.selection_span(id);
         let blink = ctx.blink_on();
         let (x, y) = (PAD_X, ALT_PAD_Y);
-        self.layout.alt = Some((index, x, y));
+        self.view.layout.alt = Some((index, x, y));
         let lines = self.session.blocks[index].term.grid().screen_lines();
         let view = GridView {
             block: &self.session.blocks[index],
@@ -163,7 +163,7 @@ impl Pane {
         let room = (width - 2.0 * PAD_X - 2.0 * cell.width) / cell.width;
         self.editor.wrap = (room.floor() as usize).saturating_sub(1).max(8);
         let input_height = self.input_height(&ctx.text);
-        let welcome = self.welcome && self.session.blocks.is_empty();
+        let welcome = self.view.welcome && self.session.blocks.is_empty();
         let welcome_height = if welcome { self.welcome_height(&ctx.text) } else { 0.0 };
 
         let mut heights = Vec::with_capacity(self.session.blocks.len());
@@ -176,18 +176,18 @@ impl Pane {
         // Keep the view still when output grows while scrolled up.
         let list_max = (height - input_height).max(0.0);
         let mut reveal = None;
-        if let Some(find) = self.find.as_mut() {
+        if let Some(find) = self.view.find.as_mut() {
             find.refresh(&self.session.blocks);
             if std::mem::take(&mut find.reveal) {
                 reveal = find.current;
             }
         }
-        if self.scroll_target > 0.0 && self.content_height > 0.0 && total > self.content_height {
-            let grown = total - self.content_height;
-            self.scroll += grown;
-            self.scroll_target += grown;
+        if self.view.scroll_target > 0.0 && self.view.content_height > 0.0 && total > self.view.content_height {
+            let grown = total - self.view.content_height;
+            self.view.scroll += grown;
+            self.view.scroll_target += grown;
         }
-        self.content_height = total;
+        self.view.content_height = total;
         let max_scroll = (total - list_max).max(0.0);
         if let Some(found) = reveal {
             // The match's line, a third of the way down the view.
@@ -202,19 +202,19 @@ impl Pane {
                     let cell = ctx.text.cell.height;
                     y += BLOCK_PAD_TOP + META_HEIGHT + rows as f32 * cell + OUTPUT_GAP + found.line as f32 * cell;
                     let scroll = (total - y - list_max * 2.0 / 3.0).clamp(0.0, max_scroll);
-                    self.scroll = scroll;
-                    self.scroll_target = scroll;
+                    self.view.scroll = scroll;
+                    self.view.scroll_target = scroll;
                     break;
                 }
                 y += h;
             }
         }
-        self.scroll_target = self.scroll_target.min(max_scroll);
-        self.scroll = self.scroll.min(max_scroll);
+        self.view.scroll_target = self.view.scroll_target.min(max_scroll);
+        self.view.scroll = self.view.scroll.min(max_scroll);
         let (top, input_y) =
-            if total <= list_max { (0.0, total) } else { (list_max - total + self.scroll.round(), list_max) };
-        self.layout.list = Rect::new(0.0, 0.0, width, input_y);
-        self.layout.content_height = total;
+            if total <= list_max { (0.0, total) } else { (list_max - total + self.view.scroll.round(), list_max) };
+        self.view.layout.list = Rect::new(0.0, 0.0, width, input_y);
+        self.view.layout.content_height = total;
 
         scene.push_clip(Rect::new(0.0, 0.0, width, input_y));
         if welcome_height > 0.0 {
@@ -231,15 +231,15 @@ impl Pane {
 
         if total > list_max && list_max > 40.0 {
             let thumb = (list_max / total * list_max).max(24.0);
-            let position = (1.0 - self.scroll / max_scroll.max(1.0)) * (list_max - thumb);
+            let position = (1.0 - self.view.scroll / max_scroll.max(1.0)) * (list_max - thumb);
             let track = Rect::new(width - SCROLLBAR_HIT, 0.0, SCROLLBAR_HIT, list_max);
-            self.layout.scrollbar = Some((track, thumb));
+            self.view.layout.scrollbar = Some((track, thumb));
             // Wider and easier to grab under the pointer.
-            let hovered = self.bar_grab.is_some() || self.pointer.is_some_and(|(x, y)| track.contains(x, y));
+            let hovered = self.view.bar_grab.is_some() || self.view.pointer.is_some_and(|(x, y)| track.contains(x, y));
             if hovered {
                 scene.fill(track, ctx.theme.text_faint.alpha(0.06));
                 let bar = Rect::new(width - 10.0, position + 2.0, 7.0, thumb - 4.0);
-                let alpha = if self.bar_grab.is_some() { 0.85 } else { 0.65 };
+                let alpha = if self.view.bar_grab.is_some() { 0.85 } else { 0.65 };
                 scene.quad(Quad::new(bar, ctx.theme.text_faint.alpha(alpha)).radius(3.5));
             } else {
                 let bar = Rect::new(width - 6.0, position + 2.0, 3.0, thumb - 4.0);
@@ -367,7 +367,7 @@ impl Pane {
         let id = self.session.blocks[index].id;
         let selection = self.selection_span(id);
         let command_selection = self.command_span(id);
-        let selected = self.selected == Some(id);
+        let selected = self.view.selected == Some(id);
         let user_columns = self.session.size.columns.max(1);
         let Ctx { text, theme, .. } = ctx;
         let block = &self.session.blocks[index];
@@ -470,7 +470,7 @@ impl Pane {
                     cursor: block.running() && block.kind == BlockKind::Command,
                     focused,
                     selection,
-                    marks: self.find.as_ref().map(|f| f.marks(id, first, last)).unwrap_or_default(),
+                    marks: self.view.find.as_ref().map(|f| f.marks(id, first, last)).unwrap_or_default(),
                     blink_on: blink,
                 };
                 ui::draw_grid(scene, text, theme, view);
@@ -496,7 +496,7 @@ impl Pane {
             text.draw_mono(scene, "Thinking…", PAD_X + 2.0 * cell.width, output_y, Style::default(), theme.text_dim);
         }
         scene.fill(Rect::new(0.0, y + block_height - 1.0, width, 1.0), theme.divider);
-        self.layout.blocks.push(BlockLayout {
+        self.view.layout.blocks.push(BlockLayout {
             id,
             rect,
             output_x: PAD_X,
@@ -516,7 +516,7 @@ impl Pane {
         // agent's goes in its header instead).
         let recap = self.recap.as_ref().filter(|_| self.agent_now.is_none()).map(Recap::line);
         let Ctx { text, theme, commands, user_host, .. } = ctx;
-        let Pane { session, editor, layout, completion, ai, .. } = self;
+        let Pane { session, editor, view: View { layout, .. }, completion, ai, .. } = self;
         let ai = *ai && phase == Phase::Ready;
         let panel = Rect::new(0.0, y, width, height);
         layout.input = panel;

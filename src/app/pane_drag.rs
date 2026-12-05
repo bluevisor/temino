@@ -168,7 +168,7 @@ impl App {
         if !drag.dragging {
             if drag.toggles {
                 if let Some(pane) = self.panes.iter_mut().find(|pane| pane.id == drag.id) {
-                    pane.header_open = !pane.header_open;
+                    pane.view.header_open = !pane.view.header_open;
                 }
             }
             return;

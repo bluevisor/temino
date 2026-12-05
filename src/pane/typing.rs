@@ -44,7 +44,7 @@ impl Pane {
                 (_, Some('g')) => {
                     // Find Next with the bar closed: the last search again.
                     self.open_find();
-                    if let Some(find) = self.find.as_mut() {
+                    if let Some(find) = self.view.find.as_mut() {
                         find.selected = false;
                     }
                     true
@@ -69,7 +69,7 @@ impl Pane {
             let alt = block.alt_screen();
             let mode = *block.term.mode();
             if !alt && key.shift() && matches!(named, Some(Named::PageUp | Named::PageDown)) {
-                let page = self.layout.list.h * 0.8;
+                let page = self.view.layout.list.h * 0.8;
                 self.scroll_by(if named == Some(Named::PageUp) { page } else { -page });
                 return;
             }
@@ -77,7 +77,7 @@ impl Pane {
             if !bytes.is_empty() {
                 self.track_typing(&String::from_utf8_lossy(&bytes));
                 self.session.write(&bytes);
-                self.selection = None;
+                self.view.selection = None;
                 self.pin_to_bottom();
             }
             return;
@@ -99,10 +99,10 @@ impl Pane {
     }
     /// Command+F: the search bar, or its query selected if it's open.
     pub fn open_find(&mut self) {
-        match &mut self.find {
+        match &mut self.view.find {
             Some(find) => find.selected = !find.query.is_empty(),
             None => {
-                self.find = Some(Find::new(self.last_query.clone()));
+                self.view.find = Some(Find::new(self.view.last_query.clone()));
                 crate::analytics::bump(crate::analytics::Counter::FindUses);
             }
         }
@@ -111,7 +111,7 @@ impl Pane {
     pub fn find_test(&mut self, query: &str) {
         let mut find = Find::new(query.to_owned());
         find.selected = false;
-        self.find = Some(find);
+        self.view.find = Some(find);
     }
     /// TEMINO_ASK_TEST: `request` asked in AI mode, for screenshots.
     pub fn ask_test(&mut self, ctx: &mut Ctx, request: &str) {
@@ -120,13 +120,13 @@ impl Pane {
         self.ask(ctx);
     }
     pub fn close_find(&mut self) {
-        if let Some(find) = self.find.take() {
-            self.last_query = find.query;
+        if let Some(find) = self.view.find.take() {
+            self.view.last_query = find.query;
         }
     }
     /// A key while the search bar is open; false lets it through.
     pub(super) fn find_key(&mut self, key: &KeyEvent, named: Option<Named>) -> bool {
-        let Some(find) = self.find.as_mut() else { return false };
+        let Some(find) = self.view.find.as_mut() else { return false };
         if key.cmd() && !key.ctrl() {
             match key.base_char() {
                 Some('g') => find.step(!key.shift()),
@@ -178,7 +178,7 @@ impl Pane {
     }
     /// The search bar, over the pane's top-right corner.
     pub(super) fn draw_find(&mut self, scene: &mut Scene, ctx: &mut Ctx) {
-        let Some(find) = &self.find else { return };
+        let Some(find) = &self.view.find else { return };
         let Ctx { text, theme, .. } = ctx;
         let font = 12.5;
         let width = (self.rect.w - 16.0).min(340.0);
@@ -219,8 +219,8 @@ impl Pane {
         if let Err(error) = self.session.start(self.id, &ctx.shell, ctx.sender.clone(), self.credits.clone()) {
             ctx.show_toast(&format!("Couldn't start the shell: {error}"));
         }
-        self.selection = None;
-        self.selected = None;
+        self.view.selection = None;
+        self.view.selected = None;
     }
     pub(super) fn editor_key(&mut self, ctx: &mut Ctx, key: KeyEvent, named: Option<Named>) {
         let shift = key.shift();
@@ -312,12 +312,12 @@ impl Pane {
                 self.editor.stop_browsing();
             }
             Some(Named::Escape) => {
-                self.selected = None;
-                self.selection = None;
+                self.view.selected = None;
+                self.view.selection = None;
                 self.editor.anchor = None;
             }
-            Some(Named::PageUp) => self.scroll_by(self.layout.list.h * 0.8),
-            Some(Named::PageDown) => self.scroll_by(-self.layout.list.h * 0.8),
+            Some(Named::PageUp) => self.scroll_by(self.view.layout.list.h * 0.8),
+            Some(Named::PageDown) => self.scroll_by(-self.view.layout.list.h * 0.8),
             Some(Named::Insert | Named::F(_)) => {}
             None => {
                 if key.ctrl() {
@@ -357,7 +357,7 @@ impl Pane {
                 } else if let Ok(text) = std::str::from_utf8(&key.bytes) {
                     if !text.is_empty() && !text.chars().any(char::is_control) {
                         self.editor.insert(text);
-                        self.selected = None;
+                        self.view.selected = None;
                     }
                 }
             }
@@ -445,8 +445,8 @@ impl Pane {
             }
             None => self.session.submit(&command),
         }
-        self.selected = None;
-        self.selection = None;
+        self.view.selected = None;
+        self.view.selection = None;
         self.pin_to_bottom();
     }
     /// Typing just a shell's name (`fish`, or `exec fish`) at the prompt
@@ -479,8 +479,8 @@ impl Pane {
         self.editor.take();
         let id = self.session.ask(&request);
         crate::analytics::bump(crate::analytics::Counter::AiQueries);
-        self.selected = None;
-        self.selection = None;
+        self.view.selected = None;
+        self.view.selection = None;
         self.pin_to_bottom();
         if !llm::enabled() {
             self.session.answer(id, "AI mode needs a model server: set llm_url in the settings file.", false);
@@ -635,10 +635,10 @@ impl Pane {
         self.session.clear();
         // A clean pane starts a new conversation.
         self.chat.clear();
-        self.selected = None;
-        self.selection = None;
-        self.scroll = 0.0;
-        self.scroll_target = 0.0;
-        self.welcome = false;
+        self.view.selected = None;
+        self.view.selection = None;
+        self.view.scroll = 0.0;
+        self.view.scroll_target = 0.0;
+        self.view.welcome = false;
     }
 }
