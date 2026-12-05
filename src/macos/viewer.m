@@ -8,6 +8,7 @@
 #import <QuartzCore/QuartzCore.h>
 #import <WebKit/WebKit.h>
 #import <objc/message.h>
+#import <objc/runtime.h>
 #include <stdatomic.h>
 #include <stdbool.h>
 #include <stdint.h>
@@ -49,6 +50,7 @@ enum {
 	EVENT_FAILED = 5,
 	EVENT_CLOSE = 6,
 	EVENT_ADDRESS = 7,
+	EVENT_STRAY = 8,
 };
 
 // What a new browser shows (viewer::BLANK).
@@ -63,6 +65,9 @@ static TeminoViewerCallback sViewerCallback;
 // the pane's below. And each window's host for them, by window number.
 static NSMutableDictionary<NSNumber*, id>* sViewers;
 static NSMutableDictionary<NSNumber*, NSView*>* sViewerHosts;
+// The viewer the app gave the keyboard to in each window (by its number);
+// none when a terminal has it.
+static NSMutableDictionary<NSNumber*, NSNumber*>* sKeyboard;
 
 static NSView*
 host_for(uint64_t id)
@@ -113,6 +118,20 @@ abbreviated(NSString* path)
 - (BOOL)isFlipped
 {
 	return YES;
+}
+@end
+
+// A viewer's header bar. Viewers sit in a hole in winit's cursor rect (see
+// "Pointer shape"), so anything that doesn't set its own pointer would keep
+// whatever the terminal showed last, often the I-beam: the header shows the
+// arrow (its address field still gets the I-beam).
+@interface TeminoViewerHeader : TeminoFlippedView
+@end
+
+@implementation TeminoViewerHeader
+- (void)resetCursorRects
+{
+	[self addCursorRect:self.bounds cursor:NSCursor.arrowCursor];
 }
 @end
 
@@ -172,7 +191,7 @@ abbreviated(NSString* path)
 - (void)buildWithStyle:(const TeminoViewerStyle*)style
 {
 	NSRect bounds = self.bounds;
-	TeminoFlippedView* header = [[TeminoFlippedView alloc] initWithFrame:NSMakeRect(0, 0, NSWidth(bounds), kViewerHeader)];
+	TeminoViewerHeader* header = [[TeminoViewerHeader alloc] initWithFrame:NSMakeRect(0, 0, NSWidth(bounds), kViewerHeader)];
 	header.wantsLayer = YES;
 	header.layer.backgroundColor = style_color(style->header).CGColor;
 	header.autoresizingMask = NSViewWidthSizable;
@@ -478,6 +497,8 @@ abbreviated(NSString* path)
 	scroll.hasHorizontalScroller = YES;
 	scroll.autohidesScrollers = YES;
 	scroll.backgroundColor = style_color(style->background);
+	// The arrow, as in Preview; nothing else would set one here (see "Pointer shape").
+	scroll.documentCursor = NSCursor.arrowCursor;
 	NSImageView* view = [[NSImageView alloc] initWithFrame:scroll.bounds];
 	view.autoresizingMask = NSViewWidthSizable | NSViewHeightSizable;
 	view.image = image;
@@ -546,6 +567,11 @@ abbreviated(NSString* path)
 		return YES;
 	} else if ([key isEqual:@"l"] && !shift && self.webView != nil) {
 		[self focusAddress];
+		return YES;
+	} else if ([key isEqual:@"w"] && !shift) {
+		// A web view takes ⌘W for the page and never hands it on to the
+		// menu's Close Pane, so it goes straight to the app.
+		viewer_send(self.viewerId, EVENT_CLOSE, nil);
 		return YES;
 	} else if ([key isEqual:@"c"] && !shift)
 		action = @selector(copy:);
@@ -631,6 +657,41 @@ focused_viewer(NSWindow* window)
 	return [responder isKindOfClass:NSView.class] ? viewer_around((NSView*)responder) : nil;
 }
 
+// The number the app knows `window` by, if it has viewers.
+static NSNumber*
+window_no(NSWindow* window)
+{
+	for (NSNumber* no in sViewerHosts)
+		if (((NSView*)sViewerHosts[no]).window == window)
+			return no;
+	return nil;
+}
+
+// A key is about to land in `window`. When the app has a terminal focused
+// but something else holds the keyboard (a viewer that kept or took it, or
+// the bare window after one went away), every key would only beep, and no
+// click gets it back: the terminal takes it here, and the log says who had it.
+static void
+settle_keyboard(NSWindow* window)
+{
+	NSNumber* no = window_no(window);
+	NSView* terminal = ((NSView*)sViewerHosts[no]).superview;
+	NSResponder* responder = window.firstResponder;
+	if (terminal == nil || responder == terminal)
+		return;
+	TeminoViewer* wanted = viewer_for([sKeyboard[no] unsignedLongLongValue]);
+	if (wanted != nil && !wanted.hidden) {
+		// The focused viewer's own keyboard, unless nothing has it.
+		if (responder != window)
+			return;
+		[window makeFirstResponder:wanted.focusView];
+		if (window.firstResponder != window)
+			return;
+	}
+	viewer_send((uint64_t)no.unsignedIntValue << 32, EVENT_STRAY, NSStringFromClass(responder.class));
+	[window makeFirstResponder:terminal];
+}
+
 static void
 viewer_take_focus(TeminoViewer* viewer)
 {
@@ -641,6 +702,65 @@ viewer_take_focus(TeminoViewer* viewer)
 	viewer.pendingFocus = NO;
 	if (focused_viewer(viewer.window) != viewer)
 		[viewer.window makeFirstResponder:viewer.focusView];
+}
+
+// MARK: Pointer shape
+
+// winit sets the pointer with one cursor rect over its whole view, and
+// WebKit won't change the pointer while any cursor rect holds it, so a page
+// never got its own hand or I-beam. winit's rect leaves out the viewers'
+// spots, so they pick their own pointers.
+
+static IMP sAddCursorRect;
+
+// `rect` less `hole`: up to four pieces.
+static NSArray<NSValue*>*
+rect_minus(NSRect rect, NSRect hole)
+{
+	NSRect cut = NSIntersectionRect(rect, hole);
+	if (NSIsEmptyRect(cut))
+		return @[ [NSValue valueWithRect:rect] ];
+	NSRect pieces[4] = {
+		NSMakeRect(NSMinX(rect), NSMinY(rect), NSWidth(rect), NSMinY(cut) - NSMinY(rect)),
+		NSMakeRect(NSMinX(rect), NSMaxY(cut), NSWidth(rect), NSMaxY(rect) - NSMaxY(cut)),
+		NSMakeRect(NSMinX(rect), NSMinY(cut), NSMinX(cut) - NSMinX(rect), NSHeight(cut)),
+		NSMakeRect(NSMaxX(cut), NSMinY(cut), NSMaxX(rect) - NSMaxX(cut), NSHeight(cut)),
+	};
+	NSMutableArray<NSValue*>* out = [NSMutableArray array];
+	for (int i = 0; i < 4; i++)
+		if (!NSIsEmptyRect(pieces[i]))
+			[out addObject:[NSValue valueWithRect:pieces[i]]];
+	return out;
+}
+
+// winit's view's addCursorRect:cursor:, around every shown viewer.
+static void
+winit_add_cursor_rect(NSView* self, SEL cmd, NSRect rect, NSCursor* cursor)
+{
+	NSArray<NSValue*>* pieces = @[ [NSValue valueWithRect:rect] ];
+	for (NSView* host in self.subviews) {
+		if (![host isKindOfClass:TeminoViewerHost.class])
+			continue;
+		for (NSView* viewer in host.subviews) {
+			if (viewer.hidden)
+				continue;
+			NSRect hole = [host convertRect:viewer.frame toView:self];
+			NSMutableArray<NSValue*>* left = [NSMutableArray array];
+			for (NSValue* piece in pieces)
+				[left addObjectsFromArray:rect_minus(piece.rectValue, hole)];
+			pieces = left;
+		}
+	}
+	for (NSValue* piece in pieces)
+		((void (*)(id, SEL, NSRect, NSCursor*))sAddCursorRect)(self, cmd, piece.rectValue, cursor);
+}
+
+// A viewer moved, showed, hid or went: winit's view redoes its rects.
+static void
+refresh_cursor_rects(NSView* host)
+{
+	if (host.superview != nil)
+		[host.window invalidateCursorRectsForView:host.superview];
 }
 
 void
@@ -658,9 +778,16 @@ temino_viewer_init(void* view_handle, uint32_t window, TeminoViewerCallback call
 		if (first) {
 			sViewers = [NSMutableDictionary dictionary];
 			sViewerHosts = [NSMutableDictionary dictionary];
+			sKeyboard = [NSMutableDictionary dictionary];
 		}
 		sViewerHosts[@(window)] = host;
 		sViewerCallback = callback;
+		if (sAddCursorRect == NULL) {
+			SEL sel = @selector(addCursorRect:cursor:);
+			Method method = class_getInstanceMethod(object_getClass(view), sel);
+			sAddCursorRect = method_getImplementation(method);
+			class_replaceMethod(object_getClass(view), sel, (IMP)winit_add_cursor_rect, method_getTypeEncoding(method));
+		}
 		// The monitors are app-wide: they look at the window an event is in.
 		if (!first)
 			return;
@@ -670,11 +797,15 @@ temino_viewer_init(void* view_handle, uint32_t window, TeminoViewerCallback call
 				NSView* content = event.window.contentView;
 				NSView* hit = [content hitTest:[content.superview convertPoint:event.locationInWindow fromView:nil]];
 				TeminoViewer* viewer = viewer_around(hit);
-				if (viewer != nil)
+				if (viewer != nil) {
+					sKeyboard[@((uint32_t)(viewer.viewerId >> 32))] = @(viewer.viewerId);
 					viewer_send(viewer.viewerId, EVENT_FOCUSED, nil);
+				}
 				return event;
 			}];
 		[NSEvent addLocalMonitorForEventsMatchingMask:NSEventMaskKeyDown handler:^NSEvent*(NSEvent* event) {
+			if (event.window != nil)
+				settle_keyboard(event.window);
 			TeminoViewer* viewer = focused_viewer(event.window);
 			return viewer != nil && [viewer handleKey:event] ? nil : event;
 		}];
@@ -750,6 +881,7 @@ temino_viewer_place(uint64_t id, double x, double y, double width, double height
 		viewer.hidden = !visible;
 		[CATransaction commit];
 	}
+	refresh_cursor_rects(viewer.superview);
 	if (visible && viewer.pendingFocus)
 		viewer_take_focus(viewer);
 }
@@ -776,8 +908,10 @@ temino_viewer_close(uint64_t id)
 	NSWindow* window = viewer.window;
 	if (focused_viewer(window) == viewer)
 		[window makeFirstResponder:viewer.superview.superview];
+	NSView* host = viewer.superview;
 	[viewer removeFromSuperview];
 	[sViewers removeObjectForKey:@(id)];
+	refresh_cursor_rects(host);
 }
 
 // Gives the keyboard to viewer `id`, or (its pane part 0) back to its
@@ -788,13 +922,14 @@ temino_viewer_focus(uint64_t id)
 	NSView* host = host_for(id);
 	NSWindow* window = host.window;
 	TeminoViewer* viewer = viewer_for(id);
+	sKeyboard[@((uint32_t)(id >> 32))] = viewer != nil ? @(id) : nil;
 	for (TeminoViewer* other in sViewers.allValues) {
 		if (other != viewer && other.window == window)
 			other.pendingFocus = NO;
 	}
 	if (viewer != nil)
 		viewer_take_focus(viewer);
-	else if (window != nil && focused_viewer(window) != nil)
+	else if (window != nil && host.superview != nil && window.firstResponder != host.superview)
 		[window makeFirstResponder:host.superview];
 }
 
@@ -806,4 +941,5 @@ temino_viewer_detach(uint32_t window)
 		if ((uint32_t)(id.unsignedLongLongValue >> 32) == window)
 			[sViewers removeObjectForKey:id];
 	[sViewerHosts removeObjectForKey:@(window)];
+	[sKeyboard removeObjectForKey:@(window)];
 }

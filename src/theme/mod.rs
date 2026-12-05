@@ -3,6 +3,11 @@
 use alacritty_terminal::term::color::Colors;
 use alacritty_terminal::vte::ansi::{Color as TermColor, NamedColor, Rgb};
 
+mod custom;
+mod mode;
+pub use custom::*;
+pub use mode::*;
+
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct Color {
     pub r: f32,
@@ -40,7 +45,7 @@ impl Color {
     /// The WCAG contrast ratio against another color, 1.0 (none) to
     /// 21.0 (black on white); alpha is ignored, both colors read as
     /// opaque. Small text wants at least 4.5. Only the theme tests call
-    /// this — it exists to keep the built-in theme's text legible.
+    /// this — it exists to keep the built-in themes' text legible.
     #[cfg(test)]
     pub fn contrast(self, other: Color) -> f32 {
         let luminance = |c: Color| {
@@ -328,6 +333,10 @@ pub struct Palette {
     /// The UI's highlight color (ANSI 12 when unset).
     pub accent: Option<u32>,
     pub ansi: [u32; 16],
+    /// The theme file it came from: a theme of your own, which the theme
+    /// editor can change. None for the built-in presets, which stay as
+    /// they are.
+    pub file: Option<std::path::PathBuf>,
 }
 
 /// The built-in schemes, each the screen of a real machine: name,
@@ -335,7 +344,7 @@ pub struct Palette {
 /// ANSI 0-15, from the machine's own palette where it had one. Temino's own
 /// comes first and is the default.
 type BuiltIn = (&'static str, u32, u32, u32, u32, u32, [u32; 16]);
-const BUILT_IN: [BuiltIn; 11] = [
+const BUILT_IN: [BuiltIn; 12] = [
     ("Temino", 0x0f1117, 0xd8dee9, 0x6cb6ff, 0, 0, [0; 16]),
     // Green phosphor (Monitor II), the lo-res colors for the rest.
     (
@@ -350,18 +359,34 @@ const BUILT_IN: [BuiltIn; 11] = [
             0x41ff53, 0xffff00, 0x66aaff, 0xff88ff, 0x88ffcc, 0xffffff,
         ],
     ),
-    // The 1984 Macintosh: one bit, black on white. Its colors are the
-    // grays QuickDraw dithered them to, so red and green still differ.
+    // The Macintosh: black on white, with the Macintosh II's 16-color
+    // system palette (1987). Its yellow is too pale to read on white, so
+    // the yellows are its brown and tan, as CGA's dark yellow was brown.
     (
         "Macintosh",
         0xffffff,
         0x000000,
         0x000000,
-        0x000000,
-        0x000000,
+        0,
+        0x0000d3,
         [
-            0x000000, 0x5a5a5a, 0x3c3c3c, 0x6e6e6e, 0x282828, 0x505050, 0x464646, 0x8c8c8c, //
-            0x646464, 0x2a2a2a, 0x1e1e1e, 0x3a3a3a, 0x141414, 0x323232, 0x282828, 0x000000,
+            0x000000, 0xdd0907, 0x006412, 0x562c05, 0x0000d3, 0xf20884, 0x02abea, 0x808080, //
+            0x404040, 0xff6403, 0x1fb714, 0x90713a, 0x4700a5, 0xf20884, 0x02abea, 0xc0c0c0,
+        ],
+    ),
+    // Today's Mac in Dark mode: a window tinted warm by the wallpaper, the
+    // accent blue and the Appearance settings' accent colors (cyan, which
+    // isn't one, from the system teal).
+    (
+        "macOS",
+        0x29211e,
+        0xe8e5e3,
+        0x3478f7,
+        0x2457ca,
+        0x3478f7,
+        [
+            0x403935, 0xed5f5d, 0x78b857, 0xf7c844, 0x3478f7, 0x9c55a3, 0x5ac8f5, 0xc8c4c2, //
+            0x8c8c8c, 0xff7b78, 0x8fd16f, 0xffd95e, 0x5a93ff, 0xe45c9c, 0x7fdcff, 0xf2f0ef,
         ],
     ),
     // The CGA/VGA text palette, light grey on black.
@@ -473,7 +498,9 @@ const BUILT_IN: [BuiltIn; 11] = [
 ];
 
 /// The theme library: the built-in schemes, then any Ghostty-format theme
-/// files in `dir` (one per file, named after it), alphabetically.
+/// files in `dir` (one per file, named after it), alphabetically. A file
+/// named like a preset joins as "<name> (Custom)": presets are never
+/// replaced.
 pub fn library(dir: &str) -> Vec<Palette> {
     let mut themes: Vec<Palette> = BUILT_IN
         .iter()
@@ -485,15 +512,23 @@ pub fn library(dir: &str) -> Vec<Palette> {
             selection: (selection != 0).then_some(selection),
             accent: (accent != 0).then_some(accent),
             ansi,
+            file: None,
         })
         .collect();
     let mut files: Vec<_> = std::fs::read_dir(dir).into_iter().flatten().flatten().map(|e| e.path()).collect();
     files.sort();
     for path in files {
         let Some(name) = path.file_name().and_then(|n| n.to_str()).filter(|n| !n.starts_with('.')) else { continue };
-        let name = name.trim_end_matches(".conf").to_owned();
-        if let Some(palette) = std::fs::read_to_string(&path).ok().and_then(|text| parse_palette(&name, &text)) {
-            themes.retain(|t| t.name != palette.name);
+        let mut name = name.trim_end_matches(".conf").to_owned();
+        if themes.iter().any(|t| t.name.eq_ignore_ascii_case(&name)) {
+            name.push_str(" (Custom)");
+        }
+        if themes.iter().any(|t| t.name.eq_ignore_ascii_case(&name)) {
+            continue;
+        }
+        let text = std::fs::read_to_string(&path).ok();
+        if let Some(mut palette) = text.and_then(|text| parse_palette(&name, &text)) {
+            palette.file = Some(path);
             themes.push(palette);
         }
     }
@@ -501,11 +536,11 @@ pub fn library(dir: &str) -> Vec<Palette> {
 }
 
 /// A Ghostty theme file: `background = #282a36`, `foreground = …`,
-/// `cursor-color = …`, `selection-background = …`, `palette = 0=#21222c`.
-/// None without a background and foreground.
+/// `cursor-color = …`, `selection-background = …`, `palette = 0=#21222c`,
+/// and Temino's own `accent = …`. None without a background and foreground.
 pub fn parse_palette(name: &str, text: &str) -> Option<Palette> {
     let hex = |value: &str| u32::from_str_radix(value.trim().trim_start_matches('#'), 16).ok();
-    let (mut background, mut foreground, mut cursor, mut selection) = (None, None, None, None);
+    let (mut background, mut foreground, mut cursor, mut selection, mut accent) = (None, None, None, None, None);
     let mut ansi = Theme::dark().ansi.map(|color| {
         let [r, g, b] = color.to_rgb8();
         (r as u32) << 16 | (g as u32) << 8 | b as u32
@@ -517,6 +552,7 @@ pub fn parse_palette(name: &str, text: &str) -> Option<Palette> {
             "foreground" => foreground = hex(value),
             "cursor-color" => cursor = hex(value),
             "selection-background" => selection = hex(value),
+            "accent" => accent = hex(value),
             "palette" => {
                 if let Some((index, color)) = value.split_once('=') {
                     if let (Ok(index @ 0..=15), Some(color)) = (index.trim().parse::<usize>(), hex(color)) {
@@ -533,8 +569,9 @@ pub fn parse_palette(name: &str, text: &str) -> Option<Palette> {
         foreground: foreground?,
         cursor,
         selection,
-        accent: None,
+        accent,
         ansi,
+        file: None,
     })
 }
 
@@ -548,14 +585,16 @@ impl Palette {
         let text = Color::hex(self.foreground);
         let ansi = self.ansi.map(Color::hex);
         let accent = Color::hex(self.accent.unwrap_or(self.ansi[12]));
+        let light = self.mode() == Mode::Light;
         let theme = Theme {
             background,
             surface: background,
             raised: background,
             divider: background,
             text,
-            text_dim: text.mix(background, 0.38),
-            text_faint: text.mix(background, 0.6),
+            // Faded text shows more on white, so it fades less there.
+            text_dim: text.mix(background, if light { 0.26 } else { 0.38 }),
+            text_faint: text.mix(background, if light { 0.36 } else { 0.6 }),
             accent,
             success: ansi[2],
             error: ansi[1],
@@ -691,12 +730,14 @@ mod tests {
         let _ = std::fs::remove_dir_all(&dir);
         let names: Vec<&str> = library.iter().map(|p| p.name.as_str()).collect();
         // Hidden files and files that aren't themes are left out; one named
-        // like a built-in replaces it.
-        assert_eq!(&names[BUILT_IN.len() - 1..], ["Apple II", "Ayu", "Zenburn"]);
-        assert_eq!(names.iter().filter(|&&n| n == "Apple II").count(), 1);
-        assert_eq!(library.len(), BUILT_IN.len() + 2);
-        let apple = library.iter().find(|p| p.name == "Apple II").unwrap();
-        assert_eq!(apple.foreground, 0x00ff00);
+        // like a built-in joins beside it, the preset left as it was.
+        assert_eq!(&names[BUILT_IN.len()..], ["Apple II (Custom)", "Ayu", "Zenburn"]);
+        assert_eq!(library.len(), BUILT_IN.len() + 3);
+        let preset = library.iter().find(|p| p.name == "Apple II").unwrap();
+        assert_eq!((preset.foreground, preset.file.is_none()), (0x41ff53, true));
+        let custom = library.iter().find(|p| p.name == "Apple II (Custom)").unwrap();
+        assert_eq!(custom.foreground, 0x00ff00);
+        assert_eq!(custom.file.as_deref(), Some(dir.join("Apple II").as_path()));
         assert_eq!(names[0], "Temino");
     }
 }

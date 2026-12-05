@@ -29,9 +29,12 @@ use crate::Msg;
 mod attention;
 mod draw;
 mod mouse;
+mod server;
 mod typing;
+
 use draw::*;
 use mouse::*;
+pub use server::label as server_label;
 
 pub const PAD_X: f32 = 14.0;
 const ALT_PAD_Y: f32 = 8.0;
@@ -57,6 +60,8 @@ const TITLE_COMMANDS: usize = 3;
 const AGENT_SCAN: Duration = Duration::from_millis(300);
 const AGENT_SCAN_LINES: usize = 10;
 const AGENT_QUIET: Duration = Duration::from_millis(1500);
+/// How long a new shell's prompt stays still before a queued command goes.
+const PROMPT_SETTLE: Duration = Duration::from_millis(300);
 const AGENT_ECHO: Duration = Duration::from_millis(400);
 /// How long after you press Enter output still counts as the agent
 /// answering.
@@ -89,13 +94,15 @@ const BANNER_LARGE: &[&str] = &[
     "   ╚═╝   ╚══════╝╚═╝     ╚═╝╚═╝╚═╝  ╚═══╝ ╚═════╝ ",
 ];
 /// Pane width (columns) from which `BANNER_LARGE` replaces `BANNER`.
-const BANNER_LARGE_COLUMNS: usize = 150;
+const BANNER_LARGE_COLUMNS: usize = 100;
 
 /// What every pane shares: fonts, colors, history, the clock for the caret.
 pub struct Ctx {
     pub text: TextSystem,
     pub theme: Theme,
     pub history: History,
+    /// Requests made in AI mode: what Up and Down recall there.
+    pub asked: History,
     pub commands: Commands,
     pub sender: Sender<Msg>,
     pub user_host: String,
@@ -107,6 +114,9 @@ pub struct Ctx {
     /// An input method is composing at the cursor: the prompt's hint stays
     /// out of its way.
     pub composing: bool,
+    /// Desktop notifications programs asked for, by pane: title, body. The
+    /// window shows those for panes you can't see.
+    pub notifications: Vec<(u64, Option<String>, String)>,
 }
 
 impl Ctx {
@@ -114,7 +124,11 @@ impl Ctx {
         self.toast = Some((message.to_owned(), Instant::now() + Duration::from_millis(1600)));
     }
 
+    /// The cursor's blink phase: always on when Settings ▸ Cursor ▸ Blink is off.
     pub fn blink_on(&self) -> bool {
+        if !crate::cursor::blinks() {
+            return true;
+        }
         let elapsed = Instant::now().duration_since(self.blink_epoch);
         (elapsed.as_millis() / BLINK.as_millis()).is_multiple_of(2)
     }
@@ -170,9 +184,15 @@ pub struct Pane {
     pub id: u64,
     pub session: Session,
     editor: Editor,
+    /// Commands run and requests asked in this pane: what its Up and Down
+    /// recall, so one pane's history doesn't mix into another's.
+    ran: History,
+    asked_here: History,
     completion: Option<Completion>,
     /// The last completion hint worked out, keyed by cwd and editor text.
     hint: Option<(String, Option<String>)>,
+    /// The history suggestion, by the folder, text and history it's for.
+    history_hint: Option<(String, Option<String>)>,
     /// Where the pointer is over this pane, for underlining the link under it.
     pointer: Option<(f32, f32)>,
     /// A link pressed with a plain click: it opens if the button comes up
@@ -206,12 +226,18 @@ pub struct Pane {
     /// A command to run once the shell is at its prompt, then its block.
     queued: Option<String>,
     queued_block: Option<u64>,
+    /// When the prompt will have been quiet long enough for `queued`.
+    settle_at: Option<Instant>,
     /// What the running program last titled itself, whether it asked for
     /// you (a notification or bell) and when, and whether it reports
     /// progress: the clues to an agent's state.
     program_title: String,
     notified_at: Option<Instant>,
     progress: bool,
+    /// What the agent's own hooks last said (`temino hook`), and when
+    /// Escape or Control+C last went to the running program.
+    hooked: Option<agent::Hooked>,
+    interrupted_at: Option<Instant>,
     /// The agent's state as last read, the bottom of its screen as last
     /// read and when, and whether it finished a turn you haven't seen.
     agent_was: Option<AgentState>,
@@ -236,6 +262,8 @@ pub struct Pane {
     pub needs_since: Option<(AgentState, Instant)>,
     /// The listed program running here this frame, and since when.
     pub program_now: Option<(String, Instant)>,
+    /// The local server the running command serves, as far as it's known.
+    server: Option<server::ServerScan>,
     /// Claude Code's own account of the agent, read in the background.
     watcher: Option<agent::Watcher>,
     /// What's been typed to the agent since the last Enter, and the last
@@ -253,6 +281,10 @@ pub struct Pane {
     /// shell. The request on its way: its block and the model's reply.
     ai: bool,
     asking: Option<(u64, Answer)>,
+    /// AI mode's conversation in this pane, oldest first: each answered
+    /// request's block, the request, and the reply. It goes with the next
+    /// request; a turn whose block is cleared away is forgotten.
+    chat: Vec<(u64, String, String)>,
     /// How many files `git status` lists in the folder, by folder; and what
     /// it was last asked for (folder and last command), and when.
     pub git_changes: Option<(String, usize)>,
@@ -328,6 +360,7 @@ impl Pane {
             editor: Editor::new(),
             completion: None,
             hint: None,
+            history_hint: None,
             pointer: None,
             link_click: None,
             clicked_link: None,
@@ -348,9 +381,12 @@ impl Pane {
             wheel_rest: 0.0,
             queued: None,
             queued_block: None,
+            settle_at: None,
             program_title: String::new(),
             notified_at: None,
             progress: false,
+            hooked: None,
+            interrupted_at: None,
             agent_was: None,
             agent_block: None,
             agent_program: None,
@@ -359,10 +395,13 @@ impl Pane {
             header_open: false,
             header_reach: 0.0,
             program_now: None,
+            server: None,
             agent_now: None,
             needs_since: None,
             git_changes: None,
             git_asked: None,
+            ran: History::local(),
+            asked_here: History::local(),
             watcher: None,
             typed: String::new(),
             typed_prompt: None,
@@ -372,6 +411,7 @@ impl Pane {
             recap: None,
             ai: false,
             asking: None,
+            chat: Vec::new(),
             find: None,
             last_query: String::new(),
         })
@@ -383,13 +423,41 @@ impl Pane {
         for notice in notices {
             self.notice(ctx, notice);
         }
-        if self.session.phase == Phase::Ready {
-            if let Some(command) = self.queued.take() {
-                self.session.submit(&command);
-                self.queued_block = self.session.blocks.last().map(|block| block.id);
-                self.pin_to_bottom();
-            }
+        // A new shell can draw its prompt again (a resize as the window
+        // lays out): a line sent before that closes its block at once and
+        // runs in another. Wait until the prompt has been still a moment.
+        let waiting = self.queued.is_some() && self.session.phase == Phase::Ready;
+        self.settle_at = waiting.then(|| Instant::now() + PROMPT_SETTLE);
+    }
+
+    /// The queued command runs once the prompt has settled; true when it
+    /// did.
+    fn release_queued(&mut self, now: Instant) -> bool {
+        if self.settle_at.is_none_or(|at| now < at) {
+            return false;
         }
+        self.settle_at = None;
+        if self.session.phase != Phase::Ready {
+            return false;
+        }
+        let Some(command) = self.queued.take() else { return false };
+        self.session.submit(&command);
+        self.queued_block = self.session.blocks.last().map(|block| block.id);
+        self.pin_to_bottom();
+        true
+    }
+
+    /// The line that brings back, at the next launch, what's running here,
+    /// and the setting it's under (see `crate::resume`). Anything else
+    /// isn't run again: Up recalls it.
+    pub fn resume(&self) -> Option<(crate::resume::Kind, String)> {
+        let block = self.session.active().filter(|block| block.kind == BlockKind::Command)?;
+        let claude = self.session.foreground_group().and_then(agent::claude_session_id);
+        let program = match claude {
+            Some(_) => Some("claude"),
+            None => agent::agent_program(&block.command).or_else(|| agent::title_program(&self.program_title)),
+        };
+        crate::resume::line(&block.command, program, claude.as_deref())
     }
 
     /// Runs `command` as if typed, as soon as the shell is at its prompt.
@@ -433,7 +501,10 @@ impl Pane {
                 self.bell = Some(Instant::now());
                 self.notified_at = self.bell;
             }
-            Notice::Notify => self.notified_at = Some(Instant::now()),
+            Notice::Notify(title, body) => {
+                self.notified_at = Some(Instant::now());
+                ctx.notifications.push((self.id, title, body));
+            }
             Notice::Progress(busy) => self.progress = busy,
             Notice::Clear => {
                 self.forget_program();
@@ -451,7 +522,7 @@ impl Pane {
 
     /// Advances animations; true when the pane needs a new frame.
     pub fn tick(&mut self, now: Instant) -> bool {
-        let mut dirty = self.session.tick(now) | self.take_answer();
+        let mut dirty = self.session.tick(now) | self.take_answer() | self.release_queued(now);
         if let Some(recap) = &mut self.recap {
             if recap.summary_at.is_none() && recap.summary().is_some() {
                 recap.summary_at = Some(now);
@@ -486,7 +557,8 @@ impl Pane {
         let now = Instant::now();
         let mut next: Option<Instant> = None;
         let mut want = |at: Instant| next = Some(next.map_or(at, |n| n.min(at)));
-        if focused && (self.session.editor_active() || self.session.active().is_some()) {
+        // A steady cursor (Settings ▸ Cursor ▸ Blink off) needs no timer.
+        if focused && crate::cursor::blinks() && (self.session.editor_active() || self.session.active().is_some()) {
             let elapsed = now.duration_since(ctx.blink_epoch).as_millis() as u64;
             let period = BLINK.as_millis() as u64;
             want(ctx.blink_epoch + Duration::from_millis((elapsed / period + 1) * period));
@@ -501,7 +573,7 @@ impl Pane {
     }
 
     pub fn next_wakeup(&self) -> Option<Instant> {
-        let mut times = vec![self.session.deadline(), self.reflow_at];
+        let mut times = vec![self.session.deadline(), self.reflow_at, self.settle_at];
         times.push(self.bell.map(|at| at + Duration::from_millis(200)));
         if self.asking.is_some() {
             times.push(Some(Instant::now() + Duration::from_millis(100)));
@@ -556,6 +628,27 @@ impl Pane {
             }
         }
         recent
+    }
+
+    /// Writes this pane's own history to `path` (commands) and `path.ai`.
+    pub fn save_history(&self, path: &str) {
+        self.ran.save_to(path);
+        self.asked_here.save_to(&format!("{path}.ai"));
+    }
+
+    /// Reads what `save_history` wrote. With no file yet (saved by a build
+    /// that kept one history for every pane), the commands of the pane's
+    /// restored blocks stand in.
+    pub fn restore_history(&mut self, path: &str) {
+        let blocks = |kind: BlockKind| {
+            let mut history = History::local();
+            for block in self.session.blocks.iter().filter(|b| b.kind == kind) {
+                history.push(&block.command);
+            }
+            history
+        };
+        self.ran = History::load_from(path).unwrap_or_else(|| blocks(BlockKind::Command));
+        self.asked_here = History::load_from(&format!("{path}.ai")).unwrap_or_else(|| blocks(BlockKind::Ai));
     }
 
     /// Moves the pane; the grid follows now, finished blocks rewrap shortly.

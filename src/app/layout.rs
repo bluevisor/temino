@@ -78,6 +78,45 @@ impl Node {
         }
     }
 
+    /// Gives every pane in the row or stack that the split at `path`
+    /// belongs to the same share of it. Splits nested the same way make one
+    /// row (three stacked panes are two splits), so the whole run evens out
+    /// whichever of its dividers was picked; a split the other way inside
+    /// it counts as one slot and keeps its own ratio.
+    pub(super) fn even_out(&mut self, path: &[bool]) {
+        // The run starts at the outermost split that reaches the picked one
+        // through splits of the same axis only.
+        let (mut top, mut node) = (0, &*self);
+        let mut axes = Vec::with_capacity(path.len() + 1);
+        for depth in 0..=path.len() {
+            let Node::Split { axis, first, second, .. } = node else { return };
+            if axes.last().is_some_and(|last| last != axis) {
+                top = depth;
+            }
+            axes.push(*axis);
+            if let Some(&side) = path.get(depth) {
+                node = if side { second } else { first };
+            }
+        }
+        let Some(&axis) = axes.last() else { return };
+        if let Some(run) = self.at_path(&path[..top]) {
+            run.share_evenly(axis);
+        }
+    }
+
+    /// Sets the ratios of this run of `axis` splits so each slot gets the
+    /// same room, and returns how many slots it holds.
+    fn share_evenly(&mut self, axis: Axis) -> usize {
+        match self {
+            Node::Split { axis: own, ratio, first, second } if *own == axis => {
+                let (before, after) = (first.share_evenly(axis), second.share_evenly(axis));
+                *ratio = before as f32 / (before + after) as f32;
+                before + after
+            }
+            _ => 1,
+        }
+    }
+
     pub(super) fn at_path(&mut self, path: &[bool]) -> Option<&mut Node> {
         match path.split_first() {
             None => Some(self),
@@ -142,6 +181,7 @@ impl App {
     }
     /// Closes a pane, its tab when it was the last, the window after that.
     pub(super) fn close_pane(&mut self, id: u64) {
+        crate::debug_log!("pane {id}: closing");
         if let Some(index) = self.viewers.iter().position(|v| v.id == id) {
             let viewer = &mut self.viewers[index];
             if viewer.dirty && !viewer.close_armed {
@@ -171,6 +211,13 @@ impl App {
             }
             if self.tabs.is_empty() {
                 self.close_window();
+                return;
+            }
+            // Closing Settings while it's showing goes back to the tab it was opened from.
+            let from =
+                if id == SETTINGS { self.settings_from.take().filter(|_| tab_index == self.active) } else { None };
+            if let Some(index) = from.and_then(|pane| self.tabs.iter().position(|t| t.root.contains(pane))) {
+                self.switch_tab(index);
                 return;
             }
             self.switch_tab(if tab_index < self.active || self.active >= self.tabs.len() {
@@ -307,11 +354,16 @@ impl App {
         }
     }
     pub(super) fn tab_list_visible(&self) -> bool {
-        self.tab_list.unwrap_or(self.tabs.len() > 1)
+        !self.zen && self.tab_list.unwrap_or(self.tabs.len() > 1)
     }
-    /// How much of the window's top the title bar takes, in zoomed pixels.
+    /// How much of the window's top the title bar takes, in zoomed pixels:
+    /// none in zen mode.
     pub(super) fn top(&self) -> f32 {
-        platform::TITLEBAR / self.zoom
+        if self.zen {
+            0.0
+        } else {
+            platform::TITLEBAR / self.zoom
+        }
     }
     /// The tab list's area, under the title bar; empty while it is hidden.
     pub(super) fn tab_area(&self) -> Rect {
@@ -361,6 +413,9 @@ impl App {
         crate::save_setting("sidebar_width", &format!("{}", self.sidebar_width.round()));
     }
     pub(super) fn content_rect(&self) -> Rect {
+        if self.zen {
+            return self.zen_frame();
+        }
         let (width, top) = (self.width, self.top());
         let height = (self.height - top).max(1.0);
         let area = self.tab_area();
@@ -374,7 +429,8 @@ impl App {
     pub(super) fn tab_layout(&self, index: usize) -> (Vec<(u64, Rect)>, Vec<Divider>) {
         let (mut panes, dividers) = self.tab_slots(index);
         for (id, rect) in &mut panes {
-            if let Some(pane) = self.panes.iter().find(|pane| pane.id == *id) {
+            // Zen mode has no headers.
+            if let Some(pane) = self.panes.iter().find(|pane| pane.id == *id).filter(|_| !self.zen) {
                 *rect = under_header(*rect, pane.header_reach);
             }
         }
@@ -623,6 +679,58 @@ mod tests {
         assert!(matches!(root.at_path(&[false]), Some(Node::Leaf(1))));
         assert!(matches!(root.at_path(&[true, true]), Some(Node::Leaf(3))));
         assert!(root.at_path(&[false, true]).is_none());
+    }
+
+    #[test]
+    fn evening_out_centers_the_divider_between_two_panes() {
+        let mut root = split(Axis::Row, 0.2, Node::Leaf(1), Node::Leaf(2));
+        root.even_out(&[]);
+        assert_eq!(shape(&root), "R(1,2)");
+        // A split the other way inside it is one slot, and keeps its ratio.
+        let mut root = split(Axis::Row, 0.2, Node::Leaf(1), split(Axis::Column, 0.7, Node::Leaf(2), Node::Leaf(3)));
+        root.even_out(&[]);
+        assert_eq!(shape(&root), "R(1,C0.7(2,3))");
+        // And its own divider evens out only its two panes.
+        let mut root = split(Axis::Row, 0.2, Node::Leaf(1), split(Axis::Column, 0.7, Node::Leaf(2), Node::Leaf(3)));
+        root.even_out(&[true]);
+        assert_eq!(shape(&root), "R0.2(1,C(2,3))");
+        // A path that leads to a pane, or nowhere, changes nothing.
+        root.even_out(&[false]);
+        root.even_out(&[true, true, false]);
+        assert_eq!(shape(&root), "R0.2(1,C(2,3))");
+    }
+
+    #[test]
+    fn evening_out_gives_every_pane_in_a_stack_the_same_height() {
+        let rect = Rect::new(0.0, 0.0, 800.0, 902.0);
+        // Three stacked panes, nested either way, from either divider.
+        let stack = |a, b| split(Axis::Column, 0.1, a, b);
+        for inner in [true, false] {
+            for path in [vec![], vec![inner]] {
+                let mut root = if inner {
+                    split(Axis::Column, 0.8, Node::Leaf(1), stack(Node::Leaf(2), Node::Leaf(3)))
+                } else {
+                    split(Axis::Column, 0.8, stack(Node::Leaf(1), Node::Leaf(2)), Node::Leaf(3))
+                };
+                root.even_out(&path);
+                let (panes, _) = lay_out(&root, rect);
+                let heights: Vec<f32> = panes.iter().map(|(_, r)| r.h).collect();
+                assert_eq!(heights, [300.0, 300.0, 300.0], "{} from {path:?}", shape(&root));
+            }
+        }
+        // Four in a row with a stack in the middle: the row's panes share
+        // the width, the stack keeps its own split.
+        let mut root = split(
+            Axis::Row,
+            0.3,
+            split(Axis::Row, 0.9, Node::Leaf(1), split(Axis::Column, 0.25, Node::Leaf(2), Node::Leaf(3))),
+            split(Axis::Row, 0.6, Node::Leaf(4), Node::Leaf(5)),
+        );
+        root.even_out(&[true]);
+        assert_eq!(shape(&root), "R(R(1,C0.25(2,3)),R(4,5))");
+        let (panes, _) = lay_out(&root, Rect::new(0.0, 0.0, 1203.0, 600.0));
+        let widths: Vec<f32> = panes.iter().map(|(_, r)| r.w).collect();
+        assert_eq!(widths, [300.0, 300.0, 300.0, 300.0, 300.0]);
     }
 
     #[test]

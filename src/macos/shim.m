@@ -10,6 +10,7 @@
 #import <QuartzCore/QuartzCore.h>
 #import <WebKit/WebKit.h>
 #import <objc/message.h>
+#import <objc/runtime.h>
 
 #include <stdatomic.h>
 #include <stdbool.h>
@@ -17,6 +18,14 @@
 #include <string.h>
 
 #import "shim.h"
+
+// A line in temino.log from a debug build (store::debug); nothing otherwise.
+#ifdef TEMINO_DEBUG
+extern void temino_debug_line(const char* text);
+#define DEBUG_LOG(...) temino_debug_line([NSString stringWithFormat:__VA_ARGS__].UTF8String)
+#else
+#define DEBUG_LOG(...) ((void)0)
+#endif
 
 
 // MARK: Metal
@@ -41,6 +50,32 @@
 
 @implementation TeminoMetal
 @end
+
+
+// The files of every fixed-pitch face CoreText knows: the font folders,
+// fonts macOS downloaded on demand and fonts apps activate (Adobe Fonts),
+// as newline-separated paths in `out` (up to `capacity` bytes). Returns
+// the bytes the whole list needs, so a short buffer can be grown.
+size_t
+temino_mono_font_files(char* out, size_t capacity)
+{
+	@autoreleasepool {
+		NSMutableOrderedSet<NSString*>* paths = [NSMutableOrderedSet orderedSet];
+		NSArray<NSString*>* names =
+			[[NSFontManager sharedFontManager] availableFontNamesWithTraits:NSFixedPitchFontMask];
+		for (NSString* name in names) {
+			CTFontDescriptorRef descriptor = CTFontDescriptorCreateWithNameAndSize((__bridge CFStringRef)name, 12);
+			NSURL* url = CFBridgingRelease(CTFontDescriptorCopyAttribute(descriptor, kCTFontURLAttribute));
+			CFRelease(descriptor);
+			if (url.isFileURL && url.path != nil)
+				[paths addObject:url.path];
+		}
+		NSData* list = [[paths.array componentsJoinedByString:@"\n"] dataUsingEncoding:NSUTF8StringEncoding];
+		if (list.length <= capacity)
+			memcpy(out, list.bytes, list.length);
+		return list.length;
+	}
+}
 
 
 // Draws `text` (an emoji, with any modifiers and joiners) in Apple Color
@@ -591,20 +626,49 @@ temino_round_corners(NSWindow* window)
 	}
 }
 
+// Windows in full screen, or on their way in or out of it. AppKit owns the
+// title bar strip all that time (it moves to a window of its own), and
+// sizing it then sets the two against each other: AppKit puts its height
+// back and looks again, we change it again, until the stack runs out.
+static NSHashTable<NSWindow*>* sFullScreen;
+// Whether the strip's frame is changing by our hand, not AppKit's.
+static bool sPlacing = false;
+
+static bool
+in_full_screen(NSWindow* window)
+{
+	return (window.styleMask & NSWindowStyleMaskFullScreen) != 0 || [sFullScreen containsObject:window];
+}
+
+// A window in zen mode keeps a title bar only as tall as its margin, to
+// drag it by, and no traffic lights.
+static char sZenKey;
+
+static CGFloat
+titlebar_height(NSWindow* window)
+{
+	NSNumber* zen = objc_getAssociatedObject(window, &sZenKey);
+	return zen != nil ? zen.doubleValue : sTitlebarHeight;
+}
+
 static void
 place_traffic_lights(NSWindow* window)
 {
 	NSButton* close = [window standardWindowButton:NSWindowCloseButton];
 	NSView* bar = close.superview;
 	NSView* container = bar.superview;
-	static bool placing = false;
-	if (container == nil || sTitlebarHeight <= 0 || placing
-		|| (window.styleMask & NSWindowStyleMaskFullScreen) != 0)
+	CGFloat height = titlebar_height(window);
+	if (container == nil || height <= 0 || sPlacing || in_full_screen(window) || container.window != window)
 		return;
-	placing = true;
+	sPlacing = true;
 	NSRect frame = container.frame;
-	frame.size.height = sTitlebarHeight;
-	frame.origin.y = NSHeight(window.frame) - sTitlebarHeight;
+	if (NSHeight(frame) != height) {
+		DEBUG_LOG(@"titlebar: strip %.0f high set back to %.0f, style %#lx, strip in %@",
+			NSHeight(frame), height, (unsigned long)window.styleMask,
+			container.window == window ? @"this window" : NSStringFromClass(container.window.class));
+	}
+	frame.size.height = height;
+	frame.origin.y = NSHeight(window.frame) - height;
 	container.frame = frame;
 	bar.frame = container.bounds;
 	NSWindowButton kinds[] = {NSWindowCloseButton, NSWindowMiniaturizeButton, NSWindowZoomButton};
@@ -612,10 +676,10 @@ place_traffic_lights(NSWindow* window)
 		NSButton* button = [window standardWindowButton:kinds[i]];
 		NSRect place = button.frame;
 		place.origin.x = 14 + i * 20;
-		place.origin.y = round((sTitlebarHeight - NSHeight(place)) / 2);
+		place.origin.y = round((height - NSHeight(place)) / 2);
 		[button setFrameOrigin:place.origin];
 	}
-	placing = false;
+	sPlacing = false;
 }
 
 
@@ -661,23 +725,90 @@ temino_titlebar(void* view_handle, double height)
 			NSWindowDidEnterFullScreenNotification, NSWindowDidExitFullScreenNotification,
 			NSWindowDidBecomeKeyNotification,
 			NSWindowDidResignKeyNotification];
+		if (sFullScreen == nil)
+			sFullScreen = [NSHashTable weakObjectsHashTable];
+		[center addObserverForName:NSWindowWillEnterFullScreenNotification object:window queue:nil
+			usingBlock:^(NSNotification* note) {
+				DEBUG_LOG(@"window: %@", note.name);
+				[sFullScreen addObject:note.object];
+			}];
 		for (NSNotificationName name in names) {
 			[center addObserverForName:name object:window queue:nil usingBlock:^(NSNotification* note) {
+				// Out of full screen, the title bar is ours to place again.
+				if ([note.name isEqualToString:NSWindowDidExitFullScreenNotification])
+					[sFullScreen removeObject:note.object];
+				// A drag's resizes would fill the log; its end says enough.
+				if (!((NSWindow*)note.object).inLiveResize) {
+					DEBUG_LOG(@"window: %@, %.0fx%.0f, style %#lx", note.name,
+						NSWidth(((NSWindow*)note.object).frame), NSHeight(((NSWindow*)note.object).frame),
+						(unsigned long)((NSWindow*)note.object).styleMask);
+				}
 				place_traffic_lights(note.object);
 				temino_round_corners(note.object);
 			}];
 		}
+#ifdef TEMINO_DEBUG
+		// TEMINO_FULLSCREEN_TEST=N: in and out of full screen N times, a few
+		// seconds apart, to watch the title bar through it in temino.log.
+		int rounds = atoi(getenv("TEMINO_FULLSCREEN_TEST") ?: "0");
+		for (int i = 0; i < rounds * 2; i++) {
+			dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)((2 + i * 4) * NSEC_PER_SEC)),
+				dispatch_get_main_queue(), ^{ [window toggleFullScreen:nil]; });
+		}
+		for (NSNotificationName name in @[NSWindowWillExitFullScreenNotification, NSWindowDidChangeScreenNotification,
+				NSWindowDidMiniaturizeNotification, NSWindowDidDeminiaturizeNotification]) {
+			[center addObserverForName:name object:window queue:nil usingBlock:^(NSNotification* note) {
+				DEBUG_LOG(@"window: %@", note.name);
+			}];
+		}
+#endif
 		// AppKit also lays the bar out on its own, at its standard height,
 		// with no window notification; its frame changing gives that away.
 		NSView* container = [window standardWindowButton:NSWindowCloseButton].superview.superview;
 		container.postsFrameChangedNotifications = YES;
+		__weak NSWindow* owner = window;
 		[center addObserverForName:NSViewFrameDidChangeNotification object:container queue:nil
-			usingBlock:^(NSNotification* note) {
-				place_traffic_lights(((NSView*)note.object).window);
+			usingBlock:^(__unused NSNotification* note) {
+				// Put back twice in one pass of the event loop and AppKit
+				// isn't giving way: let it have the bar, and place it once
+				// more when the pass is over.
+				static int sPutBack = 0;
+				NSWindow* window = owner;
+				if (window == nil || sPlacing || in_full_screen(window))
+					return;
+				if (sPutBack == 0) {
+					dispatch_async(dispatch_get_main_queue(), ^{
+						bool gaveWay = sPutBack > 2;
+						sPutBack = 0;
+						if (gaveWay) {
+							DEBUG_LOG(@"titlebar: AppKit kept its height; placed after the pass");
+							place_traffic_lights(owner);
+						}
+					});
+				}
+				if (++sPutBack > 2)
+					return;
+				place_traffic_lights(window);
 			}];
 	}
 }
 
+// Zen mode on or off for the window of `view_handle`: on, its title bar is
+// `height` points tall with the traffic lights hidden; off, as before.
+void
+temino_zen(void* view_handle, bool on, double height)
+{
+	@autoreleasepool {
+		NSWindow* window = ((__bridge NSView*)view_handle).window;
+		if (window == nil)
+			return;
+		objc_setAssociatedObject(window, &sZenKey, on ? @(height) : nil, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+		NSWindowButton kinds[] = {NSWindowCloseButton, NSWindowMiniaturizeButton, NSWindowZoomButton};
+		for (int i = 0; i < 3; i++)
+			[window standardWindowButton:kinds[i]].hidden = on;
+		place_traffic_lights(window);
+	}
+}
 
 // Whether `handle`'s frames go straight to its window.
 bool

@@ -11,6 +11,15 @@
 //   GET  /auth/dev         local `wrangler dev` only (DEV_LOGIN=1)
 //   GET  /connect          WebSocket, ?token=… : the account's hub
 //   GET  /app              the web client (public/)
+//   POST /analytics        anonymous usage data per install (with its
+//                          permission): a random id (hashed before
+//                          storage), version, OS, arch, shell kind, GPU,
+//                          and feature-use counters from a fixed list
+//   GET  /analytics/summary the last 30 days of pings; needs the relay
+//                          secret as a Bearer token
+//   GET  /dashboard/…      the private analytics dashboard (dashboard.js),
+//                          served at DASHBOARD_ORIGIN through a proxy;
+//                          Google sign-in, for DASHBOARD_EMAILS only
 //
 // A sign-in ends with a device token, sent back to the device's own
 // loopback port, its app's URL scheme, or this origin's /app: nowhere
@@ -18,36 +27,12 @@
 
 import { Hub } from "./hub.js";
 import { verifyIdToken, appleClientSecret } from "./jwt.js";
+import { dayKey, recordPing, summarize, validPing } from "./analytics.js";
 export { Hub };
 
-const enc = new TextEncoder();
-const b64url = (bytes) => btoa(String.fromCharCode(...bytes)).replace(/\+/g, "-").replace(/\//g, "_").replace(/=+$/, "");
-const fromB64url = (text) => Uint8Array.from(atob(text.replace(/-/g, "+").replace(/_/g, "/")), (c) => c.charCodeAt(0));
-const random = (n = 16) => b64url(crypto.getRandomValues(new Uint8Array(n)));
-
-async function hmacKey(secret) {
-  return crypto.subtle.importKey("raw", enc.encode(secret), { name: "HMAC", hash: "SHA-256" }, false, ["sign", "verify"]);
-}
-
-// A small signed blob: the login request through the OAuth round trip,
-// and a device's token.
-export async function sign(env, value) {
-  const body = b64url(enc.encode(JSON.stringify(value)));
-  const mac = new Uint8Array(await crypto.subtle.sign("HMAC", await hmacKey(env.RELAY_SECRET), enc.encode(body)));
-  return `${body}.${b64url(mac)}`;
-}
-
-export async function unsign(env, token) {
-  const [body, mac] = String(token || "").split(".");
-  if (!body || !mac) return null;
-  let ok = false;
-  try {
-    ok = await crypto.subtle.verify("HMAC", await hmacKey(env.RELAY_SECRET), fromB64url(mac), enc.encode(body));
-  } catch {}
-  if (!ok) return null;
-  const value = JSON.parse(new TextDecoder().decode(fromB64url(body)));
-  return value.exp && value.exp < Date.now() ? null : value;
-}
+import { random, sign, unsign } from "./sign.js";
+import { dashboard, dashboardFinish } from "./dashboard.js";
+export { sign, unsign };
 
 // Where a token may go: the device's loopback port, the app's scheme, or
 // this origin's web client.
@@ -85,16 +70,22 @@ async function login(request, env, url) {
   const ret = p.get("return") || "";
   if (!returnAllowed(ret, url.origin)) return page("Temino", "<h1>Can't sign in</h1><p>That sign-in link isn't one of Temino's.</p>");
   const pub = p.get("pub") || "";
+  // The account the phone's Mac is signed in with, "you@example.com (Google)".
+  const mac = (p.get("for") || "").slice(0, 160);
+  const google = /^(\S+@\S+) \(Google\)$/.exec(mac);
   if (!/^[0-9a-f]{64}$/.test(pub)) return page("Temino", "<h1>Can't sign in</h1><p>The device's key is missing.</p>");
   const req = await sign(env, {
     ret, state: p.get("state") || "", pub, nonce: random(),
     name: (p.get("name") || "Device").slice(0, 60), kind: p.get("kind") === "desktop" ? "desktop" : "phone",
+    // Google's chooser starts on the account the Mac uses.
+    hint: google ? google[1] : "",
     exp: Date.now() + 10 * 60 * 1000,
   });
   const q = `?req=${encodeURIComponent(req)}`;
   const dev = env.DEV_LOGIN === "1" ? `<a class="b" href="/auth/dev${q}">Dev sign-in (local only)</a>` : "";
   return page("Sign in to Temino", `<h1>Sign in to Temino</h1>
-<p>Connect <b>${esc(p.get("name") || "this device")}</b> to your other Temino devices.</p>
+<p>Connect <b>${esc(p.get("name") || "this device")}</b> to your other Temino devices.</p>${mac
+    ? `<p>Your Mac is signed in as <b>${esc(mac)}</b>. Use that same account here.</p>` : ""}
 <a class="b apple" href="/auth/apple${q}">Continue with Apple</a>
 <a class="b" href="/auth/google${q}">Continue with Google</a>${dev}`);
 }
@@ -128,6 +119,7 @@ async function google(env, url) {
     response_type: "code", scope: "openid email profile", state: await hold(env, req), nonce: req.nonce,
     prompt: "select_account",
   });
+  if (req.hint) q.set("login_hint", req.hint);
   return Response.redirect(`https://accounts.google.com/o/oauth2/v2/auth?${q}`, 302);
 }
 
@@ -219,6 +211,8 @@ function hub(env, accountId) {
 }
 
 async function finish(env, url, req, who) {
+  // The analytics dashboard's sign-in: no device, just who it is.
+  if (req.kind === "dashboard") return dashboardFinish(env, req, who);
   const accountId = await account(env, who);
   const device = random(12);
   await hub(env, accountId).fetch("https://hub/register", {
@@ -248,6 +242,57 @@ async function connect(request, env, url) {
   return hub(env, token.a).fetch(new Request("https://hub/connect", { headers }));
 }
 
+async function analytics(request, env) {
+  const body = await request.text();
+  if (body.length > 4096) return new Response("too large", { status: 400 });
+  let value;
+  try {
+    value = JSON.parse(body);
+  } catch {
+    return new Response("bad json", { status: 400 });
+  }
+  const ping = validPing(value);
+  if (!ping) return new Response("bad ping", { status: 400 });
+  await recordPing(env.ACCOUNTS, env.RELAY_SECRET, ping, dayKey(new Date()));
+  return new Response(null, { status: 204 });
+}
+
+// The last 30 days of pings, for the one person with the relay secret.
+async function analyticsSummary(request, env) {
+  if (request.headers.get("authorization") !== `Bearer ${env.RELAY_SECRET}`) {
+    return new Response("unauthorized", { status: 401 });
+  }
+  const today = dayKey(new Date());
+  const records = [];
+  const aggregates = {};
+  let cursor;
+  do {
+    const page = await env.ACCOUNTS.list({ prefix: "analytics:", cursor, limit: 1000 });
+    for (const key of page.keys) {
+      const [, day, hash] = key.name.split(":");
+      if (day === "agg") {
+        try {
+          aggregates[hash] = JSON.parse(await env.ACCOUNTS.get(key.name)) || {};
+        } catch {}
+        continue;
+      }
+      const record = { day, hash, os: null, version: null, counters: {} };
+      if (day === today) {
+        try {
+          const value = JSON.parse(await env.ACCOUNTS.get(key.name));
+          record.os = value.os;
+          record.version = value.version;
+          record.counters = value.counters || {};
+        } catch {}
+      }
+      records.push(record);
+    }
+    cursor = page.list_complete ? undefined : page.cursor;
+  } while (cursor);
+  const body = JSON.stringify(summarize(records, aggregates, today), null, 2);
+  return new Response(body, { headers: { "content-type": "application/json" } });
+}
+
 export default {
   async fetch(request, env) {
     const url = new URL(request.url);
@@ -261,7 +306,10 @@ export default {
       case "GET /auth/dev": return dev(env, url);
       case "GET /connect": return connect(request, env, url);
       case "GET /vapid": return new Response(env.VAPID_PUBLIC || "", { headers: { "content-type": "text/plain" } });
+      case "POST /analytics": return analytics(request, env);
+      case "GET /analytics/summary": return analyticsSummary(request, env);
     }
+    if (url.pathname === "/dashboard" || url.pathname.startsWith("/dashboard/")) return dashboard(request, env, url);
     return env.ASSETS.fetch(request);
   },
 };

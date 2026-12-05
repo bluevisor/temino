@@ -167,6 +167,7 @@ extern "C" fn on_event(raw: *const RawEvent, context: *mut c_void) {
                 UiEvent::Preedit(text)
             }
         }
+        14 => UiEvent::Redraw,
         _ => return,
     };
     let _ = sender.send(Msg::Ui(event));
@@ -239,6 +240,9 @@ pub fn set_quick_terminal(_combo: Option<&crate::bindings::Combo>) -> bool {
 }
 pub fn toggle_quick_terminal() {}
 
+/// Haiku's title bar is the system's: zen mode leaves it be.
+pub fn set_zen(_on: bool, _margin: f32) {}
+
 /// Haiku windows are opaque, so there is nothing to blur.
 pub fn set_blur(_on: bool) {}
 
@@ -293,6 +297,12 @@ pub fn clipboard_get() -> Option<String> {
     let text = String::from_utf8_lossy(bytes).into_owned();
     unsafe { temino_free(pointer as *mut c_void) };
     Some(text)
+}
+
+/// Image data on the clipboard (RGBA). Haiku's clipboard bridge carries
+/// text only, so a paste here is always text.
+pub fn clipboard_image() -> Option<(usize, usize, Vec<u8>)> {
+    None
 }
 
 /// Starts `argv` on a new pseudo-terminal; returns (team id, master fd).

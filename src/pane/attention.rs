@@ -33,8 +33,13 @@ impl Pane {
     /// What the coding agent running here is doing, if one is.
     pub fn agent(&mut self, now: Instant) -> Option<AgentState> {
         let running = self.session.active().filter(|block| block.kind == BlockKind::Command);
+        // What hooks said about an earlier program is no news of this one.
+        if self.hooked.as_ref().is_some_and(|hooked| running.is_none_or(|block| block.id != hooked.block)) {
+            self.hooked = None;
+        }
         let is_agent = running.is_some_and(|block| {
             self.agent_block == Some(block.id)
+                || self.hooked.is_some()
                 || agent::is_agent_command(&block.command)
                 || agent::is_agent_title(&self.program_title)
         });
@@ -58,7 +63,8 @@ impl Pane {
         if self.agent_program.is_none() {
             self.agent_program = running
                 .and_then(|block| agent::agent_program(&block.command))
-                .or_else(|| agent::title_program(&self.program_title));
+                .or_else(|| agent::title_program(&self.program_title))
+                .or(self.hooked.as_ref().and_then(|hooked| hooked.program));
         }
         if let Some(group) = self.session.foreground_group() {
             self.watcher.get_or_insert_with(agent::Watcher::new).set_group(group);
@@ -83,7 +89,7 @@ impl Pane {
             && self.session.output_at.is_some_and(|at| {
                 now.duration_since(at) < AGENT_QUIET && input.is_none_or(|input| at.duration_since(input) > AGENT_ECHO)
             });
-        let state = if notified
+        let guess = if notified
             || title == Some(AgentState::Waiting)
             || (screen == Some(AgentState::Waiting) && title != Some(AgentState::Running))
         {
@@ -98,6 +104,24 @@ impl Pane {
         } else {
             AgentState::Idle
         };
+        // The agent's own word, when its hooks report to us, over the guess.
+        let clues = agent::Clues {
+            title,
+            screen_waiting: screen == Some(AgentState::Waiting),
+            busy,
+            input,
+            submitted: self.session.submitted_at(),
+            interrupted: self.interrupted_at,
+            notified: self.notified_at,
+        };
+        let hooked =
+            self.hooked.as_ref().and_then(|hooked| Some((hooked.said, agent::hooked_state(hooked, clues, now)?)));
+        let state = hooked.map_or(guess, |(_, state)| state);
+        // Stopped by you: you saw it end.
+        if hooked.is_some_and(|(said, state)| said == agent::Said::Stopped && state == AgentState::Idle) {
+            self.agent_unseen = false;
+            self.agent_was = Some(AgentState::Idle);
+        }
         match state {
             AgentState::Idle
                 if self.agent_was == Some(AgentState::Running)
@@ -122,6 +146,36 @@ impl Pane {
         }
         self.agent_was = Some(state);
         Some(if state == AgentState::Idle && self.agent_unseen { AgentState::Done } else { state })
+    }
+    /// What the agent's hooks say (`temino hook`): `said` of the program
+    /// running here now. An error when nothing runs.
+    pub fn hook(&mut self, hooked: agent::HookReport) -> Result<(), String> {
+        let block = self.session.active().filter(|block| block.kind == BlockKind::Command);
+        let block = block.ok_or("nothing runs in that pane")?.id;
+        let message = hooked.message.map(|message| agent::one_line(&message)).filter(|message| !message.is_empty());
+        self.hooked = Some(agent::Hooked {
+            said: hooked.said,
+            at: Instant::now(),
+            block,
+            message,
+            asks: hooked.asks,
+            program: hooked.program,
+        });
+        Ok(())
+    }
+    /// What the agent asks, in its own words, while it waits on you.
+    pub fn agent_note(&self) -> Option<&str> {
+        let hooked = self.hooked.as_ref().filter(|hooked| hooked.said == agent::Said::Waiting)?;
+        hooked.message.as_deref()
+    }
+    /// Whether the agent here runs the hooks' `program` in `cwd`, and how
+    /// long ago you last pressed Enter in it: to match a hook that can't
+    /// say which pane it's from to the pane.
+    pub fn runs_agent(&self, program: &str) -> Option<(&str, Option<Duration>)> {
+        self.agent_block?;
+        let runs = self.agent_program.is_some_and(|name| agent::same_agent(name, program));
+        let ago = self.session.submitted_at().map(|at| at.elapsed());
+        runs.then_some((self.session.cwd.as_str(), ago))
     }
     /// What the header over the agent here shows, as of the last `agent()`.
     pub fn agent_info(&self, now: Instant) -> Option<AgentInfo> {
@@ -252,6 +306,22 @@ impl Pane {
         let skip = context.chars().count().saturating_sub(RECAP_CHARS);
         context.chars().skip(skip).collect()
     }
+    /// The pane's name on its row in a split tab's group: an agent's topic
+    /// (its title without the state mark), a running program's own title,
+    /// or the folder and its recent commands.
+    pub fn row_title(&self) -> String {
+        let title = agent::one_line(&self.program_title);
+        if self.session.active().is_some() && !title.is_empty() {
+            if agent::title_state(&title).is_some() {
+                let topic = title.chars().skip(1).collect::<String>().trim().to_owned();
+                if !topic.is_empty() {
+                    return topic;
+                }
+            }
+            return title;
+        }
+        self.title()
+    }
     /// One line on what the pane is doing: the running command, or the
     /// folder at rest; and whether something runs.
     pub fn activity(&self) -> (bool, String) {
@@ -333,6 +403,11 @@ impl Pane {
     /// Follows what's typed to an agent, to know its prompt when it keeps
     /// no records we read. Answers to its questions aren't prompts.
     pub(super) fn track_typing(&mut self, text: &str) {
+        // Escape alone (not the start of an arrow key's sequence) or
+        // Control+C: you stopped the agent, maybe with no hook to say so.
+        if text == "\u{1b}" || text.contains('\u{3}') {
+            self.interrupted_at = Some(Instant::now());
+        }
         if self.agent_block.is_none() || self.agent_was == Some(AgentState::Waiting) {
             self.typed.clear();
             return;

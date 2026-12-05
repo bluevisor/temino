@@ -3,7 +3,7 @@ use super::*;
 impl App {
     pub(super) fn render(&mut self) {
         crate::trace("render: begin");
-        self.preview_theme();
+        self.preview();
         self.dirty = false;
         let (width, height) = (self.width, self.height);
         self.scene.reset(width, height, self.scale * self.zoom, self.ctx.theme.window());
@@ -12,12 +12,20 @@ impl App {
         let focus = self.focused_id();
         let visible = self.visible_panes();
         let several = visible.len() > 1;
+        self.sync_zen();
+        if self.zen {
+            self.draw_zen_ground();
+        }
         let mut animation: Option<Instant> = None;
         for &(id, rect) in &visible {
             if id == SETTINGS {
                 let values = self.settings_values();
                 let Self { settings, scene, ctx, mouse, .. } = self;
                 settings.draw(scene, &mut ctx.text, &ctx.theme, rect, &values, *mouse);
+                // Its QR code is up: the phones should come to this machine.
+                if settings.section == settings::Section::Remote {
+                    crate::relay::beckon();
+                }
                 if std::mem::take(&mut settings.redraw) {
                     self.dirty = true;
                 }
@@ -46,10 +54,16 @@ impl App {
         self.draw_remote_marks(&visible);
         for divider in &self.dividers {
             self.scene.set_layer(LAYER_OVERLAY);
-            self.scene.fill(divider.line, self.ctx.theme.divider.mix(self.ctx.theme.text_faint, 0.35));
+            let over = divider.grab_area().contains(self.mouse.0, self.mouse.1);
+            let ink = if over { self.ctx.theme.accent.alpha(0.65) } else { self.ctx.theme.divider };
+            self.scene.fill(divider.line, ink);
             self.scene.set_layer(LAYER_CONTENT);
         }
+        if self.zen {
+            self.draw_zen_edge();
+        }
         self.draw_tab_bar(&agents);
+        self.draw_header_drag();
         self.draw_titlebar();
         self.draw_update();
         self.draw_asks();
@@ -86,7 +100,8 @@ impl App {
     /// pane's is lit. An agent's, opened, pushes its terminal down.
     pub(super) fn draw_agent_headers(&mut self) {
         self.header_hits.clear();
-        if self.tabs.is_empty() {
+        self.server_hits.clear();
+        if self.tabs.is_empty() || self.zen {
             return;
         }
         let now = Instant::now();
@@ -101,6 +116,7 @@ impl App {
             let pane = &mut self.panes[index];
             let info = pane.agent_info(now);
             let program = pane.program_now.clone();
+            let server = if info.is_none() { pane.server_link(now) } else { None };
             let shell = (info.is_none() && program.is_none()).then(|| {
                 pane.refresh_git(&sender, now);
                 let (busy, running) = pane.activity();
@@ -119,7 +135,9 @@ impl App {
                 (true, true) => Lit::Soft,
                 (true, false) => Lit::Full,
             };
-            let Self { scene, ctx, pane_hits, header_hits, panes, .. } = self;
+            let label = server.as_deref().map(crate::pane::server_label);
+            let link = label.as_deref().map(|label| (label, self.server_hover == Some(id)));
+            let Self { scene, ctx, pane_hits, header_hits, server_hits, panes, .. } = self;
             let Ctx { text, theme, .. } = ctx;
             let reach = match (info, program, shell) {
                 (Some(info), _, _) => {
@@ -129,11 +147,14 @@ impl App {
                     reach
                 }
                 (None, Some((name, started)), _) => {
-                    draw_program_header(scene, text, theme, bar, &name, now.duration_since(started), focused);
+                    let uptime = now.duration_since(started);
+                    let hit = draw_program_header(scene, text, theme, bar, &name, uptime, focused, link);
+                    server_hits.extend(hit.zip(server.clone()).map(|(rect, url)| (rect, id, url)));
                     0.0
                 }
                 (None, None, Some(shell)) => {
-                    draw_shell_header(scene, text, theme, bar, &shell, focused);
+                    let hit = draw_shell_header(scene, text, theme, bar, &shell, focused, link);
+                    server_hits.extend(hit.zip(server.clone()).map(|(rect, url)| (rect, id, url)));
                     0.0
                 }
                 (None, None, None) => 0.0,
@@ -151,71 +172,62 @@ impl App {
             self.dirty = true;
         }
     }
-    /// The title bar over the window's top, where the system's would be.
-    /// With the full sidebar, as in cmux, the sidebar runs from the very
-    /// top (the traffic lights and the title sit in it) and the bar spans
-    /// only the right side, on its background, with the tab's AI summary. Otherwise
-    /// (compact, too narrow for the lights; the strip; no list) it goes
-    /// across in the sidebar's color. AppKit keeps the traffic lights and
-    /// the dragging; this is only the look.
+    /// One continuous title bar across the window: AppKit's traffic lights
+    /// and the sidebar's collapse button at the left, the active tab's
+    /// summary centered, the account button at the right.
     pub(super) fn draw_titlebar(&mut self) {
         let top = self.top();
         if top <= 0.0 {
             return;
         }
-        let side = self.tab_area();
-        let column = self.strip == TabStrip::Left && !self.compact && side.w > 0.0;
-        let bar = if column {
-            Rect::new(side.w, 0.0, self.width - side.w, top)
-        } else {
-            Rect::new(0.0, 0.0, self.width, top)
-        };
         let summary = self.tabs.get(self.active).and_then(|tab| tab.ai_title.summary.clone());
-        let Self { scene, ctx, title, .. } = self;
+        let sidebar = self.strip == TabStrip::Left && self.tab_list_visible();
+        let menu_open = self.tab_menu.as_ref().is_some_and(|menu| menu.kind == MenuKind::Account);
+        let (mx, my) = self.mouse;
+        let Self { scene, ctx, title, collapse_hit, account_hit, .. } = self;
         let Ctx { text, theme, .. } = ctx;
-        if column {
-            scene.fill(Rect::new(0.0, 0.0, side.w, top), theme.panel(SURFACE_LIFT / 2.0));
-            scene.fill(Rect::new(side.w - 1.0, 0.0, 1.0, top), theme.divider);
-            scene.fill(bar, theme.background);
-        } else {
-            scene.fill(bar, theme.panel(SURFACE_LIFT / 2.0));
-        }
-        scene.fill(Rect::new(bar.x, top - 1.0, bar.w, 1.0), theme.divider);
-        // Fixed in points, like the bar: zoom leaves it alone. With the
-        // sidebar, the title sits at the top of the tabs, beside the traffic
-        // lights; the bar over the panes is left to drag the window by.
-        // Otherwise it's centered clear of the lights.
-        let lights = 84.0 / self.zoom;
-        let baseline = |font: f32, text: &TextSystem| (top / 2.0 + text.ui_ascent(font) * 0.36).round();
-        if column {
-            // The title, without the app's name: the window is Temino's.
-            let font = 13.0 / self.zoom;
-            let room = (side.w - lights - 10.0).max(0.0);
-            let name = title.strip_suffix(" — Temino").unwrap_or(title);
-            let shown = text.elide(name, UI_BOLD, font, room);
-            let y = baseline(font, text);
-            text.draw_text(scene, &shown, lights - 6.0 / self.zoom, y, UI_BOLD, font, theme.text_dim);
-            // Over the panes: the model's summary of what goes on in the tab.
-            if let Some(summary) = summary {
-                let font = 13.0 / self.zoom;
-                let line = format!("✦ {summary}");
-                let shown = text.elide(&line, UI, font, (bar.w - 32.0 / self.zoom).max(0.0));
-                let w = text.measure(&shown, UI, font);
-                let y = baseline(font, text);
-                text.draw_text(scene, &shown, bar.x + (bar.w - w) / 2.0, y, UI, font, theme.text_dim);
+        scene.fill(Rect::new(0.0, 0.0, self.width, top), theme.panel(SURFACE_LIFT / 2.0));
+        scene.fill(Rect::new(0.0, top - 1.0, self.width, 1.0), theme.divider);
+        // Fixed in points, like the native controls, even when zoomed.
+        let pt = 1.0 / self.zoom;
+        let (w, h) = (28.0 * pt, 26.0 * pt);
+        let y = ((top - h) / 2.0).round();
+        if sidebar {
+            // Just right of the traffic lights, which end 68 points in.
+            let collapse = Rect::new(76.0 * pt, y, w, h);
+            let over = collapse.contains(mx, my);
+            if over {
+                scene.quad(Quad::new(collapse, theme.panel(HOVER_LIFT)).radius(6.0));
             }
-            return;
+            draw_sidebar_icon(scene, collapse, if over { theme.text_dim } else { theme.text_faint });
+            *collapse_hit = collapse;
         }
-        let font = 13.0 / self.zoom;
-        let room = (bar.w - 2.0 * lights).max(0.0);
-        let shown = text.elide(title, UI_BOLD, font, room);
-        let w = text.measure(&shown, UI_BOLD, font);
-        let y = baseline(font, text);
-        text.draw_text(scene, &shown, bar.x + (bar.w - w) / 2.0, y, UI_BOLD, font, theme.text_dim);
+        let account = Rect::new(self.width - 10.0 * pt - w, y, w, h);
+        if account.contains(mx, my) || menu_open {
+            scene.quad(Quad::new(account, theme.panel(HOVER_LIFT)).radius(6.0));
+        }
+        let face = Rect::new(account.x + 4.0 * pt, account.y + 3.0 * pt, 20.0 * pt, 20.0 * pt);
+        draw_account_face(scene, text, theme, face, account_info().as_ref());
+        *account_hit = account;
+        // Symmetric insets, clear of the buttons on both sides, keep the
+        // title at the window's true center.
+        let lights = 116.0 * pt;
+        let font = 14.0 / self.zoom;
+        let room = (self.width - 2.0 * lights).max(0.0);
+        let line = summary.map(|summary| format!("✦ {summary}"));
+        let (label, face) = match &line {
+            Some(line) => (line.as_str(), UI),
+            None => (title.as_str(), UI_BOLD),
+        };
+        let shown = text.elide(label, face, font, room);
+        let w = text.measure(&shown, face, font);
+        let y = (top / 2.0 + text.ui_ascent(font) * 0.36).round();
+        text.draw_text(scene, &shown, (self.width - w) / 2.0, y, face, font, theme.text_dim);
     }
     pub(super) fn draw_tab_bar(&mut self, agents: &[Option<AgentState>]) {
         self.tab_hits.clear();
         self.close_hits.clear();
+        self.rename_field = Rect::default();
         self.new_tab_hit = Rect::default();
         self.collapse_hit = Rect::default();
         self.account_hit = Rect::default();
@@ -225,13 +237,27 @@ impl App {
         let now = Instant::now();
         self.refresh_titles(now);
         let extended = self.extended && !self.compact && self.strip == TabStrip::Left;
-        let tabs: Vec<TabView> = (0..self.tabs.len())
+        let mut tabs: Vec<TabView> = (0..self.tabs.len())
             .map(|index| {
                 let mut leaves = Vec::new();
                 self.tabs[index].root.leaves(&mut leaves);
                 // Only the current tab grows its lines; the rest stay one row.
-                let lines =
+                let mut lines =
                     if extended && index == self.active { self.pane_lines(index, &leaves, now) } else { Vec::new() };
+                // A split tab in the full sidebar: a row per pane, each
+                // with its line.
+                let group = self.lists_panes() && leaves.len() > 1;
+                let rows: Vec<PaneRow> = if group {
+                    leaves
+                        .iter()
+                        .map(|&id| {
+                            let line = lines.iter().position(|line| line.id == id).map(|at| lines.remove(at));
+                            self.pane_row(id, line, now)
+                        })
+                        .collect()
+                } else {
+                    Vec::new()
+                };
                 let done_for = self
                     .panes
                     .iter()
@@ -243,7 +269,9 @@ impl App {
                     .reduce(f32::min)
                     .unwrap_or(f32::MAX);
                 TabView {
+                    number: 0,
                     lines,
+                    rows,
                     agent: agents[index],
                     done_for,
                     title: self.tab_title(index),
@@ -264,10 +292,33 @@ impl App {
                 }
             })
             .collect();
+        // The numbers run straight down the list, a group's panes taking
+        // one apiece, as ⌘-digits count them (numbered_rows).
+        let mut number = 0;
+        for tab in &mut tabs {
+            tab.number = number;
+            number += tab.rows.len().max(1);
+        }
         match self.strip {
             TabStrip::Left => self.draw_tab_sidebar(&tabs),
             TabStrip::Top => self.draw_tab_strip(&tabs),
         }
+    }
+    /// Pane `id`'s row in its tab's group: its name and its agent.
+    pub(super) fn pane_row(&self, id: u64, line: Option<PaneLine>, now: Instant) -> PaneRow {
+        let pane = self.panes.iter().find(|pane| pane.id == id);
+        let title = if id == SETTINGS {
+            "Settings".to_owned()
+        } else if let Some(viewer) = self.viewers.iter().find(|viewer| viewer.id == id) {
+            viewer.title.clone()
+        } else {
+            pane.map(Pane::row_title).unwrap_or_default()
+        };
+        let done_for = match pane.and_then(|pane| pane.needs_since) {
+            Some((AgentState::Done, at)) => now.duration_since(at).as_secs_f32(),
+            _ => f32::MAX,
+        };
+        PaneRow { id, title, agent: pane.and_then(|pane| pane.agent_now), done_for, line }
     }
     /// What each of `leaves` is doing, a line apiece: an agent's state, turn
     /// and last prompt; a shell's running command, or its folder.
@@ -317,20 +368,34 @@ impl App {
     /// One tab's row: number, title (or the rename field), an optional
     /// badge, and × while hovered (its menu is a right-click); records the
     /// hit areas.
-    pub(super) fn draw_tab(&mut self, index: usize, tab: &TabView, rect: Rect, badge: Option<String>) {
+    /// As a group's `header`, it's the name alone, small, over the card.
+    pub(super) fn draw_tab(&mut self, index: usize, tab: &TabView, rect: Rect, badge: Option<String>, header: bool) {
         let current = index == self.active;
         let hovered = self.hover_tab == Some(index);
         let left = self.strip == TabStrip::Left;
-        let (font, number) = if left { (SIDEBAR_FONT, 22.0) } else { (12.0, 18.0) };
+        let (font, number) = if header {
+            (11.5, 0.0)
+        } else if left {
+            (SIDEBAR_FONT, 22.0)
+        } else {
+            (12.0, 18.0)
+        };
         let t = self.ctx.blink_epoch.elapsed().as_secs_f32();
-        let Self { scene, ctx, tab_hits, close_hits, .. } = self;
+        let Self { scene, ctx, tab_hits, close_hits, rename_field, .. } = self;
         let Ctx { text, theme, .. } = ctx;
         let ascent = text.ui_ascent(font);
         let baseline = (rect.y + (rect.h + ascent * 0.72) / 2.0).round();
-        let mut x = rect.x + if left { 10.0 } else { 8.0 };
-        if index < 9 || tab.agent.is_some() {
+        let mut x = rect.x
+            + if header {
+                6.0
+            } else if left {
+                10.0
+            } else {
+                8.0
+            };
+        if !header {
             let center = (x + number / 2.0, rect.y + rect.h / 2.0);
-            draw_tab_number(scene, text, theme, index, center, number, tab.agent, tab.done_for, t);
+            draw_tab_number(scene, text, theme, tab.number, center, number, tab.agent, tab.done_for, t);
             x += number + 8.0;
         }
         let close = Rect::new(rect.right() - 22.0, rect.y + (rect.h - 16.0) / 2.0, 16.0, 16.0);
@@ -349,8 +414,9 @@ impl App {
             text.draw_text(scene, &label, badge.x + 5.0, badge.y + 12.0, UI, 10.0, theme.text_dim);
             right = badge.x - 6.0;
         }
-        // In the sidebar the mark goes under the title (draw_tab_meta).
-        if let Some(mark) = tab.mark.filter(|_| !left) {
+        // In the sidebar the mark goes under the title (draw_tab_meta),
+        // or at the end of a group's header.
+        if let Some(mark) = tab.mark.filter(|_| !left || header) {
             let ink = mark.color(theme);
             let w = text.measure(mark.label(), UI_BOLD, 10.0) + 12.0;
             let chip = Rect::new(right - w, rect.y + (rect.h - 16.0) / 2.0, w, 16.0);
@@ -366,6 +432,7 @@ impl App {
             // editing (closable is false), and `right` already stops
             // short of any badge or mark chip on the row.
             let field = Rect::new(x - 3.0, top, (right - x + 3.0).max(0.0), h);
+            *rename_field = field;
             scene.quad(Quad::new(field, theme.background).radius(3.0).border(1.0, theme.accent));
             scene.push_clip(field.inset(1.0, 0.0));
             let w = text.measure(name, UI, font);
@@ -379,9 +446,9 @@ impl App {
             scene.pop_clip();
         } else {
             scene.push_clip(Rect::new(x, rect.y, (right - x).max(0.0), rect.h));
-            let color = if tab.mark.is_some_and(Mark::aside) {
+            let color = if tab.mark.is_some_and(Mark::aside) || (header && !current) {
                 theme.text_faint
-            } else if current {
+            } else if current && !header {
                 theme.text
             } else {
                 theme.text_dim
@@ -441,7 +508,7 @@ impl App {
                 hovered,
             );
             let badge = (tab.panes > 1).then(|| format!("{}", tab.panes));
-            self.draw_tab(index, tab, rect, badge);
+            self.draw_tab(index, tab, rect, badge, false);
             // Hits go by where it belongs, so a drag doesn't chase it.
             if let Some(hit) = self.tab_hits.last_mut() {
                 hit.0 = place;
@@ -467,13 +534,49 @@ impl App {
         let area = self.tab_area();
         let theme = &self.ctx.theme;
         self.scene.fill(area, theme.panel(SURFACE_LIFT / 2.0));
-        self.scene.fill(Rect::new(area.right() - 1.0, area.y, 1.0, area.h), theme.divider);
-        self.scene.push_clip(Rect::new(0.0, area.y, area.w - 1.0, area.h));
+        let edge = if self.sidebar_edge().contains(self.mouse.0, self.mouse.1) {
+            theme.accent.alpha(0.65)
+        } else {
+            theme.divider
+        };
+        self.scene.fill(Rect::new(area.right() - 1.0, area.y, 1.0, area.h), edge);
+        // The rows and the new-tab row scroll. Where there's a title bar
+        // (macOS) the account and collapse buttons are in it
+        // (draw_titlebar) and the list runs to the bottom; elsewhere
+        // they sit in a foot under it.
+        let titlebar = self.top() > 0.0;
+        let foot = area.bottom() - 34.0;
+        let list_bottom = if titlebar {
+            area.bottom() - 4.0
+        } else if self.compact {
+            foot - 36.0
+        } else {
+            foot - 6.0
+        };
+        let list = Rect::new(0.0, area.y, area.w - 1.0, (list_bottom - area.y).max(0.0));
+        let heights: Vec<f32> = tabs.iter().map(|tab| sidebar_row_height(tab, self.compact)).collect();
+        let content = 8.0 + heights.iter().map(|h| h + 4.0).sum::<f32>() + SIDEBAR_ROW + 4.0;
+        self.sidebar_scroll_max = (content - list.h).max(0.0);
+        // A tab switch or a new tab scrolls the current one into view.
+        let shown = (self.active, tabs.len());
+        if shown != self.sidebar_shown && self.active < heights.len() {
+            self.sidebar_shown = shown;
+            let top = 8.0 + heights[..self.active].iter().map(|h| h + 4.0).sum::<f32>();
+            let bottom = top + heights[self.active] + 4.0;
+            if top - 8.0 < self.sidebar_scroll {
+                self.sidebar_scroll = top - 8.0;
+            } else if bottom > self.sidebar_scroll + list.h {
+                self.sidebar_scroll = bottom - list.h;
+            }
+        }
+        self.sidebar_scroll = self.sidebar_scroll.clamp(0.0, self.sidebar_scroll_max);
+        let (tab_start, pane_start) = (self.tab_hits.len(), self.pane_hits.len());
+        self.scene.push_clip(list);
         let dragged = match self.pointer {
             Pointer::Tab { index, dragging: true, .. } => Some(index),
             _ => None,
         };
-        let mut y = area.y + 8.0;
+        let mut y = area.y + 8.0 - self.sidebar_scroll;
         for (index, tab) in tabs.iter().enumerate() {
             let place = Rect::new(6.0, y, area.w - 13.0, SIDEBAR_ROW);
             let rect = self.slid(index, place);
@@ -483,6 +586,16 @@ impl App {
                     hit.0 = place;
                 }
                 y += SIDEBAR_ROW + 4.0;
+                continue;
+            }
+            if !tab.rows.is_empty() {
+                let group = Rect::new(rect.x, rect.y, rect.w, group_height(tab));
+                let hovered = self.hover_tab == Some(index) && dragged.is_none();
+                self.draw_tab_group(index, tab, group, dragged == Some(index), hovered);
+                if let Some(hit) = self.tab_hits.last_mut() {
+                    hit.0 = Rect::new(place.x, place.y, group.w, group.h);
+                }
+                y += group.h + 4.0;
                 continue;
             }
             // The pane count (where the pane lines don't show the panes)
@@ -503,27 +616,27 @@ impl App {
                 dragged == Some(index),
                 self.hover_tab == Some(index) && dragged.is_none(),
             );
-            self.draw_tab(index, tab, rect, None);
+            self.draw_tab(index, tab, rect, None, false);
             if let Some(hit) = self.tab_hits.last_mut() {
                 hit.0 = Rect::new(place.x, place.y, row.w, row.h);
             }
             let below = rect.bottom() - 6.0;
             if meta > 0.0 {
-                self.draw_tab_meta(index, tab, count.as_deref(), Rect::new(rect.x, below, rect.w, meta));
+                self.draw_tab_meta(tab, count.as_deref(), Rect::new(rect.x, below, rect.w, meta));
             }
             self.draw_pane_lines(index, tab, Rect::new(rect.x, below + meta + 2.0, rect.w, extra));
             y += row.h + 4.0;
         }
-        let menu_open = self.tab_menu.as_ref().is_some_and(|menu| menu.kind == MenuKind::Account);
         let Self { scene, ctx, new_tab_hit, .. } = self;
         let Ctx { text, theme, .. } = ctx;
         let plus = Rect::new(6.0, y, area.w - 13.0, SIDEBAR_ROW);
+        let plus_hit = clipped(plus, list);
         let ascent = text.ui_ascent(SIDEBAR_FONT);
         let baseline = (plus.y + (plus.h + ascent * 0.72) / 2.0).round();
         // Lit under the pointer, like the rows above it. The plus sits where
         // their numbers do, the label where their titles do, and the
         // shortcut at the far end.
-        let over = plus.contains(self.mouse.0, self.mouse.1) && matches!(self.pointer, Pointer::Idle);
+        let over = plus_hit.contains(self.mouse.0, self.mouse.1) && matches!(self.pointer, Pointer::Idle);
         if over {
             scene.quad(Quad::new(plus, theme.panel(HOVER_LIFT)).radius(6.0));
         }
@@ -542,11 +655,40 @@ impl App {
                 text.draw_text(scene, &keys, keys_x, baseline, UI, 11.5, theme.text_faint);
             }
         }
-        *new_tab_hit = plus;
-        // The foot: the account button in the corner, and the button
-        // that collapses to compact at the other end (above it when
-        // compact, as it expands back).
-        let foot = area.bottom() - 34.0;
+        *new_tab_hit = plus_hit;
+        // Rows scrolled out of the list can't be clicked or hovered.
+        for hit in &mut self.tab_hits[tab_start..] {
+            hit.0 = clipped(hit.0, list);
+        }
+        self.tab_hits.retain(|(rect, _)| rect.h > 0.0);
+        for hit in &mut self.pane_hits[pane_start..] {
+            hit.0 = clipped(hit.0, list);
+        }
+        self.pane_hits.retain(|(rect, ..)| rect.h > 0.0);
+        let Self { scene, ctx, .. } = self;
+        let theme = &ctx.theme;
+        // A thin thumb on the right edge says there's more to scroll to.
+        if self.sidebar_scroll_max > 0.0 {
+            let track = Rect::new(list.right() - 5.0, list.y + 4.0, 3.0, (list.h - 8.0).max(0.0));
+            let h = (track.h * list.h / content).max(24.0).min(track.h);
+            let at = track.y + (track.h - h) * self.sidebar_scroll / self.sidebar_scroll_max;
+            scene.quad(Quad::new(Rect::new(track.x, at, track.w, h), theme.text_faint.alpha(0.45)).radius(1.5));
+        }
+        scene.pop_clip();
+        if !titlebar {
+            self.draw_sidebar_foot(area, foot);
+        }
+        self.draw_tab_hint(tabs);
+    }
+    /// The sidebar's foot, where there's no title bar to hold its buttons:
+    /// the account button in the corner, and the button that collapses
+    /// to compact at the other end (above it when compact, as it expands
+    /// back).
+    fn draw_sidebar_foot(&mut self, area: Rect, foot: f32) {
+        let menu_open = self.tab_menu.as_ref().is_some_and(|menu| menu.kind == MenuKind::Account);
+        let Self { scene, ctx, .. } = self;
+        let Ctx { text, theme, .. } = ctx;
+        scene.push_clip(Rect::new(0.0, area.y, area.w - 1.0, area.h));
         let (account, collapse) = if self.compact {
             let x = (area.w - 1.0 - 28.0) / 2.0;
             (Rect::new(x, foot, 28.0, 26.0), Rect::new(x, foot - 30.0, 28.0, 26.0))
@@ -566,15 +708,13 @@ impl App {
         draw_sidebar_icon(scene, collapse, if over { theme.text_dim } else { theme.text_faint });
         self.collapse_hit = collapse;
         scene.pop_clip();
-        self.draw_tab_hint(tabs);
     }
     /// A sidebar row's line under its title, lined up with it: how many
     /// panes, and the mark's chip.
-    pub(super) fn draw_tab_meta(&mut self, index: usize, tab: &TabView, count: Option<&str>, area: Rect) {
+    pub(super) fn draw_tab_meta(&mut self, tab: &TabView, count: Option<&str>, area: Rect) {
         let Self { scene, ctx, .. } = self;
         let Ctx { text, theme, .. } = ctx;
-        let numbered = index < 9 || tab.agent.is_some();
-        let mut x = area.x + if numbered { 10.0 + 22.0 + 8.0 } else { 10.0 };
+        let mut x = area.x + 10.0 + 22.0 + 8.0;
         let cy = area.y + area.h / 2.0;
         if let Some(count) = count {
             let baseline = (cy + text.ui_ascent(11.0) * 0.36).round();
@@ -619,6 +759,58 @@ impl App {
             pane_hits.push((rect, index, line.id));
         }
     }
+    /// A split tab in the sidebar: its name on a header line, then a card
+    /// in its color with a row per pane; the focused pane's row of the
+    /// current tab is lit. Each row takes the next number down the list. A
+    /// row's click goes to that pane.
+    pub(super) fn draw_tab_group(&mut self, index: usize, tab: &TabView, area: Rect, dragged: bool, hovered: bool) {
+        let current = index == self.active;
+        let head = Rect::new(area.x, area.y, area.w, GROUP_HEAD);
+        let card = Rect::new(area.x, head.bottom(), area.w, (area.bottom() - head.bottom()).max(0.0));
+        draw_tab_background(&mut self.scene, &self.ctx.theme, card, tab.color, current, dragged, hovered);
+        self.draw_tab(index, tab, head, None, true);
+        let focus = self.tabs.get(index).map(|tab| tab.focus);
+        let idle = matches!(self.pointer, Pointer::Idle) && self.tab_menu.is_none();
+        let (mx, my) = self.mouse;
+        let t = self.ctx.blink_epoch.elapsed().as_secs_f32();
+        let Self { scene, ctx, pane_hits, .. } = self;
+        let Ctx { text, theme, .. } = ctx;
+        let mut y = card.y + 2.0;
+        for (pane, row) in tab.rows.iter().enumerate() {
+            let rect = Rect::new(card.x, y, card.w, group_row_height(row));
+            y = rect.bottom();
+            // Clear of the card's rail.
+            let fill = Rect::new(rect.x + 8.0, rect.y + 1.0, rect.w - 10.0, rect.h - 2.0);
+            let lit = current && Some(row.id) == focus;
+            if lit {
+                let ink = tab.color.unwrap_or(theme.accent);
+                scene.quad(Quad::new(fill, ink.alpha(0.10)).radius(5.0).border(1.0, ink.alpha(0.35)));
+            } else if idle && rect.contains(mx, my) {
+                scene.quad(Quad::new(fill, theme.text.alpha(0.04)).radius(5.0));
+            }
+            let title_h = if row.line.is_some() { GROUP_ROW - 10.0 } else { GROUP_ROW };
+            // The number sits inside the row's fill, its waiting halo too:
+            // centered on the whole row (beside both lines of a row with
+            // a line), clear of the fill's left edge, 8 before the title.
+            let center = (fill.x + 16.0, rect.y + rect.h / 2.0);
+            draw_tab_number(scene, text, theme, tab.number + pane, center, 22.0, row.agent, row.done_for, t);
+            let x = center.0 + 11.0 + 8.0;
+            let room = (rect.right() - 10.0 - x).max(0.0);
+            let baseline = (rect.y + (title_h + text.ui_ascent(SIDEBAR_FONT) * 0.72) / 2.0).round();
+            let ink = if lit { theme.text } else { theme.text_dim };
+            let shown = text.elide(&row.title, UI, SIDEBAR_FONT, room);
+            text.draw_text(scene, &shown, x, baseline, UI, SIDEBAR_FONT, ink);
+            if let Some(line) = &row.line {
+                let font = 11.5;
+                let cy = rect.y + title_h - 4.0 + SIDEBAR_LINE / 2.0;
+                let baseline = (cy + text.ui_ascent(font) * 0.36).round();
+                let ink = if line.failed { theme.error.alpha(0.85) } else { theme.text_faint };
+                let shown = text.elide(&line.text, UI, font, room);
+                text.draw_text(scene, &shown, x, baseline, UI, font, ink);
+            }
+            pane_hits.push((rect, index, row.id));
+        }
+    }
     /// A compact sidebar row: the tab's number on its background.
     pub(super) fn draw_compact_tab(&mut self, index: usize, tab: &TabView, rect: Rect, dragged: bool) {
         let Self { scene, ctx, tab_hits, .. } = self;
@@ -627,7 +819,7 @@ impl App {
         draw_tab_background(scene, theme, rect, tab.color, current, dragged, self.hover_tab == Some(index));
         let center = (rect.x + rect.w / 2.0 + 1.0, rect.y + rect.h / 2.0);
         let t = blink_epoch.elapsed().as_secs_f32();
-        draw_tab_number(scene, text, theme, index, center, 24.0, tab.agent, tab.done_for, t);
+        draw_tab_number(scene, text, theme, tab.number, center, 24.0, tab.agent, tab.done_for, t);
         if let Some(mark) = tab.mark {
             let dot = Rect::new(rect.right() - 9.0, rect.y + 3.0, 6.0, 6.0);
             scene.quad(Quad::new(dot, mark.color(theme)).radius(3.0));
@@ -650,7 +842,8 @@ impl App {
                 None => tab.title.clone(),
             }
         } else {
-            if tab.path.is_empty() || tab.path == tab.title || tab.editing.is_some() {
+            // A group's rows already say what each pane is.
+            if tab.path.is_empty() || tab.path == tab.title || tab.editing.is_some() || !tab.rows.is_empty() {
                 return;
             }
             let at = self.hover_at + TAB_HINT_DELAY;
@@ -678,4 +871,36 @@ impl App {
         scene.pop_clip();
         scene.set_layer(LAYER_CONTENT);
     }
+}
+
+/// A sidebar row's height: the title row, the meta line under it (the pane
+/// count or the mark), and the extended view's pane lines. As drawn by
+/// `draw_tab_sidebar`.
+fn sidebar_row_height(tab: &TabView, compact: bool) -> f32 {
+    if compact {
+        return SIDEBAR_ROW;
+    }
+    if !tab.rows.is_empty() {
+        return group_height(tab);
+    }
+    let meta = if (tab.panes > 1 && tab.lines.is_empty()) || tab.mark.is_some() { SIDEBAR_META } else { 0.0 };
+    let under = if meta > 0.0 { meta - 2.0 } else { 0.0 };
+    let extra = if tab.lines.is_empty() { 0.0 } else { tab.lines.len() as f32 * SIDEBAR_LINE + 6.0 };
+    SIDEBAR_ROW - meta / 2.0 + under + extra
+}
+
+/// The part of `rect` inside `clip` (empty when they don't meet).
+fn clipped(rect: Rect, clip: Rect) -> Rect {
+    let (x, y) = (rect.x.max(clip.x), rect.y.max(clip.y));
+    Rect::new(x, y, (rect.right().min(clip.right()) - x).max(0.0), (rect.bottom().min(clip.bottom()) - y).max(0.0))
+}
+
+/// A split tab's group: its header, and a card of its pane rows.
+fn group_height(tab: &TabView) -> f32 {
+    GROUP_HEAD + 4.0 + tab.rows.iter().map(group_row_height).sum::<f32>()
+}
+
+/// A pane's row in a group, taller with its line under the name.
+fn group_row_height(row: &PaneRow) -> f32 {
+    GROUP_ROW + if row.line.is_some() { 10.0 } else { 0.0 }
 }

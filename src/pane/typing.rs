@@ -30,7 +30,7 @@ impl Pane {
                     true
                 }
                 (_, Some('v')) => {
-                    self.paste(platform::clipboard_get());
+                    self.paste_clipboard();
                     true
                 }
                 (_, Some('k')) => {
@@ -101,7 +101,10 @@ impl Pane {
     pub fn open_find(&mut self) {
         match &mut self.find {
             Some(find) => find.selected = !find.query.is_empty(),
-            None => self.find = Some(Find::new(self.last_query.clone())),
+            None => {
+                self.find = Some(Find::new(self.last_query.clone()));
+                crate::analytics::bump(crate::analytics::Counter::FindUses);
+            }
         }
     }
     /// TEMINO_FIND_TEST: the search bar open on `query`, for screenshots.
@@ -279,28 +282,35 @@ impl Pane {
                 Some(rest) if !shift => self.editor.insert(&rest),
                 _ => self.editor.end(shift),
             },
+            // AI mode recalls what was asked, the shell what was run, both
+            // only in this pane (Ctrl+R and the grey suggestion search all).
             Some(Named::Up) => {
                 if !self.editor.vertical(false, shift) {
-                    self.editor.browse(&ctx.history, true);
+                    self.editor.browse(if self.ai { &self.asked_here.entries } else { &self.ran.entries }, true);
                 }
             }
             Some(Named::Down) => {
                 if !self.editor.vertical(true, shift) {
-                    self.editor.browse(&ctx.history, false);
+                    self.editor.browse(if self.ai { &self.asked_here.entries } else { &self.ran.entries }, false);
                 }
             }
             // Tab on an empty line switches between the shell and AI mode;
-            // after text it takes a grey history suggestion whole, or completes.
+            // after text it completes, or takes a grey history suggestion
+            // (see `tab_over_suggestion`).
             Some(Named::Tab) if self.editor.text.is_empty() && self.session.phase == Phase::Ready => {
                 self.ai = !self.ai;
                 self.hint = None;
+                self.editor.stop_browsing();
             }
             Some(Named::Tab) if self.ai => {}
-            Some(Named::Tab) => match self.editor.suggestion(&ctx.history).map(str::to_owned) {
-                Some(rest) if !shift => self.editor.insert(&rest),
+            Some(Named::Tab) => match self.history_suggestion(ctx) {
+                Some(rest) if !shift => self.tab_over_suggestion(ctx, &rest),
                 _ => self.tab(ctx),
             },
-            Some(Named::Escape) if self.ai && self.editor.text.is_empty() => self.ai = false,
+            Some(Named::Escape) if self.ai && self.editor.text.is_empty() => {
+                self.ai = false;
+                self.editor.stop_browsing();
+            }
             Some(Named::Escape) => {
                 self.selected = None;
                 self.selection = None;
@@ -366,13 +376,14 @@ impl Pane {
         }
     }
     /// The grey text after the caret: the newest history entry that starts
-    /// with what's typed, or else what Tab would fill in for the last word.
+    /// with what's typed and names only paths that exist from this pane's
+    /// folder, or else what Tab would fill in for the last word.
     pub(super) fn suggestion(&mut self, ctx: &mut Ctx) -> Option<String> {
         if self.ai {
             return None;
         }
-        if let Some(rest) = self.editor.suggestion(&ctx.history) {
-            return Some(rest.to_owned());
+        if let Some(rest) = self.history_suggestion(ctx) {
+            return Some(rest);
         }
         let text = &self.editor.text;
         if text.trim().is_empty()
@@ -393,6 +404,29 @@ impl Pane {
         self.hint = Some((key, hint.clone()));
         hint
     }
+    /// The rest of the newest fitting history entry (see `suggestion`).
+    /// Checking paths touches the disk, so it's worked out once per text,
+    /// folder and history, not every frame.
+    pub(super) fn history_suggestion(&mut self, ctx: &Ctx) -> Option<String> {
+        let key = format!(
+            "{}\0{}\0{}\0{}\0{}",
+            self.session.cwd,
+            self.editor.text,
+            self.editor.cursor,
+            ctx.history.entries.len(),
+            ctx.history.entries.last().map_or("", String::as_str)
+        );
+        if let Some((cached, rest)) = &self.history_hint {
+            if *cached == key {
+                return rest.clone();
+            }
+        }
+        let (cwd, typed) = (&self.session.cwd, self.editor.text.len());
+        let rest =
+            self.editor.suggestion(&ctx.history, |entry| complete::paths_exist(entry, typed, cwd)).map(str::to_owned);
+        self.history_hint = Some((key, rest.clone()));
+        rest
+    }
     pub(super) fn submit(&mut self, ctx: &mut Ctx) {
         let command = self.editor.text.trim_end().to_owned();
         self.completion = None;
@@ -400,7 +434,9 @@ impl Pane {
             return;
         }
         ctx.history.push(&command);
+        self.ran.push(&command);
         self.hint = None;
+        self.history_hint = None;
         self.editor.take();
         match self.shell_swap(&command) {
             Some((name, line)) => {
@@ -438,8 +474,11 @@ impl Pane {
         if request.is_empty() || self.asking.is_some() {
             return;
         }
+        ctx.asked.push(&request);
+        self.asked_here.push(&request);
         self.editor.take();
         let id = self.session.ask(&request);
+        crate::analytics::bump(crate::analytics::Counter::AiQueries);
         self.selected = None;
         self.selection = None;
         self.pin_to_bottom();
@@ -460,10 +499,16 @@ impl Pane {
             .rev()
             .collect();
         let prompt = ask::prompt(&request, &ctx.shell, &self.session.cwd, &recent);
+        // This pane's conversation so far, as its blocks still show it.
+        let blocks = &self.session.blocks;
+        self.chat.retain(|(id, ..)| blocks.iter().any(|block| block.id == *id));
+        let turns: Vec<(String, String)> =
+            self.chat.iter().map(|(_, asked, said)| (asked.clone(), said.clone())).collect();
+        let history = ask::recent_turns(&turns).to_vec();
         let reply = Arc::new(Mutex::new(None));
         let theirs = reply.clone();
         let _ = std::thread::Builder::new().name("ask".into()).spawn(move || {
-            *theirs.locked() = Some(ask::run(&request, &prompt));
+            *theirs.locked() = Some(ask::run(&request, &prompt, &history));
         });
         self.asking = Some((id, reply));
     }
@@ -477,6 +522,12 @@ impl Pane {
         // Asked after the reply: the call is what finds a server's model.
         if let Some(block) = self.session.blocks.iter_mut().find(|block| block.id == id) {
             block.source = Some(llm::source());
+            // A reply joins the pane's conversation; a failure doesn't.
+            match &reply {
+                Ok(Reply::Answer(answer)) if answer.is_empty() => {}
+                Ok(said) => self.chat.push((id, block.command.clone(), ask::remembered(said))),
+                Err(_) => {}
+            }
         }
         match reply {
             Ok(Reply::Command(command)) => {
@@ -498,12 +549,30 @@ impl Pane {
     }
     pub(super) fn tab(&mut self, ctx: &mut Ctx) {
         ctx.commands.use_path(self.session.path.as_deref());
-        let Some(mut completion) =
-            complete::complete(&self.editor.text, self.editor.cursor, &self.session.cwd, &mut ctx.commands)
-        else {
-            platform::beep();
+        match complete::complete(&self.editor.text, self.editor.cursor, &self.session.cwd, &mut ctx.commands) {
+            Some(completion) => self.show_completion(completion),
+            None => platform::beep(),
+        }
+    }
+    /// Tab while a grey history suggestion shows: a folder or file name
+    /// that several entries start with lists them all (`cd haiku` shows
+    /// every haiku folder, not just the one last visited), with the one
+    /// the suggestion names selected; anything else takes the suggestion
+    /// whole. Right arrow and End still take it either way.
+    pub(super) fn tab_over_suggestion(&mut self, ctx: &mut Ctx, rest: &str) {
+        ctx.commands.use_path(self.session.path.as_deref());
+        let completion =
+            complete::complete(&self.editor.text, self.editor.cursor, &self.session.cwd, &mut ctx.commands);
+        let Some(mut completion) = completion.filter(Completion::lists_paths) else {
+            self.editor.insert(rest);
             return;
         };
+        completion.select_filled(&format!("{}{rest}", &self.editor.text[completion.start..completion.end]));
+        self.show_completion(completion);
+    }
+    /// Fills in the only candidate, or what every candidate shares and
+    /// opens the menu.
+    fn show_completion(&mut self, mut completion: Completion) {
         if completion.candidates.len() == 1 {
             let only = completion.candidates.remove(0);
             self.replace_word(completion.start, completion.end, &only.replacement);
@@ -564,6 +633,8 @@ impl Pane {
     }
     pub(super) fn clear_blocks(&mut self) {
         self.session.clear();
+        // A clean pane starts a new conversation.
+        self.chat.clear();
         self.selected = None;
         self.selection = None;
         self.scroll = 0.0;

@@ -45,10 +45,13 @@ extern "C" {
     fn temino_metal_detach(window: u32);
     /// Makes the title bar `height` points tall, traffic lights centered.
     fn temino_titlebar(view: *mut std::ffi::c_void, height: f64);
+    /// Zen mode: a title bar `height` points tall, without traffic lights.
+    fn temino_zen(view: *mut std::ffi::c_void, on: bool, height: f64);
     /// Blurs what shows through the background, within the rounded corners.
     fn temino_blur(view: *mut std::ffi::c_void, on: bool);
     fn temino_hotkey(keycode: u32, modifiers: u32);
     fn temino_toggle_window();
+    fn temino_mono_font_files(out: *mut u8, capacity: usize) -> usize;
     fn temino_emoji(
         text: *const std::ffi::c_char,
         size: f32,
@@ -92,6 +95,20 @@ pub fn emoji(text: &str, size: f32, max_width: f32, max_height: f32) -> Option<(
     Some((width as usize, height as usize, out))
 }
 
+/// The files of every fixed-pitch face CoreText knows, including fonts
+/// macOS downloads on demand and fonts apps such as Adobe's activate.
+#[cfg(target_os = "macos")]
+pub fn mono_font_files() -> Vec<String> {
+    let mut out = vec![0u8; 64 * 1024];
+    let mut needed = unsafe { temino_mono_font_files(out.as_mut_ptr(), out.len()) };
+    if needed > out.len() {
+        out.resize(needed, 0);
+        needed = unsafe { temino_mono_font_files(out.as_mut_ptr(), out.len()) }.min(out.len());
+    }
+    out.truncate(needed);
+    String::from_utf8_lossy(&out).lines().filter(|line| !line.is_empty()).map(str::to_owned).collect()
+}
+
 /// What the core thread asks of the window thread.
 #[derive(Debug)]
 enum Request {
@@ -104,6 +121,9 @@ enum Request {
     Title(String),
     Cursor(Cursor),
     Blur(bool),
+    /// Zen mode, and the margin around the tab, in points.
+    #[cfg_attr(not(target_os = "macos"), allow(dead_code))]
+    Zen(bool, f32),
     /// Where the text caret is, in logical pixels: x, y, height.
     Caret(i32, i32, i32),
     // The viewers are native views, on macOS only for now.
@@ -123,6 +143,9 @@ enum Request {
     CloseWindow,
     /// Close every window: this one's core is done, the others are asked.
     Quit,
+    /// Bring the window to the front, out of the Dock if it's there.
+    #[cfg_attr(not(target_os = "macos"), allow(dead_code))]
+    Raise,
 }
 
 struct Frame {
@@ -191,6 +214,15 @@ pub fn new_window(cwd: Option<String>) {
 /// Closes the calling core's window, once it's done; the last one quits.
 pub fn close_window() {
     request(Request::CloseWindow);
+}
+
+/// Brings window `no` to the front, from any thread (a clicked
+/// notification's, on macOS).
+#[cfg_attr(not(target_os = "macos"), allow(dead_code))]
+pub fn raise_window(no: u32) {
+    if let Some(proxy) = PROXY.get() {
+        let _ = proxy.locked().send_event((no, Request::Raise));
+    }
 }
 
 pub fn app_new(_signature: &str) {
@@ -299,6 +331,12 @@ fn mac_key_code(combo: &crate::bindings::Combo) -> Option<u32> {
     KEYS.chars().position(|c| c == combo.c && c != '\0').map(|i| i as u32)
 }
 
+/// Zen mode (macOS): the title bar only `margin` points tall, to drag the
+/// window by, and the traffic lights hidden.
+pub fn set_zen(on: bool, margin: f32) {
+    request(Request::Zen(on, margin));
+}
+
 /// Blurs what shows through a see-through background (macOS).
 pub fn set_blur(on: bool) {
     BLUR.store(on, Ordering::Release);
@@ -366,6 +404,7 @@ mod menu {
         ("Edit", None, "", 0, None, '\0'),
         ("Edit", Some("Clear"), "k", 0, None, 'k'),
         ("View", Some("Show/Hide Tabs"), "b", 0, None, 'b'),
+        ("View", Some("Compact/Full Tabs"), "\\", 0, None, '\\'),
         ("View", Some("Previous Tab"), "{", SHIFT, None, '['),
         ("View", Some("Next Tab"), "}", SHIFT, None, ']'),
         ("View", Some("Previous Pane"), "[", 0, None, '['),
@@ -373,6 +412,7 @@ mod menu {
         ("View", Some("Jump to What Needs You"), "`", 0, None, '`'),
         ("View", Some("Jump to Newest Need"), "~", SHIFT, None, '`'),
         ("View", Some("Zoom Pane"), "\r", 0, Some(Named::Enter), '\r'),
+        ("View", Some("Zen Mode"), "\r", SHIFT, Some(Named::Enter), '\r'),
         ("View", None, "", 0, None, '\0'),
         ("View", Some("Bigger Text"), "+", 0, None, '='),
         ("View", Some("Smaller Text"), "-", 0, None, '-'),
@@ -501,6 +541,12 @@ extern "C" fn viewer_event(id: u64, kind: i32, text: *const std::ffi::c_char) {
     } else {
         unsafe { std::ffi::CStr::from_ptr(text) }.to_string_lossy().into_owned()
     };
+    // Not a viewer's news: the keyboard had strayed from the terminal and
+    // was given back (settle_keyboard in viewer.m). Logged to find the cause.
+    if kind == 8 {
+        crate::store::log(&format!("keyboard was with {text}, not the focused terminal: given back"));
+        return;
+    }
     let event = match kind {
         0 => ViewerEvent::Focused,
         1 => ViewerEvent::Title(text),
@@ -544,6 +590,13 @@ pub fn clipboard_set(text: &str) {
 
 pub fn clipboard_get() -> Option<String> {
     with_clipboard(|clipboard| clipboard.get_text().ok())
+}
+
+/// Image data on the clipboard (RGBA), if any: width, height, bytes.
+pub fn clipboard_image() -> Option<(usize, usize, Vec<u8>)> {
+    with_clipboard(|clipboard| {
+        clipboard.get_image().ok().map(|image| (image.width, image.height, image.bytes.into_owned()))
+    })
 }
 
 /// The X11/Wayland primary selection (select to copy, middle-click to

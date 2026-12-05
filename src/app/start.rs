@@ -3,6 +3,7 @@ use super::*;
 pub fn run(receiver: Receiver<Msg>, sender: Sender<Msg>, width: u32, height: u32, start: Start) {
     remote::register(platform::window_no(), sender.clone());
     remote::start();
+    crate::api::start();
     let mut app = match App::new(sender, width, height, start) {
         Ok(app) => app,
         Err(error) => {
@@ -28,6 +29,7 @@ pub fn run(receiver: Receiver<Msg>, sender: Sender<Msg>, width: u32, height: u32
                     Msg::Git(..) => "loop: git",
                     Msg::Viewer(..) => "loop: viewer",
                     Msg::Remote(..) => "loop: remote",
+                    Msg::Api(..) => "loop: api",
                 });
                 app.handle(message)
             }
@@ -139,10 +141,19 @@ pub(super) fn user_host() -> String {
     format!("{user}@{host}")
 }
 
-/// `background=<name>` in the settings file, as an index into BACKGROUNDS
-/// (None, the theme's own, when unset or unknown).
+/// `background=<name>` in the settings file, as an index into the
+/// background presets, light or dark (None, the theme's own, when unset or
+/// unknown).
 pub(super) fn load_background() -> Option<usize> {
-    crate::setting("background").and_then(|name| BACKGROUNDS.iter().position(|(n, _)| *n == name))
+    crate::setting("background").and_then(|name| theme::background_index(&name))
+}
+
+/// `line_spacing=<name>` in the settings file, as a multiple of the font's
+/// line height (the default's when unset or unknown).
+pub(super) fn load_line_spacing() -> f32 {
+    let name = crate::setting("line_spacing").unwrap_or_default();
+    let found = crate::text::LINE_SPACINGS.iter().find(|(n, _)| n.eq_ignore_ascii_case(&name));
+    found.unwrap_or(&crate::text::LINE_SPACINGS[1]).1
 }
 
 /// Where theme files go: Ghostty's format, one scheme per file.

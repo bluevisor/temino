@@ -1,7 +1,7 @@
 #!/bin/sh
 # Builds Temino.app for Apple silicon and for Intel, as
 # target/<target>/release/Temino.app, and packs each into
-# target/release/Temino-<version>-macos-<arch>.dmg (also what the updater fetches);
+# target/release/temino-<version>-macos-<arch>.dmg (also what the updater fetches);
 # `macos/bundle.sh install` also copies this Mac's build to /Applications.
 # Needs `rustup target add aarch64-apple-darwin x86_64-apple-darwin`.
 set -e
@@ -48,7 +48,7 @@ for arch in arm64 x86_64; do
 	iconutil -c icns "$icons" -o "$app/Contents/Resources/Temino.icns"
 	codesign --force $flags -s "$sign" "$app"
 	mkdir -p target/release
-	dmg=target/release/Temino-$version-macos-$arch.dmg
+	dmg=target/release/temino-$version-macos-$arch.dmg
 	stage=$(mktemp -d)/Temino
 	mkdir -p "$stage"
 	ditto "$app" "$stage/Temino.app"

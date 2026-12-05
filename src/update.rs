@@ -15,25 +15,41 @@ use crate::Msg;
 const LATEST: &str = "https://api.github.com/repos/bluevisor/temino/releases/latest";
 const DAY: u64 = 24 * 60 * 60;
 
-/// The end of this system's asset name in a release.
-fn asset_suffix() -> Option<&'static str> {
+/// The ends of this system's asset name in a release, the current name
+/// first. Releases up to 0.3.8 called the ARM Linux build `aarch64` (and
+/// the Mac ones `Temino-…`, which ends the same).
+fn asset_suffixes() -> &'static [&'static str] {
     let arm = cfg!(target_arch = "aarch64");
     if cfg!(target_os = "macos") {
-        Some(if arm { "-macos-arm64.dmg" } else { "-macos-x86_64.dmg" })
+        if arm {
+            &["-macos-arm64.dmg"]
+        } else {
+            &["-macos-x86_64.dmg"]
+        }
     } else if cfg!(target_os = "haiku") {
         // 32-bit Haiku gets the x86_gcc2 package (built for its x86 secondary arch).
-        Some(if arm {
-            "-arm64.hpkg"
+        if arm {
+            &["-arm64.hpkg"]
         } else if cfg!(target_arch = "x86") {
-            "-x86_gcc2.hpkg"
+            &["-x86_gcc2.hpkg"]
         } else {
-            "-x86_64.hpkg"
-        })
+            &["-x86_64.hpkg"]
+        }
     } else if cfg!(target_os = "linux") {
-        Some(if arm { "-linux-aarch64.tar.gz" } else { "-linux-x86_64.tar.gz" })
+        if arm {
+            &["-linux-arm64.tar.gz", "-linux-aarch64.tar.gz"]
+        } else {
+            &["-linux-x86_64.tar.gz"]
+        }
     } else {
-        None
+        &[]
     }
+}
+
+/// This system's download among a release's: the current name if it is
+/// there, else the older one.
+fn pick_asset(urls: &[String], suffixes: &[&str]) -> Option<String> {
+    suffixes.iter().find_map(|suffix| urls.iter().find(|url| url.ends_with(suffix))).cloned()
 }
 
 /// A newer release with a build for this system.
@@ -119,8 +135,14 @@ pub fn skip(version: &str) {
 pub fn install(sender: Sender<Msg>, release: Release) {
     let _ = std::thread::Builder::new().name("update".into()).spawn(move || {
         let event = match download(&release) {
-            Ok(()) => Event::Installed,
-            Err(error) => Event::Failed(error),
+            Ok(()) => {
+                crate::analytics::bump(crate::analytics::Counter::UpdateInstalls);
+                Event::Installed
+            }
+            Err(error) => {
+                crate::analytics::bump(crate::analytics::Counter::UpdateFailures);
+                Event::Failed(error)
+            }
         };
         let _ = sender.send(Msg::Update(event));
     });
@@ -128,7 +150,10 @@ pub fn install(sender: Sender<Msg>, release: Release) {
 
 /// The latest release, if it is newer than this build.
 fn latest() -> Result<Option<Release>, String> {
-    let suffix = asset_suffix().ok_or("no builds for this system")?;
+    let suffixes = asset_suffixes();
+    if suffixes.is_empty() {
+        return Err("no builds for this system".into());
+    }
     // TEMINO_UPDATE_URL stands in for GitHub (a file:// URL works), for testing.
     let json = curl_text(&std::env::var("TEMINO_UPDATE_URL").unwrap_or_else(|_| LATEST.to_owned()))?;
     let tag = json_strings(&json, "tag_name").into_iter().next().ok_or("no release found")?;
@@ -136,9 +161,7 @@ fn latest() -> Result<Option<Release>, String> {
     if !newer(&version, env!("CARGO_PKG_VERSION")) {
         return Ok(None);
     }
-    let url = json_strings(&json, "browser_download_url")
-        .into_iter()
-        .find(|url| url.ends_with(suffix))
+    let url = pick_asset(&json_strings(&json, "browser_download_url"), suffixes)
         .ok_or_else(|| format!("{tag} has no build for this system"))?;
     let size = asset_size(&json, &url).unwrap_or(0);
     let date = json_strings(&json, "published_at").into_iter().next().unwrap_or_default();
@@ -362,9 +385,9 @@ mod tests {
     /// The release assets, named as the release builds name them: the
     /// six installed apps look for (an OTA contract), and others beside.
     const ASSETS: [&str; 8] = [
-        "Temino-0.3.0-macos-arm64.dmg",
-        "Temino-0.3.0-macos-x86_64.dmg",
-        "temino-0.3.0-linux-aarch64.tar.gz",
+        "temino-0.3.0-macos-arm64.dmg",
+        "temino-0.3.0-macos-x86_64.dmg",
+        "temino-0.3.0-linux-arm64.tar.gz",
         "temino-0.3.0-linux-x86_64.tar.gz",
         "temino-0.3.0-arm64.hpkg",
         "temino-0.3.0-x86_64.hpkg",
@@ -413,13 +436,13 @@ mod tests {
 
     #[test]
     fn this_system_downloads_its_own_build() {
-        let suffix = asset_suffix().expect("a system with releases");
+        let suffix = *asset_suffixes().first().expect("a system with releases");
         let expected = if cfg!(all(target_os = "macos", target_arch = "aarch64")) {
             "-macos-arm64.dmg"
         } else if cfg!(all(target_os = "macos", target_arch = "x86_64")) {
             "-macos-x86_64.dmg"
         } else if cfg!(all(target_os = "linux", target_arch = "aarch64")) {
-            "-linux-aarch64.tar.gz"
+            "-linux-arm64.tar.gz"
         } else if cfg!(all(target_os = "linux", target_arch = "x86_64")) {
             "-linux-x86_64.tar.gz"
         } else if cfg!(all(target_os = "haiku", target_arch = "aarch64")) {
@@ -436,8 +459,27 @@ mod tests {
         assert_eq!(urls.len(), ASSETS.len());
         let fits: Vec<&String> = urls.iter().filter(|url| url.ends_with(suffix)).collect();
         assert_eq!(fits.len(), 1, "{suffix}: {fits:?}");
+        assert_eq!(pick_asset(&urls, asset_suffixes()).as_ref(), Some(fits[0]));
         let index = urls.iter().position(|url| url == fits[0]).unwrap();
         assert_eq!(asset_size(&json, fits[0]), Some(1000 + index as u64));
+    }
+
+    #[test]
+    fn a_release_with_the_older_names_still_updates() {
+        let urls = |names: &[&str]| -> Vec<String> { names.iter().map(|n| format!("https://x/{n}")).collect() };
+        let arm_linux = ["-linux-arm64.tar.gz", "-linux-aarch64.tar.gz"];
+        // Up to 0.3.8: `aarch64` on Linux, a capital T on the Mac.
+        let old = urls(&[
+            "Temino-0.3.8-macos-arm64.dmg",
+            "temino-0.3.8-linux-aarch64.tar.gz",
+            "temino-0.3.8-linux-x86_64.tar.gz",
+        ]);
+        assert_eq!(pick_asset(&old, &arm_linux).as_deref(), Some("https://x/temino-0.3.8-linux-aarch64.tar.gz"));
+        assert_eq!(pick_asset(&old, &["-macos-arm64.dmg"]).as_deref(), Some("https://x/Temino-0.3.8-macos-arm64.dmg"));
+        // With both names in one release, the current one wins.
+        let both = urls(&["temino-0.3.9-linux-aarch64.tar.gz", "temino-0.3.9-linux-arm64.tar.gz"]);
+        assert_eq!(pick_asset(&both, &arm_linux).as_deref(), Some("https://x/temino-0.3.9-linux-arm64.tar.gz"));
+        assert_eq!(pick_asset(&old, &["-arm64.hpkg"]), None);
     }
 
     #[test]
@@ -445,7 +487,7 @@ mod tests {
         let suffixes = [
             "-macos-arm64.dmg",
             "-macos-x86_64.dmg",
-            "-linux-aarch64.tar.gz",
+            "-linux-arm64.tar.gz",
             "-linux-x86_64.tar.gz",
             "-arm64.hpkg",
             "-x86_64.hpkg",

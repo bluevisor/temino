@@ -96,6 +96,10 @@ impl Style {
     }
 }
 
+/// Settings ▸ Text ▸ Line spacing: its choices, as multiples of the
+/// font's own line height. The second, a little extra, is the default.
+pub const LINE_SPACINGS: [(&str, f32); 4] = [("Tight", 1.0), ("Default", 1.12), ("Roomy", 1.25), ("Airy", 1.4)];
+
 #[derive(Clone, Copy, Debug)]
 pub struct CellMetrics {
     pub width: f32,
@@ -218,11 +222,43 @@ pub struct TextSystem {
     /// already: the glyph each character becomes.
     shapers: Vec<rustybuzz::Face<'static>>,
     pub ligatures: bool,
+    /// How tall a line is, as a multiple of the font's own line height.
+    leading: f32,
     shaped: HashMap<(String, FontId), Option<Vec<u16>>>,
     /// Inline images in the color atlas, by picture and physical size
     /// (macOS); elsewhere their mosaics, averaged down.
     pictures: HashMap<(u64, usize, usize), Option<[f32; 4]>>,
     mosaics: HashMap<(u64, usize, usize), std::rc::Rc<Vec<u8>>>,
+}
+
+/// A font file's data and the face's index in it.
+type Face = (&'static [u8], u32);
+
+/// A family's four styles, read once and kept for the life of the process:
+/// the shaper borrows its font data, so switching back costs nothing more.
+fn kept_styles(family: &str) -> Result<Vec<Face>, String> {
+    static KEPT: std::sync::Mutex<Vec<(String, Vec<Face>)>> = std::sync::Mutex::new(Vec::new());
+    let mut kept = crate::Locked::locked(&KEPT);
+    if let Some((_, faces)) = kept.iter().find(|(name, _)| name == family) {
+        return Ok(faces.clone());
+    }
+    let styles = crate::fonts::styles(family).ok_or_else(|| format!("{family} isn't installed"))?;
+    // The same file serves several styles when some are missing: kept once.
+    let mut files: Vec<(*const u8, &'static [u8])> = Vec::new();
+    let faces: Vec<(&'static [u8], u32)> = styles
+        .into_iter()
+        .map(|(data, index)| {
+            let same = files.iter().find(|(_, kept)| **kept == data[..]).map(|(_, kept)| *kept);
+            let data: &'static [u8] = same.unwrap_or_else(|| {
+                let leaked: &'static [u8] = Box::leak(data.into_boxed_slice());
+                files.push((leaked.as_ptr(), leaked));
+                leaked
+            });
+            (data, index)
+        })
+        .collect();
+    kept.push((family.to_owned(), faces.clone()));
+    Ok(faces)
 }
 
 fn load_system_font(name: &str) -> Option<Font> {
@@ -289,6 +325,7 @@ impl TextSystem {
             emoji: HashMap::new(),
             shapers: MONO_FONTS.iter().filter_map(|data| rustybuzz::Face::from_slice(data, 0)).collect(),
             ligatures: true,
+            leading: LINE_SPACINGS[1].1,
             shaped: HashMap::new(),
             pictures: HashMap::new(),
             mosaics: HashMap::new(),
@@ -297,6 +334,44 @@ impl TextSystem {
         };
         system.set_size(size);
         system
+    }
+
+    /// Draws the terminal in `family`'s four styles (fonts::styles), or in
+    /// the bundled JetBrains Mono for None. Fails, changing nothing, when a
+    /// face won't load.
+    pub fn set_mono(&mut self, family: Option<&str>) -> Result<(), String> {
+        let faces: Vec<(&'static [u8], u32)> = match family {
+            None => MONO_FONTS.iter().map(|data| (*data, 0)).collect(),
+            Some(family) => kept_styles(family)?,
+        };
+        let mut fonts = Vec::with_capacity(4);
+        let mut shapers = Vec::with_capacity(4);
+        for &(data, index) in &faces {
+            let settings = FontSettings { collection_index: index, ..FontSettings::default() };
+            fonts.push(Font::from_bytes(data, settings).map_err(|e| e.to_string())?);
+            shapers.push(rustybuzz::Face::from_slice(data, index).ok_or("its shaping tables don't read")?);
+        }
+        for (slot, font) in self.fonts.iter_mut().zip(fonts) {
+            *slot = font;
+        }
+        self.shapers = shapers;
+        self.lookup.clear();
+        self.shaped.clear();
+        self.set_size(self.cell.size);
+        Ok(())
+    }
+
+    /// Settings ▸ Text ▸ Line spacing: lines this many times the font's own
+    /// height.
+    pub fn set_leading(&mut self, leading: f32) {
+        if leading > 0.0 && leading != self.leading {
+            self.leading = leading;
+            self.set_size(self.cell.size);
+        }
+    }
+
+    pub fn leading(&self) -> f32 {
+        self.leading
     }
 
     pub fn set_scale(&mut self, scale: f32) {
@@ -319,7 +394,7 @@ impl TextSystem {
         let line = font.horizontal_line_metrics(physical).expect("mono font has horizontal metrics");
         let width = font.metrics('M', physical).advance_width.round().max(1.0);
         // A little extra leading reads better than the font's tight default.
-        let height = (line.new_line_size * 1.12).round();
+        let height = (line.new_line_size * self.leading).round();
         let extra = height - (line.ascent - line.descent);
         let baseline = (extra / 2.0 + line.ascent).round();
         self.cell = CellMetrics {
@@ -333,6 +408,9 @@ impl TextSystem {
         self.cache.clear();
         self.atlas.clear();
         self.emoji.clear();
+        // Pictures live in the color atlas too: forget where they were, or
+        // the account photo points at an emptied spot and draws nothing.
+        self.pictures.clear();
         self.color_atlas.clear();
     }
 
@@ -534,8 +612,11 @@ impl TextSystem {
             }
             return;
         }
-        // About two physical pixels a square, at most 240 across.
-        let step = (2.0 / s).max(rect.w / 240.0).max(rect.h / 240.0);
+        // A square per physical pixel, as sharp as the Metal texture (two
+        // a square blurred a small photo, the account face, into blocks),
+        // at most 240 across. On the pixel grid, so none is cut short.
+        let rect = Rect::new(self.snap(rect.x), self.snap(rect.y), rect.w, rect.h);
+        let step = (1.0 / s).max(rect.w / 240.0).max(rect.h / 240.0);
         let (w, h) = (((rect.w / step).ceil() as usize).max(1), ((rect.h / step).ceil() as usize).max(1));
         let key = (picture.id, w, h);
         if self.mosaics.len() > 64 {
@@ -746,5 +827,42 @@ impl TextSystem {
         });
         self.cache.insert(key, entry);
         entry
+    }
+}
+
+#[cfg(test)]
+mod picture_tests {
+    use super::*;
+
+    /// Off macOS there's no color atlas: a picture is a mosaic of fills,
+    /// one per physical pixel, or a 20 pt face at 2x came out in 2 px blocks.
+    #[test]
+    fn a_picture_without_the_color_atlas_gets_a_square_per_pixel() {
+        let mut text = TextSystem::new(14.0);
+        text.color_atlas = Atlas::new(0, 4);
+        text.set_scale(2.0);
+        let photo = crate::picture::Picture::new(96, 96, vec![255; 96 * 96 * 4]).expect("picture");
+        let mut scene = Scene::new();
+        scene.reset(200.0, 200.0, 2.0, Color::hex(0x000000));
+        // Off the pixel grid on purpose.
+        text.draw_picture(&mut scene, &photo, Rect::new(10.3, 10.1, 20.0, 20.0));
+        let rects: Vec<_> = scene.layers.iter().flat_map(|layer| layer.rects.iter()).collect();
+        assert_eq!(rects.len(), 40 * 40);
+        assert!(rects.iter().all(|r| r.bounds[2] == 1.0 && r.bounds[3] == 1.0), "every square one pixel");
+    }
+
+    /// A new text size empties the color atlas; a picture drawn before it
+    /// must be written again, not drawn from its old, now blank, spot.
+    #[test]
+    fn a_picture_survives_a_text_size_change() {
+        let mut text = TextSystem::new(14.0);
+        text.color_atlas = Atlas::new(COLOR_ATLAS_SIZE, 4);
+        let photo = crate::picture::Picture::new(96, 96, vec![255; 96 * 96 * 4]).expect("picture");
+        let mut scene = Scene::new();
+        scene.reset(200.0, 200.0, 2.0, Color::hex(0x000000));
+        text.draw_picture(&mut scene, &photo, Rect::new(0.0, 0.0, 20.0, 20.0));
+        text.set_size(16.0);
+        text.draw_picture(&mut scene, &photo, Rect::new(0.0, 0.0, 20.0, 20.0));
+        assert!(text.color_atlas.pixels.iter().any(|&p| p != 0), "the photo is back in the atlas");
     }
 }

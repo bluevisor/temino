@@ -82,7 +82,23 @@ impl Pane {
         self.copy(ctx, false);
     }
     pub fn paste_clipboard(&mut self) {
-        self.paste(platform::clipboard_get());
+        // Text wins: apps like Excel and Keynote put a picture of the
+        // selection beside its text. Only a clipboard with no text is
+        // read (and decoded) as an image.
+        let text = platform::clipboard_get().filter(|text| !text.is_empty());
+        // A program taking bracketed paste (Claude Code) reads the image
+        // from the clipboard itself; `paste` signals it with an empty paste.
+        let program_takes_paste =
+            self.session.active().is_some_and(|block| block.term.mode().contains(TermMode::BRACKETED_PASTE));
+        if text.is_none() && !program_takes_paste {
+            if let Some((width, height, bytes)) = platform::clipboard_image() {
+                if let Some(picture) = crate::picture::Picture::new(width, height, bytes) {
+                    self.session.paste_picture(picture);
+                }
+                return;
+            }
+        }
+        self.paste(text);
     }
     pub fn clear(&mut self) {
         self.clear_blocks();
@@ -519,7 +535,8 @@ impl Pane {
         let line = ((y - self.layout.editor_y) / cell.height).floor().max(0.0) as usize;
         let column = (x - self.layout.editor_x) / cell.width;
         let column = if gap { column.round() } else { column.floor() }.max(0.0) as usize;
-        let line = line.min(self.editor.line_count() - 1);
+        // Rows scrolled out of view above, with the caret further down.
+        let line = (line + self.editor.first_row(MAX_EDITOR_LINES)).min(self.editor.line_count() - 1);
         Some(self.editor.offset(line, column))
     }
     pub(super) fn place_editor_cursor(&mut self, ctx: &Ctx, x: f32, y: f32, extend: bool) {

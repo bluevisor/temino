@@ -1,6 +1,23 @@
 use super::*;
 use crate::Locked;
 
+/// A tab's AI title and summary: asked once what its panes do has held
+/// still this long, and at most this often.
+const TITLE_SETTLE: Duration = Duration::from_secs(3);
+const TITLE_EVERY: Duration = Duration::from_secs(20);
+const TITLE_SYSTEM: &str = "You see what is going on in the panes of one terminal tab: their folders, \
+the coding agents and what they were asked, the commands run and the end of their output. Answer with \
+exactly two lines. Line 1: a title for the tab in 2 to 5 words, the way a person would label it \
+(for example: Temino tab colors, API deploy logs, Haiku VM build). Line 2: at most 18 words: the \
+project being worked on, then a colon, then what is being done in this tab and where it stands, naming \
+no person (for example: Temino: fixing the login redirect bug; tests passing, PR not opened yet). The \
+project is the repository or project folder's name, written the way a person would say it; leave it and \
+the colon out only when the work belongs to no project, as in a home folder. Plain text, no labels, no \
+quotes.";
+/// How much of each pane's history a tab's summary is written from, in
+/// all.
+const TITLE_CHARS: usize = 8000;
+
 /// What a tab is waiting on you for, set by hand so a glance at the list
 /// says what to do with it.
 #[derive(Clone, Copy, PartialEq, Debug)]
@@ -60,8 +77,38 @@ impl Mark {
     }
 }
 
+/// How soon after one ⌘-digit the next still extends the number.
+const DIGIT_WINDOW: Duration = Duration::from_millis(700);
+
+/// The number (from 1) a ⌘-digit picks. A digit soon after the last one
+/// extends that number when there are that many rows; otherwise it stands
+/// alone, and a lone 0 picks nothing.
+fn tab_number(last: Option<(usize, Instant)>, digit: usize, now: Instant, rows: usize) -> Option<usize> {
+    let longer = last
+        .filter(|&(_, at)| now.saturating_duration_since(at) < DIGIT_WINDOW)
+        .map(|(number, _)| number * 10 + digit)
+        .filter(|&number| number <= rows);
+    longer.or((digit > 0).then_some(digit))
+}
+
+/// What each number in the tab list stands for, in order: a tab, or where
+/// split tabs list their panes (`by_pane`), a split tab's pane apiece.
+/// `leaves` holds each tab's panes.
+fn numbered_rows(leaves: &[Vec<u64>], by_pane: bool) -> Vec<(usize, Option<u64>)> {
+    let mut rows = Vec::new();
+    for (index, panes) in leaves.iter().enumerate() {
+        if by_pane && panes.len() > 1 {
+            rows.extend(panes.iter().map(|&id| (index, Some(id))));
+        } else {
+            rows.push((index, None));
+        }
+    }
+    rows
+}
+
 impl App {
     pub(super) fn close_tab(&mut self, index: usize) {
+        crate::debug_log!("tab {}: closing, of {}", index + 1, self.tabs.len());
         let mut leaves = Vec::new();
         self.tabs[index].root.leaves(&mut leaves);
         for id in leaves {
@@ -73,9 +120,58 @@ impl App {
             return;
         }
         let before = self.focused_id();
+        if self.tabs[index].focus == SETTINGS && before != Some(SETTINGS) {
+            self.settings_from = before;
+        }
+        if index != self.active {
+            self.tabs[index].ai_title.recheck = true;
+            self.dirty = true;
+        }
         self.active = index;
         self.relayout();
         self.focus_moved(before);
+    }
+    /// The full sidebar lists a split tab's panes, a row and a number apiece.
+    pub(super) fn lists_panes(&self) -> bool {
+        self.strip == TabStrip::Left && !self.compact
+    }
+    /// The tab list's rows in order, as `numbered_rows` gives them: the
+    /// numbers the sidebar shows and ⌘-digits pick, from 1 at the start.
+    pub(super) fn tab_rows(&self) -> Vec<(usize, Option<u64>)> {
+        let leaves: Vec<Vec<u64>> = self
+            .tabs
+            .iter()
+            .map(|tab| {
+                let mut leaves = Vec::new();
+                tab.root.leaves(&mut leaves);
+                leaves
+            })
+            .collect();
+        numbered_rows(&leaves, self.lists_panes())
+    }
+    /// ⌘ and a digit: the tab list's row with that number (a tab, or a
+    /// split tab's pane), or with a digit just before it the two-digit one
+    /// (⌘1 ⌘2 → 12, ⌘1 ⌘0 → 10). False for a lone ⌘0, which stays the font
+    /// reset.
+    pub(super) fn tab_digit(&mut self, digit: usize) -> bool {
+        let now = Instant::now();
+        let rows = self.tab_rows();
+        let Some(number) = tab_number(self.tab_digits, digit, now, rows.len()) else {
+            self.tab_digits = None;
+            return false;
+        };
+        self.tab_digits = Some((number, now));
+        match rows.get(number - 1) {
+            Some(&(index, Some(id))) if index == self.active => self.set_focus(id),
+            Some(&(index, pane)) => {
+                if let Some(id) = pane {
+                    self.tabs[index].focus = id;
+                }
+                self.switch_tab(index);
+            }
+            None => {}
+        }
+        true
     }
     pub(super) fn toggle_tab_list(&mut self) {
         let visible = !self.tab_list_visible();
@@ -84,6 +180,17 @@ impl App {
         if !visible {
             self.ctx.show_toast(&format!("Tabs hidden · {} shows them", platform::shortcut("B")));
         }
+    }
+    /// ⌘\: the sidebar between compact (numbers only) and full, as its
+    /// button at the bottom does; a hidden one comes back.
+    pub(super) fn toggle_compact(&mut self) {
+        if self.strip != TabStrip::Left {
+            return;
+        }
+        if !self.tab_list_visible() {
+            self.tab_list = Some(true);
+        }
+        self.set_compact(!self.compact);
     }
     pub(super) fn step_tab(&mut self, delta: i32) {
         let n = self.tabs.len() as i32;
@@ -142,15 +249,26 @@ impl App {
         for tab in &mut self.tabs[from.min(to)..=from.max(to)] {
             tab.slide = tab.shown.map(|at| (at, now));
         }
-        self.active = if self.active == from {
-            to
-        } else if from < self.active && self.active <= to {
-            self.active - 1
-        } else if to <= self.active && self.active < from {
-            self.active + 1
-        } else {
-            self.active
-        };
+        // Whatever points at a tab by its place follows it.
+        let moved = |index| moved_place(index, from, to);
+        self.active = moved(self.active);
+        if let Some(rename) = self.renaming.as_mut() {
+            rename.tab = moved(rename.tab);
+        }
+        if let Some(menu) = self.tab_menu.as_mut() {
+            menu.tab = moved(menu.tab);
+        }
+    }
+    /// Opens `tab` just after the current one, the tabs below sliding down
+    /// to make room, and switches to it.
+    pub(super) fn open_tab(&mut self, tab: Tab) {
+        let at = (self.active + 1).min(self.tabs.len());
+        self.tabs.push(tab);
+        let last = self.tabs.len() - 1;
+        if at < last {
+            self.move_tab(last, at);
+        }
+        self.switch_tab(at);
     }
     pub(super) fn start_rename(&mut self, index: usize) {
         let Some(tab) = self.tabs.get(index) else { return };
@@ -245,15 +363,11 @@ impl App {
                 self.settings.to_remote = true;
                 self.dirty = true;
             }
-            #[cfg(not(target_os = "haiku"))]
             MenuAction::SignIn => crate::relay::sign_in(),
-            #[cfg(not(target_os = "haiku"))]
             MenuAction::SignOut => {
                 crate::relay::sign_out();
                 self.dirty = true;
             }
-            #[cfg(target_os = "haiku")]
-            MenuAction::SignIn | MenuAction::SignOut => {}
             MenuAction::Copy | MenuAction::Paste | MenuAction::Clear => {
                 let Some(id) = self.focused_id() else { return };
                 let Self { panes, ctx, .. } = self;
@@ -357,6 +471,9 @@ impl App {
                     self.dirty = true;
                 }
             }
+            // Switched to with nothing new since the title was written: it
+            // still applies.
+            let recheck = std::mem::take(&mut title.recheck);
             if context.is_empty() || context == title.asked_for {
                 continue;
             }
@@ -368,6 +485,7 @@ impl App {
                 .into_iter()
                 .flatten()
                 .max()
+                .filter(|_| !recheck)
                 .unwrap_or(now);
             if now < due {
                 wake = Some(wake.map_or(due, |w| w.min(due)));
@@ -409,6 +527,32 @@ impl App {
             format!("{folders} · {}", recent.join(", "))
         }
     }
+    /// The tab holding pane `id`, by index.
+    pub(super) fn tab_index_of(&self, id: u64) -> Option<usize> {
+        self.tabs.iter().position(|tab| {
+            let mut leaves = Vec::new();
+            tab.root.leaves(&mut leaves);
+            leaves.contains(&id)
+        })
+    }
+    /// Pane `id` of this window, as a notification about it says: a click
+    /// opens it.
+    fn notify_source(&self, id: u64) -> crate::notify::Source {
+        crate::notify::Source { window: platform::window_no(), pane: Some(id) }
+    }
+    /// Desktop notifications programs asked for, for the panes you can't
+    /// see right now (another tab, or the window isn't in front); titled
+    /// with the tab when the program gave no title.
+    pub(super) fn show_notifications(&mut self) {
+        for (id, title, body) in std::mem::take(&mut self.ctx.notifications) {
+            let Some(tab) = self.tab_index_of(id) else { continue };
+            if self.focused && tab == self.active {
+                continue;
+            }
+            let title = title.unwrap_or_else(|| self.tab_title(tab));
+            crate::notify::show(&title, &body, Some(self.notify_source(id)));
+        }
+    }
     /// Reads what every pane's agent is doing, once a frame; a pane whose
     /// agent came or went makes room for its header, or gives it back.
     /// Returns the most urgent state in each tab.
@@ -417,6 +561,7 @@ impl App {
         let mut moved = false;
         // Away from the Mac (no Temino window in front): phones get pinged.
         let away = !self.focused;
+        let mut alerts = Vec::new();
         let agents = (0..self.tabs.len())
             .map(|index| {
                 let mut leaves = Vec::new();
@@ -433,12 +578,17 @@ impl App {
                         // Newly waiting or done while you're away from the
                         // Mac: the phones hear of it.
                         if let Some(need @ (AgentState::Waiting | AgentState::Done)) = state {
-                            if away && pane.needs_since.map(|(was, _)| was) != Some(need) {
-                                #[cfg(not(target_os = "haiku"))]
+                            let new = pane.needs_since.map(|(was, _)| was) != Some(need);
+                            if away && new {
                                 crate::relay::notify(
                                     if need == AgentState::Waiting { "waiting" } else { "done" },
                                     index + 1,
                                 );
+                            }
+                            // Out of sight on this computer: the desktop says so.
+                            if !seen && new {
+                                let note = pane.agent_note().filter(|_| need == AgentState::Waiting).map(str::to_owned);
+                                alerts.push((index, pane.id, need, note));
                             }
                         }
                         pane.agent_now = state;
@@ -457,6 +607,10 @@ impl App {
                     .max()
             })
             .collect();
+        for (index, id, need, note) in alerts {
+            let body = if need == AgentState::Waiting { "Waiting for you" } else { "Finished" };
+            crate::notify::show(&self.tab_title(index), note.as_deref().unwrap_or(body), Some(self.notify_source(id)));
+        }
         if moved {
             self.relayout();
         }
@@ -518,8 +672,61 @@ pub(super) fn title_and_summary(reply: &str) -> Option<(String, Option<String>)>
     Some((title, summary))
 }
 
+/// Where the tab at `index` ends up when the one at `from` moves to `to`.
+fn moved_place(index: usize, from: usize, to: usize) -> usize {
+    if index == from {
+        to
+    } else if from < index && index <= to {
+        index - 1
+    } else if to <= index && index < from {
+        index + 1
+    } else {
+        index
+    }
+}
+
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn tabs_keep_their_place_around_one_moved() {
+        use super::moved_place;
+        // A new tab opened last (5) and put after tab 1: 2–4 shift down.
+        let after: Vec<usize> = (0..6).map(|i| moved_place(i, 5, 2)).collect();
+        assert_eq!(after, [0, 1, 3, 4, 5, 2]);
+        // Dragged down from 1 to 3.
+        let after: Vec<usize> = (0..5).map(|i| moved_place(i, 1, 3)).collect();
+        assert_eq!(after, [0, 3, 1, 2, 4]);
+        assert_eq!(moved_place(2, 2, 2), 2);
+    }
+    #[test]
+    fn two_quick_digits_pick_a_two_digit_tab() {
+        use super::{tab_number, DIGIT_WINDOW};
+        use std::time::{Duration, Instant};
+        let t = Instant::now();
+        let soon = t + Duration::from_millis(200);
+        let late = t + DIGIT_WINDOW;
+        assert_eq!(tab_number(None, 1, t, 20), Some(1));
+        assert_eq!(tab_number(None, 0, t, 20), None, "a lone ⌘0 stays the font reset");
+        assert_eq!(tab_number(Some((1, t)), 2, soon, 20), Some(12));
+        assert_eq!(tab_number(Some((1, t)), 0, soon, 20), Some(10));
+        assert_eq!(tab_number(Some((1, t)), 2, late, 20), Some(2), "too slow: just tab 2");
+        assert_eq!(tab_number(Some((1, t)), 2, soon, 11), Some(2), "no tab 12: just tab 2");
+        assert_eq!(tab_number(Some((1, t)), 0, soon, 9), None, "no tab 10: ⌘0 resets the font");
+        assert_eq!(tab_number(Some((12, t)), 3, soon, 20), Some(3));
+        assert_eq!(tab_number(Some((1, t)), 2, soon, 200), Some(12));
+        assert_eq!(tab_number(Some((12, t)), 3, soon, 200), Some(123));
+    }
+    #[test]
+    fn numbers_run_on_through_split_tabs() {
+        use super::numbered_rows;
+        // A split tab, a one-pane tab, another split tab: in the full
+        // sidebar the second group's panes are 4 and 5, not 1 and 2 again.
+        let leaves = [vec![10, 11], vec![20], vec![30, 31]];
+        let rows = numbered_rows(&leaves, true);
+        assert_eq!(rows, [(0, Some(10)), (0, Some(11)), (1, None), (2, Some(30)), (2, Some(31))]);
+        // Compact or across the top, a number per tab.
+        assert_eq!(numbered_rows(&leaves, false), [(0, None), (1, None), (2, None)]);
+    }
     use super::*;
 
     #[test]
@@ -592,5 +799,20 @@ mod tests {
         assert_eq!(idle("soon"), Duration::from_secs(600));
         assert_eq!(idle(""), Duration::from_secs(600));
         std::env::remove_var("TEMINO_RECAP_MINUTES");
+    }
+
+    #[test]
+    fn reads_the_title_and_summary_lines() {
+        let (title, summary) = title_and_summary("Temino tab colors\nTuning the tab palette; PR open.\n").unwrap();
+        assert_eq!(title, "Temino tab colors");
+        assert_eq!(summary.as_deref(), Some("Tuning the tab palette; PR open."));
+        // Labels and numbering the model adds anyway come off.
+        let (title, summary) = title_and_summary("1. Title: \"API logs\"\n\n2. Summary: Tailing the deploy").unwrap();
+        assert_eq!(title, "API logs");
+        assert_eq!(summary.as_deref(), Some("Tailing the deploy"));
+        // One line is a title alone; nothing, or a paragraph, isn't one.
+        assert_eq!(title_and_summary("Haiku VM build"), Some(("Haiku VM build".to_owned(), None)));
+        assert_eq!(title_and_summary("  \n"), None);
+        assert_eq!(title_and_summary(&"word ".repeat(20)), None);
     }
 }

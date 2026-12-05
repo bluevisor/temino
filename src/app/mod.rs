@@ -20,37 +20,44 @@ use crate::picture::Picture;
 use crate::platform::{self, buttons, Cursor, KeyEvent, UiEvent};
 use crate::remote;
 use crate::scene::{Quad, Rect, Scene, LAYER_CONTENT, LAYER_OVERLAY};
-use crate::settings::{self, Action, Field};
+use crate::settings::{self, Action, Field, List};
 use crate::shells::{self, KINDS};
 use crate::text::{Style, TextSystem, UI, UI_BOLD};
-use crate::theme::{self, Color, Palette, Theme, BACKGROUNDS, OPACITIES, SURFACE_LIFT};
+use crate::theme::{self, backgrounds, Color, Mode, Palette, Theme, OPACITIES, SURFACE_LIFT};
 use crate::ui;
 use crate::update::{self, Release};
 use crate::viewer::{self, Viewer};
 use crate::Msg;
 
+mod api;
 mod chrome;
 mod control;
 mod draw;
 mod input;
+mod keys_edit;
 mod layout;
 mod overlays;
+mod pane_drag;
 mod persist;
 mod prefs;
+mod preview;
 mod start;
 mod tabs;
+mod theme_edit;
+mod zen;
 use chrome::*;
 use layout::*;
 pub use overlays::*;
+use pane_drag::HeaderDrag;
 use prefs::*;
 pub use start::*;
 use tabs::*;
 
 /// The terminal font size at zoom 1, which every UI size is designed at.
 const BASE_FONT_SIZE: f32 = 14.0;
-/// The terminal font size at 100%: the window draws a little larger than
-/// its design size.
-const DEFAULT_FONT_SIZE: f32 = 15.4;
+/// The terminal font size at 100%: the design size, so a fresh window
+/// draws at zoom 1 with no fractional-pixel seams.
+const DEFAULT_FONT_SIZE: f32 = 14.0;
 const TAB_BAR_HEIGHT: f32 = 34.0;
 const TAB_MAX_WIDTH: f32 = 220.0;
 const SIDEBAR_WIDTH: f32 = 200.0;
@@ -72,6 +79,10 @@ const AGENT_DONE: u32 = 0x8ccf7e;
 const AGENT_HEADER: f32 = 26.0;
 /// The extended sidebar's line per pane, under each tab's title.
 const SIDEBAR_LINE: f32 = 18.0;
+/// A split tab in the sidebar is a group: its name on a header line, then
+/// a card with a row per pane.
+const GROUP_HEAD: f32 = 22.0;
+const GROUP_ROW: f32 = 34.0;
 /// A sidebar row's line under its title: the pane count and the mark.
 const SIDEBAR_META: f32 = 18.0;
 /// How long the pointer rests on a tab before its folder shows beside it.
@@ -106,22 +117,10 @@ const MENU_ROW: f32 = 26.0;
 
 /// How often a window's state is rebuilt for remotes watching it.
 const REMOTE_EVERY: Duration = Duration::from_millis(150);
-/// A tab's AI title and summary: asked once what its panes do has held
-/// still this long, and at most this often.
-const TITLE_SETTLE: Duration = Duration::from_secs(3);
-const TITLE_EVERY: Duration = Duration::from_secs(20);
-const TITLE_SYSTEM: &str = "You see what is going on in the panes of one terminal tab: their folders, \
-the coding agents and what they were asked, the commands run and the end of their output. Answer with \
-exactly two lines. Line 1: a title for the tab in 2 to 5 words, the way a person would label it \
-(for example: Temino tab colors, API deploy logs, Haiku VM build). Line 2: at most 18 words: the \
-project being worked on, then a colon, then what is being done in this tab and where it stands, naming \
-no person (for example: Temino: fixing the login redirect bug; tests passing, PR not opened yet). The \
-project is the repository or project folder's name, written the way a person would say it; leave it and \
-the colon out only when the work belongs to no project, as in a home folder. Plain text, no labels, no \
-quotes.";
-/// How much of each pane's history a tab's summary is written from, in
-/// all.
-const TITLE_CHARS: usize = 8000;
+/// How often a running app asks again whether its daily update check and
+/// usage ping are due (each still goes out at most once a day): before,
+/// both ran only at launch, so a window left open for days went quiet.
+const DAILY_CHECK_EVERY: Duration = Duration::from_secs(60 * 60);
 /// The colors a tab can be marked with, from its menu: a row of
 /// SWATCHES, then a row of alternates shown while Option is held. Each
 /// alternate is its color's lighter sibling (hue turned 14°, a little
@@ -180,6 +179,9 @@ struct AiTitle {
     /// What the panes are doing now, and since when.
     seen: String,
     seen_at: Option<Instant>,
+    /// Switched to: the title is checked against what the panes are doing
+    /// now, without the usual waits.
+    recheck: bool,
 }
 
 struct Tab {
@@ -273,6 +275,8 @@ struct Rename {
 
 /// How a tab is drawn in the tab list.
 struct TabView {
+    /// The number its row shows, from 0; a group's pane rows count on from it.
+    number: usize,
     title: String,
     panes: usize,
     color: Option<Color>,
@@ -287,6 +291,20 @@ struct TabView {
     /// Its focused pane's folder, in full.
     path: String,
     mark: Option<Mark>,
+    /// A split tab's panes, a row apiece, in the sidebar; empty for a
+    /// one-pane tab and elsewhere.
+    rows: Vec<PaneRow>,
+}
+
+/// One pane's row in a split tab's group in the sidebar.
+struct PaneRow {
+    id: u64,
+    title: String,
+    agent: Option<AgentState>,
+    /// How long ago its unseen finish came in, for the green to pop.
+    done_for: f32,
+    /// In the extended sidebar, the current tab's: what it's doing.
+    line: Option<PaneLine>,
 }
 
 /// One pane's line in the extended sidebar.
@@ -308,6 +326,8 @@ enum Pointer {
     Divider(Divider),
     /// Dragging the sidebar's edge.
     Sidebar,
+    /// Pressed on a pane's header: a click, or a drag that moves the pane.
+    Header(HeaderDrag),
     /// Pressed on a tab: a click, or a drag that moves it in the list.
     Tab {
         index: usize,
@@ -330,12 +350,22 @@ pub struct App {
     active: usize,
     /// The pane focused before this one, for Command+` with nothing waiting.
     last_focus: Option<u64>,
+    /// The pane focused when Settings was switched to, so closing it goes back there.
+    settings_from: Option<u64>,
     strip: TabStrip,
     /// The sidebar's width when not compact, and whether it is compact;
     /// or extended, its rows grown to say what each pane is doing.
     sidebar_width: f32,
     compact: bool,
     extended: bool,
+    /// Zen mode: the current tab alone, framed, and nothing else.
+    zen: bool,
+    /// How far the sidebar's list is scrolled down, and the most it can
+    /// be (from the last frame).
+    sidebar_scroll: f32,
+    sidebar_scroll_max: f32,
+    /// The current tab and the tab count the list last scrolled to show.
+    sidebar_shown: (usize, usize),
     /// Command+B's choice to show or hide the tab list; until then it shows
     /// once there is a second tab. Hidden, tabs still switch by key.
     tab_list: Option<bool>,
@@ -363,6 +393,8 @@ pub struct App {
     /// Per frame: the tab bar's hit areas and the active tab's dividers.
     tab_hits: Vec<(Rect, usize)>,
     close_hits: Vec<(Rect, usize)>,
+    /// The box a tab's new name is typed in, while renaming.
+    rename_field: Rect,
     new_tab_hit: Rect,
     collapse_hit: Rect,
     /// The account button at the sidebar's foot.
@@ -373,10 +405,17 @@ pub struct App {
     /// opens or closes it. And the one under the pointer.
     header_hits: Vec<(Rect, u64)>,
     header_hover: Option<u64>,
+    /// Each link in a pane's header to the local server it runs: where,
+    /// which pane, the address. And the pane whose link is under the pointer.
+    server_hits: Vec<(Rect, u64, String)>,
+    server_hover: Option<u64>,
     menu_hits: Vec<(Rect, MenuAction)>,
     menu_rect: Rect,
     dividers: Vec<Divider>,
     tab_menu: Option<TabMenu>,
+    /// The tab number a ⌘-digit just picked and when: a quick next digit
+    /// extends it (⌘1 ⌘2 → tab 12).
+    tab_digits: Option<(usize, Instant)>,
     renaming: Option<Rename>,
     /// The Settings text field being typed in, its text, and whether
     /// that's all selected.
@@ -401,20 +440,38 @@ pub struct App {
     /// The keys file, as last read.
     bindings: Bindings,
     palette: usize,
-    /// The theme the pointer is over in Settings' theme list, shown for now
-    /// in place of `palette`.
-    previewing: Option<usize>,
+    /// The choice the pointer is over in Settings, shown for now in place
+    /// of the one in use (see `preview`), and whether it failed to load.
+    previewing: Option<settings::Preview>,
+    preview_failed: bool,
+    /// The theme editor, open on a theme of your own: the color it's
+    /// changing, and whether Delete was clicked once already.
+    theme_edit: Option<(theme::Slot, bool)>,
     background: Option<usize>,
+    /// Light or Dark, as picked in Settings; None: each theme's own.
+    mode: Option<Mode>,
+    /// Settings ▸ Keys waiting for the keys to bind this action to.
+    recording: Option<&'static str>,
+    /// The fonts Settings' font list offers (None: the bundled one), as of
+    /// it opening.
+    font_choices: Vec<Option<String>>,
     opacity: usize,
     blur: bool,
     /// Which of KINDS are installed, as of the Settings tab opening.
     installed: [bool; KINDS.len()],
     /// Which of fetch::FETCHES are installed, as of opening Settings.
     fetches_installed: [bool; FETCHES.len()],
+    /// Temino is the system's terminal, as of the Settings tab opening.
+    default_terminal: Option<bool>,
     update: Option<UpdateOffer>,
     /// Per frame: the update pill and card's hit areas, and the card.
     update_hits: Vec<(Rect, UpdateAction)>,
     update_card: Rect,
+    /// When the current foreground minute began (analytics' gauge).
+    active_at: Instant,
+    /// When to see again whether the daily update check and usage ping
+    /// are due.
+    daily_at: Instant,
     /// Phones asking to control this machine (device, name, code), and
     /// where their Allow and Deny buttons are.
     asks: Vec<(String, String, String)>,
@@ -460,14 +517,24 @@ impl App {
         let gpu = Gpu::new()?;
         let mut text = TextSystem::new(BASE_FONT_SIZE);
         text.ligatures = crate::setting("ligatures").as_deref() != Some("off");
+        text.set_leading(load_line_spacing());
+        crate::cursor::load();
+        if let Some(family) = crate::setting("font").filter(|f| !f.is_empty()) {
+            if let Err(error) = text.set_mono(Some(&family)) {
+                crate::store::log(&format!("font {family}: {error}; JetBrains Mono instead"));
+            }
+        }
         crate::trace("app: fonts ready");
         let background = load_background();
         let opacity = load_opacity();
         let themes = theme::library(&themes_dir());
         let palette = crate::setting("theme").and_then(|name| themes.iter().position(|t| t.name == name)).unwrap_or(0);
-        let theme = build_theme(&themes[palette], background, OPACITIES[opacity] as f32 / 100.0);
+        let mode = crate::setting("appearance").and_then(|value| Mode::parse(&value));
+        let shown_mode = mode.unwrap_or_else(|| themes[palette].mode());
+        let theme = build_theme(&themes[palette], background, OPACITIES[opacity] as f32 / 100.0, shown_mode);
         platform::set_background(theme.background.to_rgb8());
-        platform::set_background_menu(&BACKGROUNDS.map(|(name, _)| name), background.unwrap_or(usize::MAX));
+        let names = backgrounds(shown_mode).map(|(name, _)| name);
+        platform::set_background_menu(&names, background.unwrap_or(usize::MAX));
         let shell = shells::default_shell();
         let (shell_names, selected) = shells::menu(&shell);
         platform::set_shell_menu(&shell_names, selected);
@@ -475,12 +542,14 @@ impl App {
             text,
             theme,
             history: History::load(),
+            asked: History::load_asked(),
             commands: Commands::new(),
             sender,
             user_host: user_host(),
             device_name: gpu.device_name.clone(),
             blink_epoch: Instant::now(),
             toast: None,
+            notifications: Vec::new(),
             shell,
             composing: false,
         };
@@ -494,6 +563,7 @@ impl App {
             tabs: Vec::new(),
             active: 0,
             last_focus: None,
+            settings_from: None,
             strip: match std::env::var("TEMINO_TABS").ok().or_else(|| crate::setting("tabs")).as_deref() {
                 Some("top") => TabStrip::Top,
                 _ => TabStrip::Left,
@@ -504,6 +574,10 @@ impl App {
                 .clamp(SIDEBAR_MIN, SIDEBAR_MAX),
             compact: crate::setting("sidebar").as_deref() == Some("compact"),
             extended: crate::setting("sidebar").as_deref() == Some("extended"),
+            zen: crate::setting("zen").as_deref() == Some("on"),
+            sidebar_scroll: 0.0,
+            sidebar_scroll_max: 0.0,
+            sidebar_shown: (usize::MAX, 0),
             tab_list: None,
             next_id: 1,
             window: (width as f32, height as f32),
@@ -521,16 +595,20 @@ impl App {
             pointer: Pointer::Idle,
             tab_hits: Vec::new(),
             close_hits: Vec::new(),
+            rename_field: Rect::default(),
             new_tab_hit: Rect::default(),
             collapse_hit: Rect::default(),
             account_hit: Rect::default(),
             pane_hits: Vec::new(),
             header_hits: Vec::new(),
             header_hover: None,
+            server_hits: Vec::new(),
+            server_hover: None,
             menu_hits: Vec::new(),
             menu_rect: Rect::default(),
             dividers: Vec::new(),
             tab_menu: None,
+            tab_digits: None,
             renaming: None,
             field: None,
             hover_tab: None,
@@ -545,14 +623,22 @@ impl App {
             bindings: Bindings::default(),
             palette,
             previewing: None,
+            preview_failed: false,
+            theme_edit: None,
             background,
+            mode,
+            recording: None,
+            font_choices: Vec::new(),
             opacity,
             blur: crate::setting("blur").as_deref() == Some("on"),
             installed: [false; KINDS.len()],
             fetches_installed: [false; FETCHES.len()],
+            default_terminal: None,
             update: None,
             update_hits: Vec::new(),
             update_card: Rect::default(),
+            active_at: Instant::now(),
+            daily_at: Instant::now() + DAILY_CHECK_EVERY,
             asks: Vec::new(),
             ask_hits: Vec::new(),
             toast_shown: None,
@@ -586,6 +672,8 @@ impl App {
         }
         if app.primary {
             crate::update::check(app.ctx.sender.clone(), false);
+            crate::analytics::bump(crate::analytics::Counter::Launches);
+            crate::analytics::ping();
         }
         crate::trace("app: shell started");
         Ok(app)
@@ -617,7 +705,11 @@ impl App {
     }
 
     fn make_pane(&mut self) -> Result<u64, String> {
-        self.make_pane_in(None)
+        // The split / new-pane path (tabs and restores go through
+        // make_pane_in directly and aren't counted here).
+        let id = self.make_pane_in(None)?;
+        crate::analytics::bump(crate::analytics::Counter::PanesOpened);
+        Ok(id)
     }
 
     fn new_tab(&mut self) -> Result<(), String> {
@@ -627,13 +719,14 @@ impl App {
     /// A new tab in `cwd`, or else the focused pane's directory.
     fn new_tab_in(&mut self, cwd: Option<String>) -> Result<(), String> {
         let id = self.make_pane_in(cwd)?;
+        crate::debug_log!("tab {}: opened, pane {id}", self.tabs.len() + 1);
         // Settings ▸ Shell's fetch greets each new tab.
         if let Some(command) = fetch::command() {
             if let Some(pane) = self.pane(id) {
                 pane.run_when_ready(command);
             }
         }
-        self.tabs.push(Tab {
+        self.open_tab(Tab {
             root: Node::Leaf(id),
             focus: id,
             zoomed: false,
@@ -645,7 +738,7 @@ impl App {
             marked_at: None,
             ai_title: AiTitle::default(),
         });
-        self.switch_tab(self.tabs.len() - 1);
+        crate::analytics::bump(crate::analytics::Counter::TabsOpened);
         self.save_tabs();
         Ok(())
     }
@@ -667,10 +760,12 @@ impl App {
                 if moved {
                     self.save_tabs();
                 }
+                self.show_notifications();
                 self.check_install(id);
                 self.dirty = true;
             }
             Msg::ShellExited(id, code) => {
+                crate::debug_log!("pane {id}: shell exited, code {code}, {} panes", self.panes.len());
                 // With other panes around, `exit` closes this one; the last
                 // one offers a new shell instead.
                 if self.panes.len() > 1 {
@@ -689,6 +784,11 @@ impl App {
             }
             Msg::Viewer(id, event) => self.viewer_event(id, event),
             Msg::Remote(command) => self.remote_command(command),
+            Msg::Api(call) => {
+                let params = crate::json::parse(&call.params).unwrap_or(crate::json::Value::Null);
+                let _ = call.reply.send(self.api(&call.method, &params));
+                self.dirty = true;
+            }
             Msg::Notice(message) => {
                 self.ctx.toast = Some((message, Instant::now() + Duration::from_secs(6)));
                 self.dirty = true;
@@ -718,6 +818,17 @@ impl App {
 
     fn tick(&mut self) {
         let now = Instant::now();
+        // A whole minute of the window in use (analytics' gauge; the
+        // primary window only, and bump itself checks consent).
+        if self.primary && now.duration_since(self.active_at) >= Duration::from_secs(60) {
+            self.active_at = now;
+            crate::analytics::bump(crate::analytics::Counter::ActiveMinutes);
+        }
+        if self.primary && now >= self.daily_at {
+            self.daily_at = now + DAILY_CHECK_EVERY;
+            crate::update::check(self.ctx.sender.clone(), false);
+            crate::analytics::ping();
+        }
         for pane in &mut self.panes {
             if pane.tick(now) {
                 self.dirty = true;
@@ -768,7 +879,8 @@ impl App {
             let menu = std::env::var("TEMINO_MENU_TEST").unwrap_or_default();
             let kind = match menu.as_str() {
                 "account" if self.account_hit.w > 0.0 => {
-                    Some((MenuKind::Account, self.account_hit.x, self.account_hit.y - 6.0))
+                    let (x, y) = self.account_menu_at();
+                    Some((MenuKind::Account, x, y))
                 }
                 "tab" => self.tab_hits.first().map(|(row, _)| (MenuKind::Tab, row.x + 40.0, row.bottom() - 6.0)),
                 "pane" => Some((MenuKind::Pane, self.width * 0.5, self.height * 0.3)),
@@ -808,6 +920,9 @@ impl App {
         times.push(self.type_test.as_ref().map(|(at, _)| *at));
         times.push(self.ctx.toast.as_ref().map(|(_, at)| *at));
         times.push(remote::watched().then_some(self.remote_at));
+        // Idle, the loop sleeps till the next of these: the daily check
+        // has to be one, or a quiet window would never get to it.
+        times.push(self.primary.then_some(self.daily_at));
         times.into_iter().flatten().min()
     }
 
@@ -854,35 +969,12 @@ impl App {
     /// Done with this window: its tabs saved (if it keeps them) and its
     /// shells hung up; the loop then ends.
     fn shut_down(&mut self) {
+        crate::debug_log!("window: shutting down, {} tabs, {} panes", self.tabs.len(), self.panes.len());
         self.save_tabs();
         self.save_sessions();
         for pane in &mut self.panes {
             pane.hangup();
         }
         self.quitting = true;
-    }
-
-    // ---- events -------------------------------------------------------
-
-    // ---- drawing ------------------------------------------------------
-}
-
-#[cfg(test)]
-mod tests {
-    use super::title_and_summary;
-
-    #[test]
-    fn reads_the_title_and_summary_lines() {
-        let (title, summary) = title_and_summary("Temino tab colors\nTuning the tab palette; PR open.\n").unwrap();
-        assert_eq!(title, "Temino tab colors");
-        assert_eq!(summary.as_deref(), Some("Tuning the tab palette; PR open."));
-        // Labels and numbering the model adds anyway come off.
-        let (title, summary) = title_and_summary("1. Title: \"API logs\"\n\n2. Summary: Tailing the deploy").unwrap();
-        assert_eq!(title, "API logs");
-        assert_eq!(summary.as_deref(), Some("Tailing the deploy"));
-        // One line is a title alone; nothing, or a paragraph, isn't one.
-        assert_eq!(title_and_summary("Haiku VM build"), Some(("Haiku VM build".to_owned(), None)));
-        assert_eq!(title_and_summary("  \n"), None);
-        assert_eq!(title_and_summary(&"word ".repeat(20)), None);
     }
 }

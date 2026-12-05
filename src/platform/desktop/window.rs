@@ -305,6 +305,7 @@ impl Handler {
             }
         }
         crate::trace(&format!("window {no}: opened"));
+        crate::debug_log!("window {no}: opened");
         SENDERS.locked().push((no, sender.clone()));
         win.send_size();
         self.windows.push(win);
@@ -335,6 +336,7 @@ impl Handler {
         drop(win);
         WINDOWS.store(self.windows.len(), Ordering::Release);
         crate::trace(&format!("window {no}: closed, {} left", self.windows.len()));
+        crate::debug_log!("window {no}: closed, {} left", self.windows.len());
         let Some(next) = self.windows.first() else {
             event_loop.exit();
             return;
@@ -361,6 +363,22 @@ impl ApplicationHandler<(u32, Request)> for Handler {
             Request::Present => {
                 if let Some(win) = self.win(no) {
                     win.draw();
+                }
+            }
+            Request::Zen(_on, _margin) =>
+            {
+                #[cfg(target_os = "macos")]
+                if let Some(win) = self.win(no) {
+                    use winit::raw_window_handle::{HasWindowHandle, RawWindowHandle};
+                    if let Ok(RawWindowHandle::AppKit(handle)) = win.window.window_handle().map(|h| h.as_raw()) {
+                        unsafe { temino_zen(handle.ns_view.as_ptr(), _on, _margin as f64) };
+                    }
+                }
+            }
+            Request::Raise => {
+                if let Some(win) = self.win(no) {
+                    win.window.set_minimized(false);
+                    win.window.focus_window();
                 }
             }
             Request::Title(title) => {
@@ -466,7 +484,10 @@ impl ApplicationHandler<(u32, Request)> for Handler {
         let primary = self.primary;
         let Some(win) = self.windows.iter_mut().find(|win| win.window.id() == id) else { return };
         match event {
-            WindowEvent::CloseRequested => win.send(UiEvent::Close),
+            WindowEvent::CloseRequested => {
+                crate::debug_log!("window {}: close asked for", win.no);
+                win.send(UiEvent::Close)
+            }
             WindowEvent::Resized(_) => {
                 win.send_size();
                 if win.no == primary {
@@ -479,11 +500,13 @@ impl ApplicationHandler<(u32, Request)> for Handler {
                 }
             }
             WindowEvent::ScaleFactorChanged { scale_factor, .. } => {
+                crate::debug_log!("window {}: scale {} to {scale_factor}", win.no, win.scale);
                 win.scale = scale_factor;
                 win.send_size();
             }
             WindowEvent::RedrawRequested => win.draw(),
             WindowEvent::Focused(focused) => {
+                crate::debug_log!("window {}: {}", win.no, if focused { "in front" } else { "behind" });
                 if focused {
                     // Menu picks go to the window in front.
                     *MENU_SENDER.locked() = Some(win.sender.clone());

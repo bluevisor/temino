@@ -18,7 +18,9 @@ impl App {
     /// The open menu, fading in as it settles into place: down from the
     /// click, or up from the account button.
     pub(super) fn draw_tab_menu(&mut self) {
-        let Some((opened, up)) = self.tab_menu.as_ref().map(|menu| (menu.opened, menu.kind == MenuKind::Account))
+        let account_up = !self.account_menu_down();
+        let Some((opened, up)) =
+            self.tab_menu.as_ref().map(|menu| (menu.opened, menu.kind == MenuKind::Account && account_up))
         else {
             self.menu_hits.clear();
             self.menu_rect = Rect::default();
@@ -131,21 +133,37 @@ impl App {
         *menu_rect = rect;
     }
     /// The focused pane's menu: Copy, Paste, Clear, the splits, Close.
-    /// The account menu, opening up from its button: who's signed in (to
+    /// Whether the account menu drops down from its button (in the title
+    /// bar) rather than rising from it (at the sidebar's foot).
+    pub(super) fn account_menu_down(&self) -> bool {
+        self.account_hit.y < self.top()
+    }
+    /// Where the account menu opens: under its button in the title bar,
+    /// its right edge with the button's; over it at the sidebar's foot.
+    pub(super) fn account_menu_at(&self) -> (f32, f32) {
+        let hit = self.account_hit;
+        if self.account_menu_down() {
+            (hit.right() - MENU_WIDTH, hit.bottom() + 6.0)
+        } else {
+            (hit.x, hit.y - 6.0)
+        }
+    }
+    /// The account menu, opening from its button: who's signed in (to
     /// Settings ▸ Remote Control), Settings, and signing in or out.
     pub(super) fn draw_account_menu(&mut self) {
+        let down = self.account_menu_down();
         let Some(menu) = &self.tab_menu else { return };
         let who = account_info();
-        let remote = cfg!(not(target_os = "haiku"));
         let profile = 46.0;
         let mut h = 12.0 + MENU_ROW;
         if who.is_some() {
-            h += profile + 9.0 + 9.0 + MENU_ROW;
-        } else if remote {
+            // The profile row and the gap under it, two dividers, Sign Out.
+            h += profile + 4.0 + 9.0 + 9.0 + MENU_ROW;
+        } else {
             h += MENU_ROW;
         }
         let x = menu.x.min(self.width - MENU_WIDTH - 8.0).max(4.0);
-        let y = (menu.y - h).max(4.0);
+        let y = if down { menu.y.min(self.height - h - 8.0).max(4.0) } else { (menu.y - h).max(4.0) };
         let rect = Rect::new(x, y, MENU_WIDTH, h);
         let (mx, my) = self.mouse;
         let Self { scene, ctx, menu_hits, menu_rect, .. } = self;
@@ -188,7 +206,7 @@ impl App {
             row_y += profile + 4.0;
             divider(scene, row_y);
             row_y += 9.0;
-        } else if remote {
+        } else {
             item(scene, text, menu_hits, "Sign In…", "", MenuAction::SignIn, row_y);
             row_y += MENU_ROW;
         }
@@ -205,20 +223,19 @@ impl App {
     pub(super) fn draw_pane_menu(&mut self) {
         let Some(menu) = &self.tab_menu else { return };
         let cmd = platform::shortcut;
-        let rows: [(&str, String, MenuAction); 7] = [
+        let mut rows: Vec<(&str, String, MenuAction)> = vec![
             ("Copy", cmd("C"), MenuAction::Copy),
             ("Paste", cmd("V"), MenuAction::Paste),
             ("Clear", cmd("K"), MenuAction::Clear),
             ("Split Right", cmd("D"), MenuAction::SplitRight),
             ("Split Down", cmd("E"), MenuAction::SplitDown),
-            // The built-in browser is macOS's (platform::VIEWERS).
-            (
-                "Open Browser Pane",
-                if platform::VIEWERS { "⌥⌘B".to_owned() } else { String::new() },
-                MenuAction::BrowserPane,
-            ),
-            ("Close Pane", cmd("W"), MenuAction::ClosePane),
         ];
+        // The built-in browser is macOS's (platform::VIEWERS); elsewhere
+        // there's nothing to open.
+        if platform::VIEWERS {
+            rows.push(("Open Browser Pane", "⌥⌘B".to_owned(), MenuAction::BrowserPane));
+        }
+        rows.push(("Close Pane", cmd("W"), MenuAction::ClosePane));
         let h = rows.len() as f32 * MENU_ROW + 12.0 + 2.0 * 9.0;
         let x = menu.x.min(self.width - MENU_WIDTH - 8.0).max(4.0);
         let y = menu.y.min(self.height - h - 8.0).max(4.0);
@@ -231,8 +248,10 @@ impl App {
         scene.quad(Quad::new(rect, theme.raised).radius(8.0).border(1.0, theme.divider));
         let ascent = text.ui_ascent(12.0);
         let mut row_y = y + 6.0;
+        let rows_len = rows.len();
         for (i, (label, shortcut, action)) in rows.into_iter().enumerate() {
-            if i == 3 || i == 6 {
+            // Dividers before the splits and before Close Pane.
+            if i == 3 || i == rows_len - 1 {
                 scene.fill(Rect::new(x + 10.0, row_y + 4.0, MENU_WIDTH - 20.0, 1.0), theme.divider);
                 row_y += 9.0;
             }
@@ -484,7 +503,6 @@ impl App {
 /// Who's signed in to Remote Control here: their first name, and their
 /// photo where the sign-in gave one (Google's does, Apple's doesn't).
 pub(super) fn account_info() -> Option<(String, Option<String>)> {
-    #[cfg(not(target_os = "haiku"))]
     if crate::relay::signed_in() {
         let name = crate::setting("account_name").filter(|n| !n.is_empty()).unwrap_or_else(|| "Signed in".to_owned());
         let picture = crate::setting("account_picture").filter(|p| p.starts_with("https://"));
@@ -517,13 +535,7 @@ pub(super) fn draw_account_face(
         scene.quad(Quad::new(body, theme.text_faint).radius(size * 0.13));
         return;
     };
-    #[cfg(not(target_os = "haiku"))]
     let photo = picture.as_deref().and_then(crate::avatar::get);
-    #[cfg(target_os = "haiku")]
-    let photo: Option<Arc<Picture>> = {
-        let _ = picture;
-        None
-    };
     match photo {
         Some(photo) => text.draw_picture(scene, &photo, rect),
         None => {
@@ -552,10 +564,7 @@ pub fn draw_people(scene: &mut Scene, text: &mut TextSystem, theme: &Theme, rect
         scene.shadow(pill, theme.shadow(0.3), pill.h / 2.0, 6.0);
         scene.quad(Quad::new(pill, theme.raised).radius(pill.h / 2.0).border(1.0, theme.accent));
         let face = Rect::new(pill.x + pad, pill.y + pad, avatar, avatar);
-        #[cfg(not(target_os = "haiku"))]
         let photo = who.picture.as_deref().and_then(crate::avatar::get);
-        #[cfg(target_os = "haiku")]
-        let photo: Option<std::sync::Arc<crate::picture::Picture>> = None;
         match photo {
             Some(photo) => text.draw_picture(scene, &photo, face),
             None => {

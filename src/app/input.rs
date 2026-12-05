@@ -9,11 +9,16 @@ impl App {
                 self.key(key);
             }
             UiEvent::Resize { width, height, scale } => {
+                if (width as f32, height as f32) != self.window || scale != self.scale {
+                    crate::debug_log!("window: {width}x{height} at {scale}x");
+                }
                 self.window = (width as f32, height as f32);
                 self.scale = scale;
                 self.set_zoom(self.zoom, false);
             }
             UiEvent::Modifiers(mods) => self.modifiers_changed(mods),
+            // Every event draws a frame; this one asks for nothing else.
+            UiEvent::Redraw => {}
             UiEvent::Focus(focused) => {
                 let now = Instant::now();
                 self.focused = focused;
@@ -72,7 +77,9 @@ impl App {
             UiEvent::Shell(index) => self.set_shell(index),
             UiEvent::Wheel { dy, x, y, precise, .. } => {
                 let (x, y) = (x / self.zoom, y / self.zoom);
-                if let Some((SETTINGS, _)) = self.pane_at(x, y) {
+                if self.strip == TabStrip::Left && self.tab_area().contains(x, y) {
+                    self.scroll_sidebar(dy * if precise { 48.0 } else { SIDEBAR_ROW });
+                } else if let Some((SETTINGS, _)) = self.pane_at(x, y) {
                     self.settings.wheel(dy, x, y);
                 } else if let Some((id, rect)) = self.pane_at(x, y) {
                     let Self { panes, ctx, .. } = self;
@@ -90,6 +97,10 @@ impl App {
     }
     /// A key: the keys file's binding for it, else the default.
     pub(super) fn key(&mut self, key: KeyEvent) {
+        // Settings ▸ Keys waiting for keys takes them, shortcuts and all.
+        if self.record_key(&key) {
+            return;
+        }
         if self.renaming.is_none() && self.field.is_none() {
             if self.bindings.refresh() && !self.bindings.errors.is_empty() {
                 let errors = &self.bindings.errors;
@@ -147,8 +158,7 @@ impl App {
             return;
         }
         if key.named == Some(Named::Escape) {
-            if self.settings.themes_open {
-                self.settings.themes_open = false;
+            if self.settings.open.take().is_some() {
                 self.dirty = true;
                 return;
             }
@@ -198,6 +208,10 @@ impl App {
                 }
                 (Some(Named::Down), _) if key.option() => {
                     self.focus_toward(0.0, 1.0);
+                    true
+                }
+                (Some(Named::Enter), _) if key.shift() => {
+                    self.toggle_zen();
                     true
                 }
                 (Some(Named::Enter), _) => {
@@ -263,6 +277,10 @@ impl App {
                     self.toggle_tab_list();
                     true
                 }
+                (_, Some('\\')) => {
+                    self.toggle_compact();
+                    true
+                }
                 (_, Some('d')) => {
                     self.split(Axis::Row, false);
                     true
@@ -312,10 +330,7 @@ impl App {
                     self.jump_to_needs(key.shift());
                     true
                 }
-                (_, Some(c @ '1'..='9')) => {
-                    self.switch_tab(c as usize - '1' as usize);
-                    true
-                }
+                (_, Some(c @ '0'..='9')) if self.tab_digit(c as usize - '0' as usize) => true,
                 (_, Some('=' | '+')) => {
                     self.step_font_size(1.0);
                     true
@@ -352,12 +367,27 @@ impl App {
         if !on_field {
             self.finish_field();
         }
-        // A click off the theme list closes it, and does nothing else.
-        if self.settings.themes_open {
-            let on_list = matches!(self.pane_at(x, y), Some((SETTINGS, _)))
-                && matches!(self.settings.action_at(x, y), Some(Action::PickTheme(_) | Action::ThemeList));
+        // So does a click off the box a tab's name is typed in, keeping
+        // the name, whatever else the click then does.
+        let on_rename = self.renaming.is_some() && self.rename_field.contains(x, y);
+        if !on_rename {
+            self.finish_rename();
+        }
+        let in_settings = matches!(self.pane_at(x, y), Some((SETTINGS, _)));
+        let action = if in_settings { self.settings.action_at(x, y) } else { None };
+        // A click anywhere but a shortcut stops waiting for keys.
+        if self.recording.is_some() && !matches!(action, Some(Action::RecordKey(_))) {
+            self.recording = None;
+            self.dirty = true;
+        }
+        // A click off the open list closes it, and does nothing else.
+        if self.settings.open.is_some() {
+            let on_list = matches!(
+                action,
+                Some(Action::PickTheme(_) | Action::PickFont(_) | Action::List(_) | Action::Customize)
+            );
             if !on_list {
-                self.settings.themes_open = false;
+                self.settings.open = None;
                 self.dirty = true;
                 return;
             }
@@ -372,9 +402,7 @@ impl App {
             return;
         }
         if let Some((_, device, allow)) = self.ask_hits.iter().find(|(r, _, _)| r.contains(x, y)).cloned() {
-            #[cfg(not(target_os = "haiku"))]
             crate::relay::decide(&device, allow);
-            let _ = allow;
             self.asks.retain(|(d, _, _)| *d != device);
             self.dirty = true;
             return;
@@ -390,26 +418,38 @@ impl App {
         if let Some(offer) = self.update.as_mut().filter(|offer| offer.open && !offer.installing) {
             offer.open = false;
         }
-        let on_renamed = self
-            .renaming
-            .as_ref()
-            .is_some_and(|rename| self.tab_hits.iter().any(|(r, i)| *i == rename.tab && r.contains(x, y)));
-        if !on_renamed {
-            self.finish_rename();
+        // The sidebar's collapse button and the account button: in the
+        // title bar on macOS, else at the sidebar's foot.
+        if self.collapse_hit.contains(x, y) {
+            self.set_compact(!self.compact);
+            return;
+        }
+        if self.account_hit.contains(x, y) {
+            let (x, y) = self.account_menu_at();
+            self.tab_menu = Some(TabMenu { tab: self.active, x, y, kind: MenuKind::Account, opened: Instant::now() });
+            self.dirty = true;
+            return;
         }
         if self.sidebar_edge().contains(x, y) {
             self.pointer = Pointer::Sidebar;
             return;
         }
-        if let Some(&(_, id)) = self.header_hits.iter().find(|(r, _)| r.contains(x, y)) {
-            // An agent's header, or its extension: open or close it, and go
-            // to that pane.
-            if let Some(pane) = self.panes.iter_mut().find(|pane| pane.id == id) {
-                pane.header_open = !pane.header_open;
-            }
+        if let Some((_, id, url)) = self.server_hits.iter().find(|(r, _, _)| r.contains(x, y)).cloned() {
+            // The link to a local server a pane runs: open it beside it.
+            self.open_link(id, url);
+            self.dirty = true;
+            return;
+        }
+        // A pane's header goes to that pane; dragged, it moves the pane
+        // (see pane_drag). An agent's header, or its extension, clicked,
+        // opens or closes.
+        let agent = self.header_hits.iter().find(|(r, _)| r.contains(x, y)).map(|&(_, id)| id);
+        if let Some(id) = agent.or_else(|| self.header_bar_at(x, y)) {
             if self.focused_id() != Some(id) {
                 self.set_focus(id);
             }
+            let drag = HeaderDrag { id, from: (x, y), dragging: false, toggles: agent.is_some(), target: None };
+            self.pointer = Pointer::Header(drag);
             self.dirty = true;
             return;
         }
@@ -436,22 +476,6 @@ impl App {
             return;
         }
         if self.tab_area().contains(x, y) {
-            if self.collapse_hit.contains(x, y) {
-                self.set_compact(!self.compact);
-                return;
-            }
-            if self.account_hit.contains(x, y) {
-                let hit = self.account_hit;
-                self.tab_menu = Some(TabMenu {
-                    tab: self.active,
-                    x: hit.x,
-                    y: hit.y - 6.0,
-                    kind: MenuKind::Account,
-                    opened: Instant::now(),
-                });
-                self.dirty = true;
-                return;
-            }
             if let Some(&(_, index)) = self.close_hits.iter().find(|(r, _)| r.contains(x, y)) {
                 self.close_tab(index);
             } else if let Some(&(_, index)) = self.tab_hits.iter().find(|(r, _)| r.contains(x, y)) {
@@ -460,9 +484,9 @@ impl App {
                     self.open_tab_menu(index, x, y + 2.0);
                 } else if pressed & buttons::TERTIARY != 0 {
                     self.close_tab(index);
-                } else if clicks == 2 && !on_renamed {
+                } else if clicks == 2 && !on_rename {
                     self.start_rename(index);
-                } else if !on_renamed {
+                } else if !on_rename {
                     self.switch_tab(index);
                     self.pointer = Pointer::Tab { index, x, y, dragging: false };
                 }
@@ -474,6 +498,14 @@ impl App {
             return;
         }
         if let Some(divider) = self.dividers.iter().find(|d| d.grab_area().contains(x, y)) {
+            // A double click gives the panes it sits between the same room:
+            // two panes meet in the middle, three in a row get a third each.
+            if clicks >= 2 {
+                let path = divider.path.clone();
+                self.tabs[self.active].root.even_out(&path);
+                self.relayout();
+                return;
+            }
             self.pointer = Pointer::Divider(divider.clone());
             return;
         }
@@ -530,9 +562,20 @@ impl App {
         self.save_tabs();
     }
     pub(super) fn mouse_moved(&mut self, x: f32, y: f32, pressed: i32) {
+        let edge_hover = |px, py| {
+            self.sidebar_edge().contains(px, py)
+                || self.dividers.iter().any(|d| d.grab_area().contains(px, py))
+                || self.collapse_hit.contains(px, py)
+                || self.account_hit.contains(px, py)
+        };
+        if edge_hover(self.mouse.0, self.mouse.1) || edge_hover(x, y) {
+            self.dirty = true;
+        }
         self.mouse = (x, y);
-        if self.settings.themes_open {
-            // The theme under the pointer previews (see `preview_theme`).
+        // A choice under the pointer previews, and one left stops (see `preview`).
+        let previewable = matches!(self.pane_at(x, y), Some((SETTINGS, _)))
+            && self.settings.action_at(x, y).and_then(|a| settings::Preview::of(a, self.settings.open)).is_some();
+        if previewable || self.previewing.is_some() || self.settings.open.is_some() {
             self.dirty = true;
         }
         if !self.update_hits.is_empty() {
@@ -559,6 +602,13 @@ impl App {
                 self.pointer = Pointer::Tab { index, x: x0, y: y0, dragging };
                 return;
             }
+        }
+        if matches!(self.pointer, Pointer::Header(_)) {
+            if pressed != 0 {
+                self.header_dragged(x, y);
+                return;
+            }
+            self.pointer = Pointer::Idle;
         }
         let hover = self.tab_hits.iter().find(|(r, _)| r.contains(x, y)).map(|&(_, index)| index);
         if hover != self.hover_tab {
@@ -628,6 +678,15 @@ impl App {
             self.set_cursor(cursor);
             return;
         }
+        let server = self.server_hits.iter().find(|(r, _, _)| r.contains(x, y)).map(|&(_, id, _)| id);
+        if server != self.server_hover {
+            self.server_hover = server;
+            self.dirty = true;
+        }
+        if server.is_some() {
+            self.set_cursor(Cursor::Link);
+            return;
+        }
         let header = self.header_hits.iter().find(|(r, _)| r.contains(x, y)).map(|&(_, id)| id);
         if header != self.header_hover {
             // The header's toggle lights up under the pointer.
@@ -651,6 +710,16 @@ impl App {
             self.set_cursor(cursor);
         }
     }
+    /// Scrolls the sidebar's list `dy` points down (up when negative).
+    fn scroll_sidebar(&mut self, dy: f32) {
+        let scroll = (self.sidebar_scroll + dy).clamp(0.0, self.sidebar_scroll_max);
+        if scroll != self.sidebar_scroll {
+            self.sidebar_scroll = scroll;
+            // The row under the pointer is a different one now.
+            self.hover_tab = None;
+            self.dirty = true;
+        }
+    }
     pub(super) fn mouse_up(&mut self, x: f32, y: f32) {
         let pointer = std::mem::replace(&mut self.pointer, Pointer::Idle);
         if matches!(pointer, Pointer::Tab { dragging: true, .. } | Pointer::Divider(_)) {
@@ -659,6 +728,10 @@ impl App {
         if matches!(pointer, Pointer::Sidebar) {
             self.save_sidebar();
         }
+        let pointer = match pointer {
+            Pointer::Header(drag) => return self.header_released(drag),
+            pointer => pointer,
+        };
         if let Pointer::Pane(id) = pointer {
             let Self { panes, ctx, .. } = self;
             let mut link = None;

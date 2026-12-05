@@ -1,10 +1,7 @@
 use super::*;
 
-/// A tab's background, in the sidebar or the strip: a tab with a color is
-/// tinted with it all over, lightly, with the color whole in a rail down
-/// its leading edge; the current tab is raised and drawn round with
-/// a clear border, in its color if it has one. Any other tab lifts a
-/// little under the pointer.
+/// A quiet tinted surface and a leading rail identify each tab. Selection
+/// raises the surface without adding another competing outline.
 pub(super) fn draw_tab_background(
     scene: &mut Scene,
     theme: &Theme,
@@ -14,23 +11,18 @@ pub(super) fn draw_tab_background(
     dragged: bool,
     hovered: bool,
 ) {
-    let (fill, border) = match (color, current) {
-        (Some(color), true) => (theme.raised.mix(color, 0.12), color.mix(theme.text, 0.15)),
-        (Some(color), false) => (color.alpha(if hovered || dragged { 0.17 } else { 0.1 }), Color::TRANSPARENT),
-        (None, true) => (theme.raised.mix(theme.text, 0.06), theme.text_dim),
-        (None, false) if hovered || dragged => (theme.panel(HOVER_LIFT), Color::TRANSPARENT),
+    let fill = match (color, current) {
+        (Some(color), true) => theme.raised.mix(color, 0.10),
+        (Some(color), false) => color.alpha(if hovered || dragged { 0.10 } else { 0.045 }),
+        (None, true) => theme.raised.mix(theme.text, 0.04),
+        (None, false) if hovered || dragged => theme.panel(HOVER_LIFT),
         (None, false) => return,
     };
     let fill = if dragged { fill.mix(theme.text, 0.06) } else { fill };
-    let width = if current { 1.5 } else { 1.0 };
-    scene.quad(Quad::new(rect, fill).radius(6.0).border(width, border));
-    // The color itself, whole, in a rail down the leading edge: the tint
-    // alone turns muddy on a dark background.
-    if let Some(color) = color {
-        // Inset as on a one-line row, however tall: under a row grown by
-        // its pane lines the rail runs the whole height, not a short dash.
-        let inset = (rect.h * 0.22).round().min(9.0);
-        scene.quad(Quad::new(Rect::new(rect.x + 3.0, rect.y + inset, 3.0, rect.h - 2.0 * inset), color).radius(1.5));
+    scene.quad(Quad::new(rect, fill).radius(6.0));
+    if let Some(rail) = color.or(current.then_some(theme.accent)) {
+        let inset = 9.0_f32.min(rect.h / 4.0);
+        scene.quad(Quad::new(Rect::new(rect.x + 3.0, rect.y + inset, 3.0, rect.h - 2.0 * inset), rail).radius(1.5));
     }
 }
 
@@ -43,10 +35,10 @@ pub(super) fn draw_sidebar_icon(scene: &mut Scene, button: Rect, color: Color) {
     scene.fill(Rect::new(frame.x + 5.0, frame.y + 1.0, 1.25, h - 2.0), color);
 }
 
-/// A tab's number in a circle `size` across, ringed and colored by what its
-/// agent is doing: a faint ring at rest, a turning dot while it works, amber
+/// A tab's number in a slot `size` across, marked by what its agent is
+/// doing: a plain number at rest, a turning dot while it works, amber
 /// while it waits on you, green when it finished a turn you haven't seen.
-/// Past 9 there is no number, only the circle. `t` drives the motion.
+/// Multiple digits shrink to fit the number slot. `t` drives the motion.
 #[allow(clippy::too_many_arguments)]
 pub(super) fn draw_tab_number(
     scene: &mut Scene,
@@ -66,10 +58,7 @@ pub(super) fn draw_tab_number(
     let pulse = 0.5 + 0.5 * (t * std::f32::consts::TAU / 1.4).sin();
     let color = match agent {
         None => theme.text_faint,
-        Some(AgentState::Idle) => {
-            scene.quad(Quad::new(circle, clear).radius(r).border(1.0, theme.text_faint.alpha(0.7)));
-            theme.text_dim
-        }
+        Some(AgentState::Idle) => theme.text_faint,
         Some(AgentState::Running) => {
             scene.quad(Quad::new(circle, theme.accent.alpha(0.12)).radius(r).border(1.5, theme.accent.alpha(0.3)));
             let angle = t * std::f32::consts::TAU / 1.1;
@@ -89,15 +78,17 @@ pub(super) fn draw_tab_number(
             ink
         }
     };
-    if index < 9 {
-        let label = format!("{}", index + 1);
-        let font = (size * 0.5 + 2.0).round();
-        let w = text.measure(&label, UI, font);
-        let baseline = (cy + text.ui_ascent(font) * 0.36).round();
-        text.draw_text(scene, &label, cx - w / 2.0, baseline, UI, font, color);
-    } else if agent.is_some() {
-        scene.quad(Quad::new(Rect::new(cx - 2.0, cy - 2.0, 4.0, 4.0), color).radius(2.0));
-    }
+    // Every tab gets its number; two or more digits shrink to fit the circle.
+    let label = format!("{}", index + 1);
+    let shrink = match label.len() {
+        1 => 0.0,
+        2 => 1.0,
+        _ => 3.0,
+    };
+    let font = (size * 0.5 + 2.0 - shrink).round();
+    let w = text.measure(&label, UI, font);
+    let baseline = (cy + text.ui_ascent(font) * 0.36).round();
+    text.draw_text(scene, &label, cx - w / 2.0, baseline, UI, font, color);
 }
 
 /// A finished turn you haven't seen: the green badge springs in, flashes
@@ -145,7 +136,7 @@ pub(super) fn draw_done_pop(scene: &mut Scene, circle: Rect, age: f32) {
 pub(super) fn agent_color(theme: &Theme, state: AgentState, t: f32) -> Color {
     let pulse = 0.5 + 0.5 * (t * std::f32::consts::TAU / 1.4).sin();
     match state {
-        AgentState::Idle => theme.text_faint,
+        AgentState::Idle => theme.text_faint.alpha(0.65),
         AgentState::Running => theme.accent.alpha(0.55 + 0.45 * pulse),
         AgentState::Waiting => Color::hex(AGENT_WAITING).alpha(0.7 + 0.3 * pulse),
         AgentState::Done => Color::hex(AGENT_DONE),
@@ -297,7 +288,7 @@ pub(super) enum Lit {
     /// It is, and it's the tab's only pane: there's nothing to tell it
     /// from, so it only keeps a thin line.
     Soft,
-    /// It is, among several: a tinted ground over a bright line.
+    /// It is, among several: a subtle tint over a bright hairline.
     Full,
 }
 
@@ -305,24 +296,23 @@ pub(super) enum Lit {
 /// one of several.
 fn header_ground(theme: &Theme, ground: Color, focus: Lit) -> Color {
     if focus == Lit::Full {
-        ground.mix(theme.accent, 0.14)
+        ground.mix(theme.accent, 0.035)
     } else {
         ground
     }
 }
 
-/// The edge under a header at `bottom`: a hairline; while its pane is
-/// focused, a line in `lit`, 2 points among several panes and a thin, dimmer
-/// one alone.
+/// The edge under a header at `bottom`: a hairline, brighter in `lit`
+/// while its pane is focused among several, and dimmer when alone.
 fn draw_header_edge(scene: &mut Scene, theme: &Theme, bar: Rect, bottom: f32, focus: Lit, lit: Color) {
     match focus {
-        Lit::Full => scene.fill(Rect::new(bar.x, bottom - 2.0, bar.w, 2.0), lit),
+        Lit::Full => scene.fill(Rect::new(bar.x, bottom - 1.0, bar.w, 1.0), lit),
         Lit::Soft => scene.fill(Rect::new(bar.x, bottom - 1.0, bar.w, 1.0), theme.divider.mix(lit, 0.55)),
         Lit::Off => scene.fill(Rect::new(bar.x, bottom - 1.0, bar.w, 1.0), theme.divider),
     }
 }
 
-/// The bar over an agent's pane. Left: the agent's mark and name, then a
+/// The bar over an agent's pane. Left: the agent's mark and folder, then a
 /// dot and what it's doing, with the turn's clock; then your last prompt.
 /// Right: its subagents, the prompts queued behind this turn, its
 /// session's name and how long it has run, and the toggle that extends it
@@ -353,37 +343,39 @@ pub(super) fn draw_agent_header(
     let font = 12.0;
     let baseline = (bar.y + bar.h / 2.0 + text.ui_ascent(font) * 0.36).round();
     let cy = bar.y + bar.h / 2.0;
-    let mut x = bar.x + 10.0;
-    if let Some(program) = info.program {
-        let (name, brand) = agent::agent_brand(program);
-        x = draw_agent_icon(scene, text, program, Color::hex(brand), theme.text, x, cy) + 6.0;
-        text.draw_text(scene, name, x, baseline, UI_BOLD, font, theme.text);
-        x += text.measure(name, UI_BOLD, font) + 12.0;
-        scene.fill(Rect::new(x, cy - 7.0, 1.0, 14.0), theme.divider);
-        x += 12.0;
-    }
-    scene.quad(Quad::new(Rect::new(x, cy - 4.0, 8.0, 8.0), color).radius(4.0));
-    x += 16.0;
-    let summary = agent_summary(info);
-    let ink = match info.state {
-        AgentState::Waiting => Color::hex(AGENT_WAITING),
-        AgentState::Done => Color::hex(AGENT_DONE),
-        _ => theme.text,
-    };
-    text.draw_text(scene, &summary, x, baseline, UI_BOLD, font, ink);
-    x += text.measure(&summary, UI_BOLD, font) + 14.0;
-    // The folder it works in, kept to a third of the bar.
-    if !info.cwd.is_empty() {
-        let path = text.elide(&ui::short_path(&info.cwd), UI, font, (bar.w / 3.0).max(0.0));
-        text.draw_text(scene, &path, x, baseline, UI, font, theme.text_dim);
-        x += text.measure(&path, UI, font) + 14.0;
-    }
-    // The toggle at the right end: a triangle pointing the way it goes.
+    // Reserve the toggle and clock first; other fields yield before these.
     let toggle = if hover { theme.text } else { theme.text_faint };
     draw_triangle(scene, bar.right() - 16.0, cy, if info.open { -1.0 } else { 1.0 }, toggle);
-    // The right side, laid out from the edge in: the subagents whenever
-    // they fit, the rest only while the prompt keeps some room.
-    let mut right = bar.right() - 32.0;
+    let mut right = (bar.right() - 32.0).max(bar.x);
+    let uptime = format!("up {}", ui::short_duration(info.uptime));
+    if bar.w >= 320.0 {
+        let w = text.measure(&uptime, UI, 11.0);
+        text.draw_text(scene, &uptime, right - w, baseline, UI, 11.0, theme.text_faint);
+        right -= w + 16.0;
+    }
+    let mut x = bar.x + 12.0;
+    scene.push_clip(Rect::new(x, bar.y, (right - x).max(0.0), bar.h));
+    if let Some(program) = info.program {
+        let (_, brand) = agent::agent_brand(program);
+        x = draw_agent_icon(scene, text, program, Color::hex(brand), theme.text, x, cy) + 8.0;
+    }
+    let summary = agent_summary(info);
+    let status_w = text.measure(&summary, UI, font) + 28.0;
+    let identity = if info.cwd.is_empty() {
+        info.program.map(|program| agent::agent_brand(program).0).unwrap_or("Terminal").to_owned()
+    } else {
+        ui::short_path(&info.cwd)
+    };
+    let identity_room = (right - x - status_w).max(0.0).min(bar.w * 0.36);
+    let shown = text.elide(&identity, UI_BOLD, font, identity_room);
+    text.draw_text(scene, &shown, x, baseline, UI_BOLD, font, theme.text);
+    x += text.measure(&shown, UI_BOLD, font) + 16.0;
+    scene.quad(Quad::new(Rect::new(x, cy - 3.0, 6.0, 6.0), color).radius(3.0));
+    x += 12.0;
+    let ink = if info.state == AgentState::Idle { theme.text_faint } else { color };
+    let shown = text.elide(&summary, UI, font, (right - x).max(0.0));
+    text.draw_text(scene, &shown, x, baseline, UI, font, ink);
+    x += text.measure(&shown, UI, font) + 16.0;
     let subagents = (info.subagents > 0)
         .then(|| format!("{} subagent{}", info.subagents, if info.subagents == 1 { "" } else { "s" }));
     let queued = (info.queued > 0).then(|| format!("{} queued", info.queued));
@@ -391,19 +383,17 @@ pub(super) fn draw_agent_header(
         let w = text.measure(chip, UI, 11.0);
         if right - w - 12.0 > x {
             let pill = Rect::new(right - w - 12.0, cy - 9.0, w + 12.0, 18.0);
-            scene.quad(Quad::new(pill, theme.accent.alpha(0.16)).radius(9.0));
+            scene.quad(Quad::new(pill, theme.accent.alpha(0.12)).radius(9.0));
             text.draw_text(scene, chip, pill.x + 6.0, baseline, UI, 11.0, theme.accent);
             right = pill.x - 12.0;
         }
     }
-    let uptime = format!("up {}", ui::short_duration(info.uptime));
-    for chip in info.name.iter().chain(std::iter::once(&uptime)) {
-        let w = text.measure(chip, UI, 11.0);
-        if right - w < x + 160.0 {
-            break;
+    if let Some(name) = &info.name {
+        let w = text.measure(name, UI, 11.0);
+        if right - w > x + 160.0 {
+            text.draw_text(scene, name, right - w, baseline, UI, 11.0, theme.text_faint);
+            right -= w + 14.0;
         }
-        text.draw_text(scene, chip, right - w, baseline, UI, 11.0, theme.text_faint);
-        right -= w + 14.0;
     }
     // Coming back to the pane, its recap stands in for the prompt. Opened,
     // the prompt shows whole underneath, so the bar doesn't repeat it.
@@ -413,10 +403,11 @@ pub(super) fn draw_agent_header(
         _ => None,
     };
     if let Some((line, ink)) = line {
-        let room = right - x - 14.0;
+        let room = (right - x - 14.0).max(0.0);
         let shown = text.elide(&line, UI, font, room);
         text.draw_text(scene, &shown, x, baseline, UI, font, ink);
     }
+    scene.pop_clip();
     reach
 }
 
@@ -437,22 +428,33 @@ pub(super) fn draw_header_details(
     const PAD: f32 = 12.0;
     const LINE: f32 = 18.0;
     const LABEL: f32 = 20.0;
+    // A long pasted prompt (or task) shows its start, not the whole page.
+    const PROMPT_LINES: usize = 4;
     let width = bar.w - 2.0 * PAD;
     // Rows as drawn: an indent, the text, its font and size, its ink, and
     // the height it takes.
     let mut rows: Vec<(f32, String, crate::text::FontId, f32, Color, f32)> = Vec::new();
-    let mut wrapped = |rows: &mut Vec<_>, lead: &str, body: &str, ink: Color| {
+    // At most `limit` lines, the last ending in "…" when there was more.
+    let mut wrapped = |rows: &mut Vec<_>, lead: &str, body: &str, ink: Color, limit: usize| {
         let indent = text.measure(lead, UI, 12.0);
-        for (i, line) in wrap(text, body, UI, 12.0, width - indent).into_iter().enumerate() {
+        let mut lines = wrap(text, body, UI, 12.0, width - indent);
+        if lines.len() > limit {
+            lines.truncate(limit);
+            if let Some(last) = lines.last_mut() {
+                let room = (width - indent - text.measure("…", UI, 12.0)).max(0.0);
+                *last = format!("{}…", text.elide(last, UI, 12.0, room).trim_end_matches('…').trim_end());
+            }
+        }
+        for (i, line) in lines.into_iter().enumerate() {
             let line = if i == 0 { format!("{lead}{line}") } else { line };
             rows.push((if i == 0 { 0.0 } else { indent }, line, UI, 12.0, ink, LINE));
         }
     };
     if let Some(recap) = &info.recap {
-        wrapped(&mut rows, "", recap, theme.text);
+        wrapped(&mut rows, "", recap, theme.text, usize::MAX);
     }
     if let Some(prompt) = &info.prompt {
-        wrapped(&mut rows, "› ", prompt, theme.text);
+        wrapped(&mut rows, "› ", prompt, theme.text, PROMPT_LINES);
     }
     for (label, items) in [("Subagents", &info.subagent_tasks), ("Queued", &info.queue)] {
         if items.is_empty() {
@@ -461,7 +463,7 @@ pub(super) fn draw_header_details(
         rows.push((0.0, label.to_owned(), UI_BOLD, 11.0, theme.text_faint, LABEL));
         for item in items {
             let item = if item.is_empty() { "Subagent" } else { item.as_str() };
-            wrapped(&mut rows, "• ", item, theme.text_dim);
+            wrapped(&mut rows, "• ", item, theme.text_dim, PROMPT_LINES);
         }
     }
     let mut facts = vec![agent_summary(info)];
@@ -550,7 +552,8 @@ pub(super) fn draw_triangle(scene: &mut Scene, cx: f32, cy: f32, dir: f32, color
     }
 }
 
-/// The bar over a listed program's pane: its name, and how long it has run.
+/// The bar over a listed program's pane: its name, how long it has run,
+/// and the local server it serves. Returns where that server's link is.
 pub(super) fn draw_program_header(
     scene: &mut Scene,
     text: &mut TextSystem,
@@ -559,7 +562,8 @@ pub(super) fn draw_program_header(
     name: &str,
     uptime: Duration,
     focus: Lit,
-) {
+    server: Option<(&str, bool)>,
+) -> Option<Rect> {
     scene.fill(bar, header_ground(theme, theme.panel(SURFACE_LIFT), focus));
     draw_header_edge(scene, theme, bar, bar.bottom(), focus, theme.accent);
     let font = 12.0;
@@ -567,10 +571,44 @@ pub(super) fn draw_program_header(
     let cy = bar.y + bar.h / 2.0;
     let x = bar.x + 12.0;
     scene.quad(Quad::new(Rect::new(x, cy - 4.0, 8.0, 8.0), theme.text_faint).radius(4.0));
-    text.draw_text(scene, name, x + 16.0, baseline, UI_BOLD, font, theme.text);
     let uptime = format!("up {}", ui::short_duration(uptime));
     let w = text.measure(&uptime, UI, 11.0);
-    text.draw_text(scene, &uptime, bar.right() - 12.0 - w, baseline, UI, 11.0, theme.text_faint);
+    let mut right = bar.right() - 12.0 - w;
+    text.draw_text(scene, &uptime, right, baseline, UI, 11.0, theme.text_faint);
+    let link = server
+        .and_then(|(label, hover)| draw_server_link(scene, text, theme, bar, label, hover, x + 120.0, right - 12.0));
+    if let Some(link) = link {
+        right = link.x;
+    }
+    let shown = text.elide(name, UI_BOLD, font, (right - 12.0 - x - 16.0).max(0.0));
+    text.draw_text(scene, &shown, x + 16.0, baseline, UI_BOLD, font, theme.text);
+    link
+}
+
+/// A link to the local server a pane runs, `label` its host and port, as
+/// a pill ending at `right`, lit under the pointer: where it went, or
+/// `None` when it wouldn't fit right of `left`.
+fn draw_server_link(
+    scene: &mut Scene,
+    text: &mut TextSystem,
+    theme: &Theme,
+    bar: Rect,
+    label: &str,
+    hover: bool,
+    left: f32,
+    right: f32,
+) -> Option<Rect> {
+    let line = format!("↗ {label}");
+    let w = text.measure(&line, UI, 11.0) + 14.0;
+    if right - w < left {
+        return None;
+    }
+    let cy = bar.y + bar.h / 2.0;
+    let pill = Rect::new(right - w, cy - 9.0, w, 18.0);
+    scene.quad(Quad::new(pill, theme.accent.alpha(if hover { 0.24 } else { 0.12 })).radius(9.0));
+    let baseline = (cy + text.ui_ascent(11.0) * 0.36).round();
+    text.draw_text(scene, &line, pill.x + 7.0, baseline, UI, 11.0, theme.accent);
+    Some(pill)
 }
 
 /// What the bar over a plain terminal says.
@@ -587,7 +625,8 @@ pub(super) struct ShellHeader {
 
 /// The bar over a plain terminal: a dot (lit while a command
 /// runs, red after one failed), the folder, the command running, then the
-/// last command, how it ended and when, and the git branch.
+/// last command, how it ended and when, and the git branch; at the right,
+/// a link to the local server the command serves. Returns where that is.
 pub(super) fn draw_shell_header(
     scene: &mut Scene,
     text: &mut TextSystem,
@@ -595,7 +634,8 @@ pub(super) fn draw_shell_header(
     bar: Rect,
     shell: &ShellHeader,
     focus: Lit,
-) {
+    server: Option<(&str, bool)>,
+) -> Option<Rect> {
     let ShellHeader { busy, failed, .. } = *shell;
     scene.fill(bar, header_ground(theme, theme.panel(SURFACE_LIFT), focus));
     draw_header_edge(scene, theme, bar, bar.bottom(), focus, theme.accent);
@@ -612,7 +652,12 @@ pub(super) fn draw_shell_header(
     };
     scene.quad(Quad::new(Rect::new(x, cy - 4.0, 8.0, 8.0), dot).radius(4.0));
     x += 16.0;
-    let right = bar.right() - 12.0;
+    let mut right = bar.right() - 12.0;
+    let link =
+        server.and_then(|(label, hover)| draw_server_link(scene, text, theme, bar, label, hover, x + 80.0, right));
+    if let Some(link) = link {
+        right = link.x - 12.0;
+    }
     // The folder keeps at most half the bar, so what's going on still shows.
     let shown = text.elide(&shell.path, UI_BOLD, font, ((right - x) / 2.0).max(0.0));
     text.draw_text(scene, &shown, x, baseline, UI_BOLD, font, theme.text);
@@ -627,4 +672,5 @@ pub(super) fn draw_shell_header(
         text.draw_text(scene, &shown, x, baseline, UI, font, ink);
         x += text.measure(&shown, UI, font) + 14.0;
     }
+    link
 }

@@ -1,37 +1,70 @@
 use super::*;
 
 impl App {
+    /// Light or Dark: the one picked, else the theme's own.
+    pub(super) fn shown_mode(&self) -> Mode {
+        self.mode.unwrap_or_else(|| self.themes.get(self.palette).map_or(Mode::Dark, Palette::mode))
+    }
+    /// Settings ▸ Appearance ▸ Light or dark: every theme in `mode` from now on.
+    pub(super) fn set_mode(&mut self, mode: Mode) {
+        self.mode = Some(mode);
+        crate::save_setting("appearance", &mode.name().to_lowercase());
+        self.apply_theme();
+    }
     pub(super) fn set_background(&mut self, index: usize) {
-        let Some(&(name, _)) = BACKGROUNDS.get(index) else { return };
+        let Some(&(name, _)) = backgrounds(self.shown_mode()).get(index) else { return };
         self.background = Some(index);
         crate::save_setting("background", name);
         self.apply_theme();
     }
-    /// While the theme list is open, the theme under the pointer shows
-    /// everywhere at once, as picking it would; off the list, or with it
-    /// closed, the theme in use is back.
-    pub(super) fn preview_theme(&mut self) {
-        let (x, y) = self.mouse;
-        let hovered = match self.settings.action_at(x, y) {
-            Some(Action::PickTheme(index))
-                if self.settings.themes_open && matches!(self.pane_at(x, y), Some((SETTINGS, _))) =>
-            {
-                Some(index)
+    /// The fonts to pick from: the bundled JetBrains Mono (None) first,
+    /// then every installed monospaced family.
+    pub(super) fn font_choices() -> Vec<Option<String>> {
+        let mut choices: Vec<Option<String>> = vec![None];
+        // Not the system's hidden faces (".LastResort") or emoji.
+        let usable = |f: &String| f != "JetBrains Mono" && !f.starts_with('.') && !f.contains("Emoji");
+        choices.extend(crate::fonts::families().into_iter().filter(usable).map(Some));
+        choices
+    }
+    /// Where the font in use is in `choices`.
+    fn font_at(choices: &[Option<String>]) -> usize {
+        let current = crate::setting("font").filter(|f| !f.is_empty());
+        choices.iter().position(|c| *c == current).unwrap_or(0)
+    }
+    /// Settings ▸ Text ▸ Font: the monospaced family `step` places along
+    /// the installed ones, the bundled JetBrains Mono first.
+    pub(super) fn step_font(&mut self, step: i32) {
+        let choices = App::font_choices();
+        let at = App::font_at(&choices) as i32;
+        let n = choices.len() as i32;
+        // A family that won't load is passed over, in the same direction.
+        for tries in 1..n {
+            let next = &choices[(at + step * tries).rem_euclid(n) as usize];
+            if self.use_font(next.as_deref()) {
+                return;
             }
-            _ => None,
-        };
-        if hovered == self.previewing {
-            return;
         }
-        self.previewing = hovered;
-        match hovered.and_then(|index| self.themes.get(index)) {
-            Some(palette) => {
-                // Picked, a theme drops the background preset.
-                self.ctx.theme = build_theme(palette, None, self.ctx.theme.opacity);
-                platform::set_background(self.ctx.theme.background.to_rgb8());
-                self.dirty = true;
+        self.ctx.show_toast("No other monospaced fonts to choose from");
+    }
+    /// The font at `index` in the font list, picked.
+    pub(super) fn pick_font(&mut self, index: usize) {
+        let Some(choice) = self.font_choices.get(index).cloned() else { return };
+        if !self.use_font(choice.as_deref()) {
+            self.ctx.show_toast(&format!("{} won't load", choice.as_deref().unwrap_or("JetBrains Mono")));
+        }
+    }
+    /// The terminal's font, if it loads; false if it doesn't.
+    fn use_font(&mut self, family: Option<&str>) -> bool {
+        match self.ctx.text.set_mono(family) {
+            Ok(()) => {
+                crate::save_setting("font", family.unwrap_or(""));
+                self.reflow();
+                true
             }
-            None => self.apply_theme(),
+            Err(error) => {
+                crate::trace(&format!("font {family:?}: {error}"));
+                false
+            }
         }
     }
     /// Settings ▸ Theme: the scheme `step` places along the library; its
@@ -43,6 +76,8 @@ impl App {
         self.background = None;
         crate::save_setting("background", "");
         crate::save_setting("theme", &self.themes[self.palette].name);
+        // The editor stays open from one theme of your own to the next.
+        self.open_theme_editor(self.theme_edit.is_some());
         self.apply_theme();
     }
     /// `quick_terminal=<keys>` in the settings file: the hotkey that brings
@@ -62,10 +97,12 @@ impl App {
         }
     }
     pub(super) fn apply_theme(&mut self) {
+        let mode = self.shown_mode();
         let palette = self.themes.get(self.palette).unwrap_or(&self.themes[0]);
-        self.ctx.theme = build_theme(palette, self.background, self.ctx.theme.opacity);
+        self.ctx.theme = build_theme(palette, self.background, self.ctx.theme.opacity, mode);
         platform::set_background(self.ctx.theme.background.to_rgb8());
-        platform::set_background_menu(&BACKGROUNDS.map(|(name, _)| name), self.background.unwrap_or(usize::MAX));
+        let names = backgrounds(mode).map(|(name, _)| name);
+        platform::set_background_menu(&names, self.background.unwrap_or(usize::MAX));
         self.dirty = true;
     }
     pub(super) fn set_opacity(&mut self, index: usize) {
@@ -206,6 +243,7 @@ impl App {
     pub(super) fn open_settings(&mut self) {
         self.installed = KINDS.map(|kind| shells::find(kind).is_some());
         self.fetches_installed = fetch::installed();
+        self.default_terminal = crate::opener::is_default();
         if let Some(index) = self.tabs.iter().position(|tab| tab.focus == SETTINGS) {
             self.switch_tab(index);
             return;
@@ -229,10 +267,26 @@ impl App {
             background: self.background,
             theme: self.themes.get(self.palette).map(|t| t.name.clone()).unwrap_or_default(),
             themes: self.themes.len(),
-            palettes: if self.settings.themes_open { self.themes.clone() } else { Vec::new() },
+            palettes: match self.settings.open {
+                Some(List::Themes) => self.themes.iter().map(|p| p.in_mode(self.shown_mode())).collect(),
+                _ => Vec::new(),
+            },
             palette: self.palette,
-            bindings: self.bindings.list.len(),
+            editor: self.theme_edit_values(),
+            mode: self.shown_mode(),
+            keys: self.bindings.list.clone(),
+            recording: self.recording,
             ligatures: self.ctx.text.ligatures,
+            font: crate::setting("font").filter(|f| !f.is_empty()).unwrap_or_else(|| "JetBrains Mono".to_owned()),
+            fonts: match self.settings.open {
+                Some(List::Fonts) => self
+                    .font_choices
+                    .iter()
+                    .map(|c| c.clone().unwrap_or_else(|| "JetBrains Mono (built in)".to_owned()))
+                    .collect(),
+                _ => Vec::new(),
+            },
+            font_index: App::font_at(&self.font_choices),
             quick_terminal: platform::QUICK_TERMINAL.then(App::quick_terminal_key),
             opacity: self.opacity,
             blur: self.blur,
@@ -240,46 +294,82 @@ impl App {
             installed: self.installed,
             fetch: fetch::chosen().map_or(0, |index| index + 1),
             fetches_installed: self.fetches_installed,
+            default_terminal: self.default_terminal,
             tabs_top: self.strip == TabStrip::Top,
             extended: self.extended,
+            notifications: crate::notify::enabled(),
+            resume_programs: crate::resume::Kind::Program.enabled(),
+            resume_servers: crate::resume::Kind::Server.enabled(),
             zoom: self.zoom_percent(),
+            points: self.zoom * BASE_FONT_SIZE,
+            line_spacing: crate::text::LINE_SPACINGS
+                .iter()
+                .position(|&(_, leading)| leading == self.ctx.text.leading())
+                .unwrap_or(1),
+            cursor: crate::cursor::Shape::ALL.iter().position(|&s| s == crate::cursor::picked()).unwrap_or(0),
+            blink: crate::cursor::blinks(),
             updates: crate::setting("updates").as_deref() != Some("off"),
+            analytics: crate::analytics::enabled(),
             see_through: cfg!(target_os = "macos"),
             provider: crate::llm::PROVIDERS.iter().position(|&p| p == crate::llm::chosen()).unwrap_or(0),
             fields: Field::ALL.map(|field| crate::setting(&field.key()).unwrap_or_default()),
             editing: self.field.clone(),
-            #[cfg(not(target_os = "haiku"))]
+            previewing: self.previewing.is_some(),
             remote: Some(crate::relay::signed_in()),
             remote_account: ["account_login", "account_name"]
                 .into_iter()
                 .find_map(|key| crate::setting(key).filter(|v| !v.is_empty()))
                 .unwrap_or_default(),
-            #[cfg(target_os = "haiku")]
-            remote: None,
-            #[cfg(not(target_os = "haiku"))]
-            remote_url: format!("{}/app", crate::relay::relay_url()),
-            #[cfg(target_os = "haiku")]
-            remote_url: String::new(),
-            #[cfg(not(target_os = "haiku"))]
+            remote_url: crate::relay::app_url(),
             remote_phones: crate::relay::connected().into_iter().map(|(_, name)| name).collect(),
-            #[cfg(target_os = "haiku")]
-            remote_phones: Vec::new(),
         }
     }
     pub(super) fn settings_action(&mut self, action: Action) {
         self.dirty = true;
+        // A settings change, counted as one — never which setting or
+        // what it became. Opening the theme list, starting to type in
+        // a field and checking for updates aren't changes.
+        // Nor are opening the theme editor and picking a color in it.
+        let browsing =
+            matches!(action, Action::ThemeEditor(_) | Action::Slot(_) | Action::RecordKey(_) | Action::Section(_));
+        if !browsing && !matches!(action, Action::Edit(_) | Action::List(_) | Action::CheckForUpdates) {
+            crate::analytics::bump(crate::analytics::Counter::SettingsChanges);
+        }
         match action {
             Action::Background(index) => self.set_background(index),
             Action::Theme(step) => self.step_theme(step),
-            Action::ThemeList => {
-                self.themes = theme::library(&themes_dir());
-                self.settings.toggle_themes();
+            Action::Font(step) => self.step_font(step),
+            Action::List(list) => {
+                match list {
+                    List::Themes => self.themes = theme::library(&themes_dir()),
+                    List::Fonts => self.font_choices = App::font_choices(),
+                }
+                self.settings.toggle(list);
             }
             Action::PickTheme(index) => {
-                self.settings.themes_open = false;
+                self.settings.open = None;
                 self.previewing = None;
                 self.step_theme(index as i32 - self.palette as i32);
             }
+            Action::PickFont(index) => {
+                self.settings.open = None;
+                self.commit_font(index);
+            }
+            Action::Customize => {
+                self.settings.open = None;
+                self.previewing = None;
+                self.finish_field();
+                self.customize_theme();
+            }
+            Action::Mode(mode) => self.set_mode(mode),
+            Action::RecordKey(action) => {
+                self.finish_field();
+                // A second click on the one waiting stops waiting.
+                self.recording = if self.recording == Some(action) { None } else { Some(action) };
+            }
+            Action::ResetKey(action) => self.rebind(action, bindings::default_combo(action)),
+            Action::ResetKeys => self.reset_keys(),
+            Action::RemoveTyped(combo) => self.remove_typed(combo),
             Action::QuickTerminal(on) => {
                 let keys = crate::setting("quick_terminal").filter(|k| !k.is_empty() && k != "off");
                 let keys = if on { keys.unwrap_or_else(|| QUICK_TERMINAL_KEY.to_owned()) } else { "off".to_owned() };
@@ -328,29 +418,88 @@ impl App {
             Action::Zoom(0) => self.change_font_size(DEFAULT_FONT_SIZE),
             Action::Zoom(step) => self.step_font_size(step as f32),
             Action::Updates(on) => crate::save_setting("updates", if on { "on" } else { "off" }),
+            Action::Analytics(on) => crate::analytics::set_enabled(on),
             Action::CheckForUpdates => {
                 self.check_for_updates();
             }
             Action::Extended(on) => self.set_extended(on),
-            #[cfg(not(target_os = "haiku"))]
+            Action::DefaultTerminal(on) => {
+                match crate::opener::set_default(on) {
+                    Ok(()) if on => self.ctx.show_toast("Temino is the default terminal"),
+                    Ok(()) => self.ctx.show_toast("Temino is no longer the default terminal"),
+                    Err(error) => {
+                        crate::store::log(&format!("default terminal: {error}"));
+                        self.ctx.show_toast(&format!("Couldn't change the default terminal: {error}"));
+                        return;
+                    }
+                }
+                // macOS applies it a few seconds later: show what was asked
+                // for, and read it back next time Settings opens.
+                if self.default_terminal.is_some() {
+                    self.default_terminal = Some(on);
+                }
+            }
+            Action::ResumePrograms(on) => crate::save_setting("resume_programs", if on { "on" } else { "off" }),
+            Action::ResumeServers(on) => crate::save_setting("resume_servers", if on { "on" } else { "off" }),
+            Action::Notifications(on) => {
+                crate::save_setting("notifications", if on { "on" } else { "off" });
+                if on {
+                    // The first one asks for permission (macOS): now, while
+                    // you're turning them on.
+                    crate::notify::show("Temino", "Notifications are on", None);
+                }
+            }
             Action::Remote(true) => crate::relay::sign_in(),
-            #[cfg(not(target_os = "haiku"))]
             Action::Remote(false) => crate::relay::sign_out(),
-            #[cfg(target_os = "haiku")]
-            Action::Remote(_) => {}
-            #[cfg(not(target_os = "haiku"))]
             Action::Disconnect(index) => {
                 if let Some((device, name)) = crate::relay::connected().into_iter().nth(index) {
                     crate::relay::disconnect(&device);
                     self.ctx.show_toast(&format!("Disconnected {name}; it has to ask again to come back"));
                 }
             }
-            #[cfg(target_os = "haiku")]
-            Action::Disconnect(_) => {}
             Action::Edit(field) => {
                 self.finish_field();
-                let text = crate::setting(&field.key()).unwrap_or_default();
+                let text = match field {
+                    Field::ThemeName | Field::ThemeHex => self.theme_field_text(field),
+                    _ => crate::setting(&field.key()).unwrap_or_default(),
+                };
                 self.field = Some((field, text, true));
+            }
+            Action::ThemeEditor(open) => {
+                self.finish_field();
+                self.open_theme_editor(open);
+            }
+            Action::DuplicateTheme => {
+                self.finish_field();
+                self.duplicate_theme();
+            }
+            Action::DeleteTheme => {
+                self.finish_field();
+                self.delete_theme();
+            }
+            Action::Slot(slot) => {
+                self.finish_field();
+                self.pick_slot(slot);
+            }
+            Action::Nudge(channel, step) => {
+                self.finish_field();
+                self.nudge_color(channel, step);
+            }
+            Action::Cursor(index) => {
+                let shape = crate::cursor::Shape::ALL[index.min(crate::cursor::Shape::ALL.len() - 1)];
+                crate::cursor::set_shape(shape);
+                self.ctx.blink_epoch = Instant::now();
+            }
+            Action::Blink(on) => {
+                crate::cursor::set_blinks(on);
+                self.ctx.blink_epoch = Instant::now();
+            }
+            Action::Section(section) => self.settings.show(section),
+            Action::LineSpacing(index) => {
+                let Some(&(name, leading)) = crate::text::LINE_SPACINGS.get(index) else { return };
+                crate::save_setting("line_spacing", &name.to_lowercase());
+                // Already showing as a preview, nothing lays out again.
+                self.set_leading(leading);
             }
             Action::Provider(index) => {
                 self.finish_field();
@@ -362,6 +511,11 @@ impl App {
     /// Ends typing in a Settings field, keeping what was typed.
     pub(super) fn finish_field(&mut self) {
         let Some((field, text, _)) = self.field.take() else { return };
+        if matches!(field, Field::ThemeName | Field::ThemeHex) {
+            self.finish_theme_field(field, &text);
+            self.dirty = true;
+            return;
+        }
         crate::save_setting(&field.key(), text.trim());
         if matches!(field, Field::LlmUrl | Field::LlmKey | Field::LlmModel) {
             crate::llm::forget_model();
@@ -450,10 +604,11 @@ impl App {
 /// How long a pane sits idle before coming back to it shows a recap:
 /// `TEMINO_RECAP_MINUTES`, else the `recap_minutes` setting, else 10.
 /// Zero turns it off (Command+I still shows one).
-/// A scheme from the library, on the picked background if there is one.
-pub(super) fn build_theme(palette: &Palette, background: Option<usize>, opacity: f32) -> Theme {
-    let theme = palette.theme();
-    let theme = match background.and_then(|i| BACKGROUNDS.get(i)) {
+/// A scheme from the library in `mode`, on the picked background if there
+/// is one.
+pub(super) fn build_theme(palette: &Palette, background: Option<usize>, opacity: f32, mode: Mode) -> Theme {
+    let theme = palette.in_mode(mode).theme();
+    let theme = match background.and_then(|i| backgrounds(mode).get(i)) {
         Some(&(_, rgb)) => theme.with_background(rgb),
         None => theme,
     };

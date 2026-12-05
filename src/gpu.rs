@@ -2,7 +2,8 @@
 //! an offscreen BGRA image, is copied into a host-visible buffer, and the
 //! window layer shows that (a BBitmap on Haiku, softbuffer elsewhere). On
 //! the UTM VM this runs on the Mac's GPU through Venus (virtio-gpu); on
-//! macOS through MoltenVK.
+//! macOS through MoltenVK. On Haiku with a real GPU's driver the frame goes
+//! straight to the screen instead (`gpu/direct.rs`).
 
 use std::ffi::CStr;
 use std::io::Cursor;
@@ -12,6 +13,9 @@ use ash::vk;
 
 use crate::scene::{GlyphInstance, RectInstance, Scene};
 use crate::text::{Atlas, ATLAS_SIZE};
+
+#[cfg(target_os = "haiku")]
+mod direct;
 
 const COLOR_FORMAT: vk::Format = vk::Format::B8G8R8A8_UNORM;
 
@@ -93,6 +97,9 @@ pub struct Gpu {
     rects: Buffer,
     glyphs: Buffer,
     target: Option<Target>,
+    /// The straight way to the screen, where the driver has one.
+    #[cfg(target_os = "haiku")]
+    direct: Option<direct::Direct>,
     pub device_name: String,
 }
 
@@ -142,10 +149,32 @@ impl Gpu {
         if device_extensions.iter().any(|e| e.extension_name_as_c_str() == Ok(subset)) {
             enabled.push(subset.as_ptr());
         }
+        // Lets the screen's memory be a buffer (gpu/direct.rs). Only for a
+        // real GPU: a software renderer has the extension too, but there
+        // the screen is usually a plain frame buffer with a cursor painted
+        // into it, which drawing past the app_server would wipe out.
+        #[cfg(target_os = "haiku")]
+        let host_memory = {
+            let name = ash::ext::external_memory_host::NAME;
+            let real = matches!(
+                properties.device_type,
+                vk::PhysicalDeviceType::INTEGRATED_GPU | vk::PhysicalDeviceType::DISCRETE_GPU
+            );
+            let has = real && device_extensions.iter().any(|e| e.extension_name_as_c_str() == Ok(name));
+            if has {
+                enabled.push(name.as_ptr());
+            }
+            has
+        };
         let device_info =
             vk::DeviceCreateInfo::default().queue_create_infos(&queue_info).enabled_extension_names(&enabled);
         let device = unsafe { instance.create_device(physical, &device_info, None) }.check("vkCreateDevice")?;
         let queue = unsafe { device.get_device_queue(family, 0) };
+        // TEMINO_NO_DIRECT=1 keeps to the bitmap, should a driver get the
+        // straight way wrong.
+        #[cfg(target_os = "haiku")]
+        let direct = (host_memory && std::env::var_os("TEMINO_NO_DIRECT").is_none())
+            .then(|| direct::Direct::new(&instance, physical, &device));
         crate::trace(&format!("gpu: device created on {device_name}"));
 
         let pool_info = vk::CommandPoolCreateInfo::default()
@@ -242,6 +271,8 @@ impl Gpu {
                 size: 0,
             },
             target: None,
+            #[cfg(target_os = "haiku")]
+            direct,
             device_name,
         };
         crate::trace("gpu: pipelines created");
@@ -420,14 +451,16 @@ impl Gpu {
         false
     }
 
-    /// Renders `scene` and returns the frame as tightly packed BGRA rows
-    /// (always: the platform shows them, so `readback` changes nothing).
+    /// Renders `scene` and returns the frame as tightly packed BGRA rows for
+    /// the platform to show. On Haiku the frame may have gone straight to the
+    /// screen: the result is then `None`, unless `readback` asks for the
+    /// pixels all the same.
     pub fn render(
         &mut self,
         scene: &Scene,
         atlas: &mut Atlas,
         _color: &mut Atlas,
-        _readback: bool,
+        readback: bool,
     ) -> Result<Option<&[u8]>> {
         let (width, height) = scene.pixel_size();
         self.ensure_target(width, height)?;
@@ -447,6 +480,15 @@ impl Gpu {
         let device = &self.device;
         let command = self.command;
         let target = self.target.as_ref().unwrap();
+        // While `screen` lives the window can't move or be covered: it goes
+        // as soon as the frame is drawn (or on any error return).
+        #[cfg(target_os = "haiku")]
+        let mut screen = self.direct.as_mut().and_then(|direct| direct.begin(device, width, height));
+        #[cfg(target_os = "haiku")]
+        let on_screen = screen.is_some();
+        #[cfg(not(target_os = "haiku"))]
+        let on_screen = false;
+        let readback = readback || !on_screen;
         unsafe {
             device.reset_command_buffer(command, vk::CommandBufferResetFlags::empty()).check("vkResetCommandBuffer")?;
             let begin = vk::CommandBufferBeginInfo::default().flags(vk::CommandBufferUsageFlags::ONE_TIME_SUBMIT);
@@ -549,38 +591,50 @@ impl Gpu {
             }
             device.cmd_end_render_pass(command);
 
-            let region = vk::BufferImageCopy {
-                buffer_offset: 0,
-                buffer_row_length: 0,
-                buffer_image_height: 0,
-                image_subresource: color_layers(),
-                image_offset: vk::Offset3D::default(),
-                image_extent: vk::Extent3D { width, height, depth: 1 },
-            };
-            device.cmd_copy_image_to_buffer(
-                command,
-                target.image,
-                vk::ImageLayout::TRANSFER_SRC_OPTIMAL,
-                target.readback.buffer,
-                &[region],
-            );
-            let to_host = vk::BufferMemoryBarrier::default()
-                .src_access_mask(vk::AccessFlags::TRANSFER_WRITE)
-                .dst_access_mask(vk::AccessFlags::HOST_READ)
-                .src_queue_family_index(vk::QUEUE_FAMILY_IGNORED)
-                .dst_queue_family_index(vk::QUEUE_FAMILY_IGNORED)
-                .buffer(target.readback.buffer)
-                .offset(0)
-                .size(vk::WHOLE_SIZE);
-            device.cmd_pipeline_barrier(
-                command,
-                vk::PipelineStageFlags::TRANSFER,
-                vk::PipelineStageFlags::HOST,
-                vk::DependencyFlags::empty(),
-                &[],
-                &[to_host],
-                &[],
-            );
+            #[cfg(target_os = "haiku")]
+            if let Some(screen) = screen.as_ref().filter(|screen| !screen.regions.is_empty()) {
+                device.cmd_copy_image_to_buffer(
+                    command,
+                    target.image,
+                    vk::ImageLayout::TRANSFER_SRC_OPTIMAL,
+                    screen.buffer,
+                    &screen.regions,
+                );
+            }
+            if readback {
+                let region = vk::BufferImageCopy {
+                    buffer_offset: 0,
+                    buffer_row_length: 0,
+                    buffer_image_height: 0,
+                    image_subresource: color_layers(),
+                    image_offset: vk::Offset3D::default(),
+                    image_extent: vk::Extent3D { width, height, depth: 1 },
+                };
+                device.cmd_copy_image_to_buffer(
+                    command,
+                    target.image,
+                    vk::ImageLayout::TRANSFER_SRC_OPTIMAL,
+                    target.readback.buffer,
+                    &[region],
+                );
+                let to_host = vk::BufferMemoryBarrier::default()
+                    .src_access_mask(vk::AccessFlags::TRANSFER_WRITE)
+                    .dst_access_mask(vk::AccessFlags::HOST_READ)
+                    .src_queue_family_index(vk::QUEUE_FAMILY_IGNORED)
+                    .dst_queue_family_index(vk::QUEUE_FAMILY_IGNORED)
+                    .buffer(target.readback.buffer)
+                    .offset(0)
+                    .size(vk::WHOLE_SIZE);
+                device.cmd_pipeline_barrier(
+                    command,
+                    vk::PipelineStageFlags::TRANSFER,
+                    vk::PipelineStageFlags::HOST,
+                    vk::DependencyFlags::empty(),
+                    &[],
+                    &[to_host],
+                    &[],
+                );
+            }
             device.end_command_buffer(command).check("vkEndCommandBuffer")?;
 
             let commands = [command];
@@ -591,7 +645,14 @@ impl Gpu {
             device.wait_for_fences(&[self.fence], true, u64::MAX).check("vkWaitForFences")?;
             device.reset_fences(&[self.fence]).check("vkResetFences")?;
             crate::trace("gpu: frame done");
+            #[cfg(target_os = "haiku")]
+            if let Some(mut screen) = screen.take() {
+                screen.drawn = true;
+            }
 
+            if !readback {
+                return Ok(None);
+            }
             let length = width as usize * height as usize * 4;
             Ok(Some(std::slice::from_raw_parts(target.readback.mapped, length)))
         }
@@ -602,6 +663,10 @@ impl Drop for Gpu {
     fn drop(&mut self) {
         unsafe {
             let _ = self.device.device_wait_idle();
+            #[cfg(target_os = "haiku")]
+            if let Some(direct) = &mut self.direct {
+                direct.release(&self.device);
+            }
             if let Some(target) = self.target.take() {
                 self.device.destroy_framebuffer(target.framebuffer, None);
                 self.device.destroy_image_view(target.view, None);

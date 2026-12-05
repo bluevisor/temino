@@ -11,6 +11,14 @@ Full-screen programs (`less`, `vim`, `top`) get the whole window. On the
 Haiku arm64 VM in UTM it renders on the Mac's GPU, through the Venus Vulkan
 stack from [haiku-arm64-chromium](https://github.com/bluevisor/haiku-arm64-chromium/tree/main/gpu).
 
+| Platform | Builds | Draws with |
+|---|---|---|
+| **Haiku** | arm64, x86_64 (`.hpkg`; 32-bit x86 from source) | Vulkan |
+| **macOS** | Apple silicon, Intel (`.dmg`) | Metal |
+| **Linux** | arm64, x86_64 (`.tar.gz`) | Vulkan |
+
+Download the latest from [Releases](https://github.com/bluevisor/temino/releases/latest) or [temino.app](https://temino.app).
+
 ![The launch screen](docs/welcome.png)
 
 ![Blocks: a failed command, background output, a running loop](docs/blocks.png)
@@ -36,17 +44,25 @@ stack from [haiku-arm64-chromium](https://github.com/bluevisor/haiku-arm64-chrom
 - **A real terminal underneath.** The grid is
   [alacritty_terminal](https://crates.io/crates/alacritty_terminal): 256 and
   true colors, the alternate screen, mouse reporting, bracketed paste, OSC 52
-  copy (not paste), and color and size queries.
+  copy (not paste), color and size queries, and the
+  [Kitty keyboard protocol](https://sw.kovidgoyal.net/kitty/keyboard-protocol/)
+  for programs that ask for it (key presses; Temino doesn't see releases).
+- **Desktop notifications.** When an agent starts waiting on you or
+  finishes, or a program asks (OSC 9, 777 or 99), in a tab you can't see,
+  the desktop says so. Settings ▸ Tabs turns them off.
+- **Any monospaced font.** Settings ▸ Text ▸ Font steps through the ones
+  installed; JetBrains Mono is built in.
 - **Tabs and splits.** Each tab holds a tree of panes split side by side or
-  stacked; drag a divider to resize, zoom one pane to fill the tab, and new
-  panes start in the current pane's directory. Tabs are listed down the left
+  stacked; drag a divider to resize or double-click it to give the panes
+  equal room, zoom one pane to fill the tab, and new panes start in the
+  current pane's directory. Tabs are listed down the left
   side once there is a second one, or across the top (Settings, or
   `TEMINO_TABS=top`).
 - **Search the scrollback.** Cmd+F searches every block's output as you
   type (lowercase ignores case), marks the matches and scrolls to them;
   Enter or ↑ goes to the older match, Shift+Enter or ↓ to the newer one.
 - **Themes from real machines.** Settings ▸ Theme steps through the screens
-  of the Apple II, Macintosh, IBM PC, Commodore 64, Amiga 500, ZX Spectrum,
+  of the Apple II, Macintosh, today's macOS, IBM PC, Commodore 64, Amiga 500, ZX Spectrum,
   DEC VT220, an SGI Indy, a NeXTstation and Windows PowerShell's console,
   each in its own palette. Ghostty theme files dropped into the
   `themes` folder (next to the settings) join the list.
@@ -75,6 +91,65 @@ stack from [haiku-arm64-chromium](https://github.com/bluevisor/haiku-arm64-chrom
   distance field shader. Box-drawing and block characters are drawn
   procedurally so they join across cells.
 
+## Scripts and agents
+
+The `temino` command drives the running Temino, from a shell, a script or a
+coding agent. Inside a Temino pane it acts on that pane unless `--pane N`
+(and `--window N`) say otherwise:
+
+```sh
+temino list                          # windows, tabs and panes, as JSON
+temino new-tab --cwd ~/src/app npm test
+temino split --down tail -f log.txt
+temino run --wait make               # prints the output, exits with make's status
+temino read --blocks 3               # the last three commands and their output
+temino send 'git status'; temino keys Enter
+temino keys ctrl+c
+temino notify "Deploy" "finished"
+```
+
+`temino mcp` is the same as an [MCP](https://modelcontextprotocol.io) server
+on stdin and stdout, so agents can open tabs and splits, run commands and read
+their output, type and press keys, and notify you. For Claude Code:
+
+```sh
+claude mcp add temino -- temino mcp
+# macOS: claude mcp add temino -- /Applications/Temino.app/Contents/MacOS/temino mcp
+```
+
+### Agents that tell Temino what they're doing
+
+Temino reads what a coding agent is doing (working, waiting for you, done)
+from its title and screen. Claude Code, Codex, Gemini CLI and Cursor's CLI can
+tell it exactly instead, through their own hooks:
+
+```sh
+temino hooks install     # every one of them you have; `temino hooks` shows which are on
+temino hooks uninstall   # and off again; name agents to pick: temino hooks install codex
+```
+
+Each hook runs `temino hook <agent>`, which tells the running Temino and
+returns at once. Claude Code and Codex get it as a plugin, Gemini CLI as an
+extension, Cursor in `~/.cursor/hooks.json`. Then:
+
+- **Codex** runs no hook you haven't trusted: run `/hooks` in Codex once and
+  trust Temino's. Its sessions run in a shared background server, so Temino
+  finds a session's pane by the folder and the Enter you just pressed in it.
+- **Cursor** has no hook for a question it asks you; its title says so instead,
+  with `/status-indicators` on.
+- Restart agents that are already running.
+
+Notifications then say what the agent asks ("Wants to use Bash: rm -rf
+build"), and a turn ends when the agent says so, not after a quiet spell.
+
+### The API
+
+Underneath is a Unix socket, `temino.sock` in the settings directory (or, when
+that path is too long for a socket, in `$XDG_RUNTIME_DIR`), readable only by
+you; each request is a line of JSON, `{"method": …, "params": {…}}`, and so
+is each answer. `src/api.rs` lists the methods. As with tmux, anything running
+as you can drive Temino; `api=off` in the settings file turns the socket off.
+
 ## Keys
 
 **Cmd** below is the shortcut modifier: Alt on Haiku (its Command key), ⌘ on
@@ -89,13 +164,15 @@ macOS, Ctrl+Shift (or Super) on Linux.
 | Cmd+N, Cmd+T | new window (its tab opens where you are), new tab |
 | Cmd+D / Cmd+E / Cmd+Shift+E | split the pane right / down / up |
 | Option while dragging a divider | turn the split: side by side ↔ stacked |
+| Double-click a divider | give the panes in that row or stack the same size |
 | Cmd+W, Cmd+Q | close the pane (its tab with its last pane, the window with its last tab), quit |
 | Cmd+[ / Cmd+], Cmd+Option+arrows | previous / next pane, the pane in that direction |
 | Cmd+\` / Cmd+Shift+\` | the agent waiting on you longest / most recently; with none, the pane you were in before |
 | Cmd+Enter | zoom the pane to the whole tab, and back |
 | Cmd+Shift+I / Cmd+L / Cmd+Shift+L | mark the tab Important / Waiting / Later, or clear it (also in the tab's right-click menu); Cmd+\` skips Waiting and Later tabs, and typing in one clears its mark |
-| Cmd+1…9 | that tab; on Linux also Alt+1…9, as Super+1…9 is often the desktop's |
+| Cmd+1…9 | the tab list's row with that number: a tab, or in the sidebar, where a split tab lists its panes, one of those panes (the numbers run on through each group); two quick presses pick 10 and up (Cmd+1 then Cmd+2 = 12). On Linux, where the desktop often keeps Super+1…9, it's Cmd+Alt+1…9 (Super+Alt, Command+Option on a Mac keyboard); Cmd+1…9 and Alt+1…9 also work |
 | Cmd+B | hide / show the tab list |
+| Cmd+\\ | the tab list compact (numbers only) or full, as the button at its bottom does |
 | Ctrl+PageUp / PageDown, Ctrl+Tab / Ctrl+Shift+Tab | previous / next tab (on Haiku Ctrl+Tab stays the window switcher) |
 | Cmd+C, Cmd+Shift+C, Cmd+V | copy (selection, else the selected block's output), copy the block's command, paste |
 | Cmd+↑ / Cmd+↓ | select the previous / next block |
@@ -209,7 +286,10 @@ presses to a window for scripted tests. After editing a shader, run
 
 Set `TEMINO_TRACE=1` to log startup and frame stages to `trace.log` in the
 settings directory (`~/config/settings/Temino` on Haiku). History, the shell
-integration script and crash logs live in the same directory. `TEMINO_SHELL` picks another bash.
+integration script and crash logs live in the same directory: `temino.log` notes each
+launch, any failure, a crash (what killed it, with the stack on macOS) and a session that
+ended without quitting; `crash.log` keeps the latest crash alone. A debug build also logs
+window, tab and shell events there. `TEMINO_SHELL` picks another bash.
 `TEMINO_CAPTURE=frame.ppm` saves every frame as it's drawn, for screenshots.
 
 ## Updates
@@ -221,6 +301,46 @@ Temino.app on macOS and the `temino` binary on Linux. On Haiku it replaces the
 package in `~/config/packages` when you quit, because swapping the package
 stops a running Temino. To turn off the daily check, switch it off in
 Settings (or put `updates=off` in the `settings` file). Updates need `curl`.
+
+## Releases
+
+A release is tagged `v<version>` and titled `Temino <version>`. Its files:
+
+| System | File | Built by |
+|---|---|---|
+| Mac, Apple silicon | `temino-<version>-macos-arm64.dmg` | `macos/bundle.sh` |
+| Mac, Intel | `temino-<version>-macos-x86_64.dmg` | `macos/bundle.sh` |
+| Linux, ARM64 | `temino-<version>-linux-arm64.tar.gz` | `linux/package.sh <binary> arm64` |
+| Linux, x86_64 | `temino-<version>-linux-x86_64.tar.gz` | `linux/package.sh <binary> x86_64` |
+| Haiku, arm64 | `temino-<version>-1-arm64.hpkg` | `haiku/package.sh` |
+| Haiku, x86_64 | `temino-<version>-1-x86_64.hpkg` | `haiku/cross.sh x86_64` |
+
+The updater picks its download by the end of these names (`src/update.rs`),
+so a renamed file strands installed copies. The notes are one sentence on
+what the release does for the user, a bullet per change, and a closing line
+naming the files:
+
+```
+Temino <version> <does this for you>.
+
+- **<Change>:** <what it does, in plain words>
+
+**Downloads:** Mac (Apple silicon): `temino-<version>-macos-arm64.dmg`. Mac (Intel): `temino-<version>-macos-x86_64.dmg`. Linux: `temino-<version>-linux-x86_64.tar.gz` (x86_64), `temino-<version>-linux-arm64.tar.gz` (ARM64). Haiku: the `.hpkg` for your system.
+```
+
+## Analytics
+
+The first time you run a build with analytics, Temino asks whether it may
+share anonymous usage data to help improve the product. Nothing is counted
+or sent before you answer yes, and you can change your mind at any time in
+Settings ("Share anonymous usage data"). What a yes shares: a random
+install id (hashed on the server, and gone after 40 days), the Temino
+version, your OS, CPU architecture, default shell kind and GPU backend, and
+counts of how features get used — launches, minutes in use, commands
+finished, blocks, tabs and panes opened, AI questions, searches, viewer
+opens, remote-control sessions, updates, settings changes and crashes.
+Never commands, terminal content, file paths or file names, and nothing
+tied to an account.
 
 ## Credits
 

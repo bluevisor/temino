@@ -6,31 +6,39 @@
 #![allow(clippy::too_many_arguments)]
 
 mod agent;
+mod analytics;
+mod api;
 mod app;
 mod ask;
-#[cfg(not(target_os = "haiku"))]
 mod avatar;
 mod bindings;
+mod cli;
 mod complete;
+mod crash;
+mod cursor;
 mod e2e;
 mod editor;
 mod fetch;
 mod find;
+mod fonts;
 #[cfg(not(target_os = "macos"))]
 mod gpu;
 #[cfg(target_os = "macos")]
 #[path = "metal.rs"]
 mod gpu;
 mod graphemes;
+mod hooks;
 mod json;
 mod keys;
 mod llm;
+mod notify;
+mod opener;
 mod pane;
 mod picture;
 mod platform;
-#[cfg(not(target_os = "haiku"))]
 mod relay;
 mod remote;
+mod resume;
 mod scene;
 mod session;
 mod settings;
@@ -60,6 +68,8 @@ pub enum Msg {
     Viewer(u64, platform::ViewerEvent),
     /// What a remote (the phone) asks this window to do.
     Remote(remote::Command),
+    /// A request over the API socket, for this window.
+    Api(api::Call),
 }
 
 /// History, the shell integration script and logs: ~/config/settings/Temino
@@ -123,6 +133,8 @@ pub fn write_private(path: &str, contents: impl AsRef<[u8]>) {
 pub fn fatal(message: &str) {
     eprintln!("temino: {message}");
     create_private_dir(&settings_dir());
+    // A crash, counted (a count only, and only with analytics consent).
+    analytics::bump(analytics::Counter::Crashes);
     store::log(message);
     // crash.log keeps the latest crash on its own, for a bug report.
     let line = format!("{} {} {message}\n", store::timestamp_now(), env!("CARGO_PKG_VERSION"));
@@ -155,6 +167,11 @@ fn main() {
     if args.get(1).map(String::as_str) == Some("--pty-exec") {
         std::process::exit(platform::pty_exec(&args[2..]));
     }
+    // `temino list`, `temino run …`, `temino mcp`: a client of the running
+    // Temino (cli.rs), not another window.
+    if args.get(1).is_some_and(|a| cli::COMMANDS.contains(&a.as_str())) {
+        std::process::exit(cli::run(&args[1..]));
+    }
     if args.get(1).map(String::as_str) == Some("--selftest") {
         let path = args.get(2).map_or("/tmp/temino-selftest.ppm", String::as_str);
         // Optional WIDTHxHEIGHT and frame count, for soak tests.
@@ -166,10 +183,19 @@ fn main() {
         let frames = args.get(4).and_then(|s| s.parse().ok()).unwrap_or(3);
         std::process::exit(app::selftest(path, width, height, frames));
     }
+    // Opened as the system's terminal (`temino -e htop`): a new tab in the
+    // Temino already running, or in this one once it's up.
+    let launch = opener::from_args(&args[1..]);
+    if launch.as_ref().is_some_and(opener::hand_to_running) {
+        std::process::exit(0);
+    }
     store::install_panic_hook();
+    crash::install();
 
     let (sender, receiver) = mpsc::channel();
     platform::app_new("application/x-vnd.bluevisor-Temino");
+    opener::install();
+    notify::install();
     platform::window_new("Temino", WIDTH, HEIGHT, sender.clone());
     // Command+N: another window with a core thread of its own, fresh.
     platform::on_new_window(|receiver, sender, cwd| app::run(receiver, sender, WIDTH, HEIGHT, app::Start::Fresh(cwd)));
@@ -182,6 +208,9 @@ fn main() {
         .name("temino core".into())
         .spawn(move || app::run(receiver, sender, WIDTH, HEIGHT, start))
         .expect("core thread");
+    if let Some(open) = launch {
+        opener::open(open);
+    }
     platform::app_run();
     std::process::exit(0);
 }
