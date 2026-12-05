@@ -9,16 +9,16 @@ impl App {
     /// A key while Settings ▸ Keys waits for one: it becomes the action's
     /// shortcut. False when nothing is waiting.
     pub(super) fn record_key(&mut self, key: &KeyEvent) -> bool {
-        let Some(action) = self.recording else { return false };
+        let Some(action) = self.recording_action() else { return false };
         self.dirty = true;
         let held = key.mods & (mods::COMMAND | mods::CONTROL | mods::OPTION | mods::SHIFT);
         match key.named {
             Some(Named::Escape) if held == 0 => {
-                self.recording = None;
+                self.modal = Modal::None;
                 return true;
             }
             Some(Named::Backspace | Named::Delete) if held == 0 => {
-                self.recording = None;
+                self.modal = Modal::None;
                 self.rebind(action, None);
                 return true;
             }
@@ -26,7 +26,7 @@ impl App {
         }
         match bindings::from_event(key) {
             Ok(combo) => {
-                self.recording = None;
+                self.modal = Modal::None;
                 self.rebind(action, Some(combo));
             }
             // Still waiting: the toast says what would do.

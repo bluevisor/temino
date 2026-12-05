@@ -205,13 +205,11 @@ impl App {
                 self.save_tabs();
             }
             Closed::Tab { next: None, .. } => {
-                self.tab_menu = None;
-                self.renaming = None;
+                self.drop_tab_modal();
                 self.close_window();
             }
             Closed::Tab { active_was, next: Some(next), .. } => {
-                self.tab_menu = None;
-                self.renaming = None;
+                self.drop_tab_modal();
                 // The pane that had focus, as this has always read it: the
                 // one in the tab now at the current tab's old place.
                 let before = self.tabs.get(active_was).map(|tab| tab.focus);

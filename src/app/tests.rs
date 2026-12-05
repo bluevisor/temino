@@ -158,13 +158,13 @@ fn a_right_click_opens_the_tabs_menu_and_its_close_closes_that_tab() {
     let middle = window.tabs[1].id;
     let at = window.row(middle);
     window.press(at, buttons::SECONDARY);
-    assert!(window.tab_menu.as_ref().is_some_and(|menu| menu.tab == middle && menu.kind == MenuKind::Tab));
+    assert!(window.open_menu().is_some_and(|menu| menu.tab == middle && menu.kind == MenuKind::Tab));
     // Another tab opens under the open menu: the menu is still its tab's.
     window.new_tab().unwrap();
     assert_eq!(window.tabs.index_of(middle), Some(1));
     window.menu_action(middle, MenuAction::Close);
     assert_eq!(window.shape(), [[1], [4], [3]]);
-    assert!(window.tab_menu.is_none());
+    assert!(window.open_menu().is_none());
     // A menu's action for a tab that has gone does nothing.
     window.menu_action(middle, MenuAction::Close);
     assert_eq!(window.shape(), [[1], [4], [3]]);
@@ -285,4 +285,161 @@ fn a_panes_saved_history_comes_back_to_that_pane_after_a_tab_closed_and_a_crash(
     let kept = std::fs::read_dir(pane_history_dir()).unwrap().count();
     assert!(kept >= 2, "{kept} history files");
     assert!(!std::path::Path::new(&format!("{}/{}", pane_history_dir(), key_name(keys[0]))).exists());
+}
+
+fn named(key: Named) -> KeyEvent {
+    KeyEvent { named: Some(key), mods: 0, raw_char: 0, bytes: Vec::new() }
+}
+
+impl Window {
+    fn key(&mut self, key: Named) {
+        self.ui(UiEvent::Key(named(key)));
+    }
+
+    /// Typed on the keyboard, a key a character.
+    fn keys(&mut self, text: &str) {
+        for c in text.chars() {
+            let event = KeyEvent { named: None, mods: 0, raw_char: c as u32, bytes: c.to_string().into_bytes() };
+            self.ui(UiEvent::Key(event));
+        }
+    }
+
+    /// A point in the middle of the focused pane.
+    fn in_pane(&self) -> (f32, f32) {
+        let id = self.focused_id().unwrap();
+        let rect = self.panes.iter().find(|pane| pane.id == id).unwrap().rect;
+        (rect.x + rect.w / 2.0, rect.y + rect.h / 2.0)
+    }
+
+    fn names(&self) -> Vec<Option<String>> {
+        self.tabs.iter().map(|tab| tab.name.clone()).collect()
+    }
+}
+
+#[test]
+fn a_tabs_name_is_typed_over_the_old_one_and_enter_keeps_it() {
+    let mut window = window(2);
+    window.start_rename(0);
+    assert!(window.is_renaming());
+    // The whole name starts selected: typing replaces it.
+    window.keys("build");
+    window.key(Named::Backspace);
+    window.keys("d");
+    window.key(Named::Enter);
+    assert!(!window.is_renaming());
+    assert_eq!(window.names(), [Some("build".to_owned()), None]);
+    // Escape leaves the name as it was.
+    window.start_rename(0);
+    window.keys("other");
+    window.key(Named::Escape);
+    assert!(!window.is_renaming());
+    assert_eq!(window.names(), [Some("build".to_owned()), None]);
+    // Cleared, the tab goes back to following its pane.
+    window.start_rename(0);
+    window.key(Named::Backspace);
+    window.key(Named::Enter);
+    assert_eq!(window.names(), [None, None]);
+}
+
+/// #144: a click anywhere off the box keeps the name typed, then does
+/// what it hit.
+#[test]
+fn a_click_off_the_rename_box_keeps_the_name_and_then_does_what_it_hit() {
+    let mut window = window(2);
+    window.start_rename(1);
+    window.keys("logs");
+    let pane = window.in_pane();
+    window.press(pane, buttons::PRIMARY);
+    assert!(!window.is_renaming());
+    assert_eq!(window.names(), [None, Some("logs".to_owned())]);
+    // A right click on another tab: the name is kept and that tab's menu opens.
+    window.render();
+    window.start_rename(1);
+    window.keys("tail");
+    let first = window.tabs[0].id;
+    let at = window.row(first);
+    window.press(at, buttons::SECONDARY);
+    assert_eq!(window.names(), [None, Some("tail".to_owned())]);
+    assert!(!window.is_renaming());
+    assert!(window.open_menu().is_some_and(|menu| menu.tab == first));
+}
+
+#[test]
+fn a_renamed_tab_that_closes_takes_its_rename_with_it() {
+    let mut window = window(3);
+    window.start_rename(1);
+    window.keys("gone");
+    window.handle(Msg::ShellExited(2, 0));
+    assert!(!window.is_renaming());
+    assert_eq!(window.names(), [None, None]);
+    // Keys go to the terminal again, not to a name.
+    window.keys("x");
+    assert_eq!(window.names(), [None, None]);
+}
+
+#[test]
+fn any_key_closes_an_open_menu_and_only_escape_stops_there() {
+    let mut window = window(2);
+    let at = window.row(window.tabs[0].id);
+    window.press(at, buttons::SECONDARY);
+    assert!(window.open_menu().is_some());
+    window.key(Named::Escape);
+    assert!(window.open_menu().is_none());
+    assert_eq!(window.tabs.len(), 2);
+    // A click off the menu closes it and does nothing else.
+    window.press(at, buttons::SECONDARY);
+    let pane = window.in_pane();
+    window.press(pane, buttons::PRIMARY);
+    assert!(window.open_menu().is_none());
+    assert!(matches!(window.pointer, Pointer::Idle));
+}
+
+#[test]
+fn a_settings_field_takes_typing_until_enter_saves_it() {
+    let mut window = window(1);
+    window.open_settings();
+    window.settings_action(Action::Edit(Field::TypesafeKey));
+    assert!(window.is_editing_field());
+    window.ui(UiEvent::Text("abc".to_owned()));
+    window.keys("d");
+    window.key(Named::Enter);
+    assert!(!window.is_editing_field());
+    assert_eq!(crate::setting("typesafe_key").as_deref(), Some("abcd"));
+    // Escape drops what was typed.
+    window.settings_action(Action::Edit(Field::TypesafeKey));
+    window.keys("zzz");
+    window.key(Named::Escape);
+    assert!(!window.is_editing_field());
+    assert_eq!(crate::setting("typesafe_key").as_deref(), Some("abcd"));
+    // Starting to rename a tab keeps what was typed in the field.
+    window.settings_action(Action::Edit(Field::TypesafeKey));
+    window.keys("k2");
+    window.finish_field();
+    window.start_rename(0);
+    assert!(window.is_renaming() && !window.is_editing_field());
+    assert_eq!(crate::setting("typesafe_key").as_deref(), Some("k2"));
+    window.key(Named::Escape);
+    crate::save_setting("typesafe_key", "");
+}
+
+#[test]
+fn settings_waiting_for_a_shortcut_takes_the_next_key_and_escape_stops_it() {
+    let mut window = window(2);
+    window.open_settings();
+    window.settings_action(Action::RecordKey("new_tab"));
+    assert_eq!(window.recording_action(), Some("new_tab"));
+    // The same shortcut clicked again stops waiting.
+    window.settings_action(Action::RecordKey("new_tab"));
+    assert_eq!(window.recording_action(), None);
+    window.settings_action(Action::RecordKey("new_tab"));
+    window.key(Named::Escape);
+    assert_eq!(window.recording_action(), None);
+    // Escape went to the wait, not on to close anything.
+    assert_eq!(window.tabs.len(), 3);
+    // A click anywhere but a shortcut stops waiting too.
+    window.settings_action(Action::RecordKey("new_tab"));
+    window.render();
+    let at = window.row(window.tabs[0].id);
+    window.press(at, buttons::PRIMARY);
+    assert_eq!(window.recording_action(), None);
 }

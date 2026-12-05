@@ -200,8 +200,7 @@ impl App {
     fn move_pane_to_tab(&mut self, id: u64, to: Option<usize>) {
         let Some(moved) = self.tabs.move_pane(id, to) else { return };
         if moved.emptied {
-            self.tab_menu = None;
-            self.renaming = None;
+            self.drop_tab_modal();
         }
         self.switch_tab(moved.target);
         self.relayout();

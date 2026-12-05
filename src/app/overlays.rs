@@ -20,7 +20,7 @@ impl App {
     pub(super) fn draw_tab_menu(&mut self) {
         let account_up = !self.account_menu_down();
         let Some((opened, up)) =
-            self.tab_menu.as_ref().map(|menu| (menu.opened, menu.kind == MenuKind::Account && account_up))
+            self.open_menu().map(|menu| (menu.opened, menu.kind == MenuKind::Account && account_up))
         else {
             self.hits.menu_hits.clear();
             self.hits.menu_rect = Rect::default();
@@ -37,7 +37,7 @@ impl App {
     fn draw_open_menu(&mut self) {
         self.hits.menu_hits.clear();
         self.hits.menu_rect = Rect::default();
-        let Some(menu) = &self.tab_menu else { return };
+        let Some(menu) = self.open_menu() else { return };
         match menu.kind {
             MenuKind::Pane => return self.draw_pane_menu(),
             MenuKind::Account => return self.draw_account_menu(),
@@ -153,7 +153,7 @@ impl App {
     /// Settings ▸ Remote Control), Settings, and signing in or out.
     pub(super) fn draw_account_menu(&mut self) {
         let down = self.account_menu_down();
-        let Some(menu) = &self.tab_menu else { return };
+        let Some(menu) = self.open_menu() else { return };
         let who = account_info();
         let profile = 46.0;
         let mut h = 12.0 + MENU_ROW;
@@ -228,7 +228,7 @@ impl App {
         *menu_rect = rect;
     }
     pub(super) fn draw_pane_menu(&mut self) {
-        let Some(menu) = &self.tab_menu else { return };
+        let Some(menu) = self.open_menu() else { return };
         let cmd = platform::shortcut;
         let mut rows: Vec<(&str, String, MenuAction)> = vec![
             ("Copy", cmd("C"), MenuAction::Copy),

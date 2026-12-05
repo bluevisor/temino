@@ -265,7 +265,7 @@ impl App {
             editor: self.theme_edit_values(),
             mode: self.shown_mode(),
             keys: self.bindings.list.clone(),
-            recording: self.recording,
+            recording: self.recording_action(),
             ligatures: self.ctx.text.ligatures,
             font: crate::setting("font").filter(|f| !f.is_empty()).unwrap_or_else(|| "JetBrains Mono".to_owned()),
             fonts: match self.settings.open {
@@ -303,7 +303,10 @@ impl App {
             see_through: cfg!(target_os = "macos"),
             provider: crate::llm::PROVIDERS.iter().position(|&p| p == crate::llm::chosen()).unwrap_or(0),
             fields: Field::ALL.map(|field| crate::setting(&field.key()).unwrap_or_default()),
-            editing: self.field.clone(),
+            editing: match &self.modal {
+                Modal::Field(field, text, selected) => Some((*field, text.clone(), *selected)),
+                _ => None,
+            },
             previewing: self.previewing.is_some(),
             remote: Some(crate::relay::signed_in()),
             remote_account: ["account_login", "account_name"]
@@ -353,9 +356,12 @@ impl App {
             }
             Action::Mode(mode) => self.set_mode(mode),
             Action::RecordKey(action) => {
-                self.finish_field();
                 // A second click on the one waiting stops waiting.
-                self.recording = if self.recording == Some(action) { None } else { Some(action) };
+                let waiting = self.recording_action() == Some(action);
+                self.end_modal();
+                if !waiting {
+                    self.open_modal(Modal::Recording(action));
+                }
             }
             Action::ResetKey(action) => self.rebind(action, bindings::default_combo(action)),
             Action::ResetKeys => self.reset_keys(),
@@ -453,7 +459,7 @@ impl App {
                     Field::ThemeName | Field::ThemeHex => self.theme_field_text(field),
                     _ => crate::setting(&field.key()).unwrap_or_default(),
                 };
-                self.field = Some((field, text, true));
+                self.open_modal(Modal::Field(field, text, true));
             }
             Action::ThemeEditor(open) => {
                 self.finish_field();
@@ -500,7 +506,9 @@ impl App {
     }
     /// Ends typing in a Settings field, keeping what was typed.
     pub(super) fn finish_field(&mut self) {
-        let Some((field, text, _)) = self.field.take() else { return };
+        let Modal::Field(field, text, _) = &self.modal else { return };
+        let (field, text) = (*field, text.clone());
+        self.modal = Modal::None;
         if matches!(field, Field::ThemeName | Field::ThemeHex) {
             self.finish_theme_field(field, &text);
             self.dirty = true;
@@ -514,8 +522,11 @@ impl App {
     }
     /// A key while typing in a Settings field; false lets it through.
     pub(super) fn field_key(&mut self, key: &KeyEvent) -> bool {
-        let Some((_, text, selected)) = self.field.as_mut() else { return false };
+        if !self.is_editing_field() {
+            return false;
+        }
         self.dirty = true;
+        let Some((text, selected)) = self.field_mut() else { return false };
         if key.cmd() {
             match key.base_char() {
                 Some('a') => *selected = true,
@@ -538,7 +549,7 @@ impl App {
         }
         match key.named {
             Some(Named::Enter | Named::Tab) => self.finish_field(),
-            Some(Named::Escape) => self.field = None,
+            Some(Named::Escape) => self.modal = Modal::None,
             Some(Named::Backspace | Named::Delete) if *selected => text.clear(),
             Some(Named::Backspace) => {
                 crate::editor::pop_grapheme(text);
@@ -556,7 +567,7 @@ impl App {
             }
             None => {}
         }
-        if let Some((_, _, selected)) = self.field.as_mut() {
+        if let Some((_, selected)) = self.field_mut() {
             *selected = false;
         }
         true

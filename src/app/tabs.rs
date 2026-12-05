@@ -274,12 +274,14 @@ impl App {
     pub(super) fn start_rename(&mut self, index: usize) {
         let Some(tab) = self.tabs.get(index) else { return };
         let name = tab.name.clone().unwrap_or_else(|| self.tab_title(index));
-        self.renaming = Some(Rename { tab: tab.id, name, selected: true });
+        let rename = Rename { tab: tab.id, name, selected: true };
+        self.open_modal(Modal::Rename(rename));
     }
     /// Ends renaming, keeping the name typed; an empty name goes back to the
     /// pane's title.
     pub(super) fn finish_rename(&mut self) {
-        let Some(rename) = self.renaming.take() else { return };
+        let Modal::Rename(_) = self.modal else { return };
+        let Modal::Rename(rename) = std::mem::replace(&mut self.modal, Modal::None) else { return };
         if let Some(index) = self.tabs.index_of(rename.tab) {
             let tab = &self.tabs[index];
             let name = rename.name.trim().to_owned();
@@ -295,7 +297,7 @@ impl App {
     }
     /// A key while renaming a tab; false lets it through.
     pub(super) fn rename_key(&mut self, key: &KeyEvent) -> bool {
-        let Some(rename) = self.renaming.as_mut() else { return false };
+        let Some(rename) = self.renaming_mut() else { return false };
         if key.cmd() {
             if key.base_char() == Some('a') {
                 rename.selected = true;
@@ -306,7 +308,7 @@ impl App {
         }
         match key.named {
             Some(Named::Enter) => self.finish_rename(),
-            Some(Named::Escape) => self.renaming = None,
+            Some(Named::Escape) => self.modal = Modal::None,
             Some(Named::Backspace | Named::Delete) if rename.selected => rename.name.clear(),
             Some(Named::Backspace) => {
                 crate::editor::pop_grapheme(&mut rename.name);
@@ -324,7 +326,7 @@ impl App {
             }
             None => {}
         }
-        if let Some(rename) = self.renaming.as_mut() {
+        if let Some(rename) = self.renaming_mut() {
             rename.selected = false;
         }
         true
@@ -333,10 +335,10 @@ impl App {
         self.finish_rename();
         let Some(id) = self.tabs.get(tab).map(|tab| tab.id) else { return };
         self.switch_tab(tab);
-        self.tab_menu = Some(TabMenu { tab: id, x, y, kind: MenuKind::Tab, opened: Instant::now() });
+        self.open_modal(Modal::Menu(TabMenu { tab: id, x, y, kind: MenuKind::Tab, opened: Instant::now() }));
     }
     pub(super) fn menu_action(&mut self, tab: TabId, action: MenuAction) {
-        self.tab_menu = None;
+        self.take_menu();
         // The tab the menu was opened on, where it is now. Gone (its
         // shell exited under the open menu), what acts on it does nothing.
         let on_tab = matches!(

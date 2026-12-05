@@ -250,6 +250,22 @@ struct Rename {
     selected: bool,
 }
 
+/// What has the keyboard, and the next click, before the panes do. One
+/// at a time: opening one ends the one before it, a name or a field kept
+/// as typed (see `App::open_modal`).
+enum Modal {
+    None,
+    /// A tab's name, typed in its row.
+    Rename(Rename),
+    /// A Settings text field: which, its text, and whether that's all
+    /// selected.
+    Field(Field, String, bool),
+    /// Settings ▸ Keys waiting for the keys to bind this action to.
+    Recording(&'static str),
+    /// A tab's menu, the focused pane's or the account's.
+    Menu(TabMenu),
+}
+
 /// How a tab is drawn in the tab list.
 struct TabView {
     id: TabId,
@@ -410,14 +426,11 @@ pub struct App {
     /// link is.
     header_hover: Option<u64>,
     server_hover: Option<u64>,
-    tab_menu: Option<TabMenu>,
+    /// What has the keyboard and the next click before the panes do.
+    modal: Modal,
     /// The tab number a ⌘-digit just picked and when: a quick next digit
     /// extends it (⌘1 ⌘2 → tab 12).
     tab_digits: Option<(usize, Instant)>,
-    renaming: Option<Rename>,
-    /// The Settings text field being typed in, its text, and whether
-    /// that's all selected.
-    field: Option<(Field, String, bool)>,
     hover_tab: Option<TabId>,
     /// When the pointer came onto the hovered tab, for its path's label.
     hover_at: Instant,
@@ -448,8 +461,6 @@ pub struct App {
     background: Option<usize>,
     /// Light or Dark, as picked in Settings; None: each theme's own.
     mode: Option<Mode>,
-    /// Settings ▸ Keys waiting for the keys to bind this action to.
-    recording: Option<&'static str>,
     /// The fonts Settings' font list offers (None: the bundled one), as of
     /// it opening.
     font_choices: Vec<Option<String>>,
@@ -605,10 +616,8 @@ impl App {
             hits: Hits::default(),
             header_hover: None,
             server_hover: None,
-            tab_menu: None,
+            modal: Modal::None,
             tab_digits: None,
-            renaming: None,
-            field: None,
             hover_tab: None,
             hover_at: Instant::now(),
             mouse: (0.0, 0.0),
@@ -625,7 +634,6 @@ impl App {
             theme_edit: None,
             background,
             mode,
-            recording: None,
             font_choices: Vec::new(),
             opacity,
             blur: crate::setting("blur").as_deref() == Some("on"),
@@ -667,6 +675,89 @@ impl App {
         }
         crate::trace("app: shell started");
         Ok(app)
+    }
+
+    // ---- what has the keyboard before the panes do --------------------
+
+    /// Opens `modal`, ending whatever was open: a name or a field being
+    /// typed is kept, a menu closes, a wait for a shortcut stops.
+    fn open_modal(&mut self, modal: Modal) {
+        self.end_modal();
+        self.modal = modal;
+    }
+
+    /// Ends whatever is open, keeping a name or a field as typed.
+    fn end_modal(&mut self) {
+        match self.modal {
+            Modal::Rename(_) => self.finish_rename(),
+            Modal::Field(..) => self.finish_field(),
+            Modal::Recording(_) | Modal::Menu(_) => self.modal = Modal::None,
+            Modal::None => {}
+        }
+    }
+
+    fn open_menu(&self) -> Option<&TabMenu> {
+        match &self.modal {
+            Modal::Menu(menu) => Some(menu),
+            _ => None,
+        }
+    }
+
+    /// Closes the open menu, if one is; it, to act on or put back.
+    fn take_menu(&mut self) -> Option<TabMenu> {
+        match std::mem::replace(&mut self.modal, Modal::None) {
+            Modal::Menu(menu) => Some(menu),
+            other => {
+                self.modal = other;
+                None
+            }
+        }
+    }
+
+    fn renaming(&self) -> Option<&Rename> {
+        match &self.modal {
+            Modal::Rename(rename) => Some(rename),
+            _ => None,
+        }
+    }
+
+    fn renaming_mut(&mut self) -> Option<&mut Rename> {
+        match &mut self.modal {
+            Modal::Rename(rename) => Some(rename),
+            _ => None,
+        }
+    }
+
+    fn is_renaming(&self) -> bool {
+        self.renaming().is_some()
+    }
+
+    /// Stops renaming without keeping the name; the open menu, if it's
+    /// that instead, closes. For when the tab they were for may be gone.
+    fn drop_tab_modal(&mut self) {
+        if matches!(self.modal, Modal::Rename(_) | Modal::Menu(_)) {
+            self.modal = Modal::None;
+        }
+    }
+
+    /// The Settings field being typed in: its text, and whether that's all
+    /// selected.
+    fn field_mut(&mut self) -> Option<(&mut String, &mut bool)> {
+        match &mut self.modal {
+            Modal::Field(_, text, selected) => Some((text, selected)),
+            _ => None,
+        }
+    }
+
+    fn is_editing_field(&self) -> bool {
+        matches!(self.modal, Modal::Field(..))
+    }
+
+    fn recording_action(&self) -> Option<&'static str> {
+        match self.modal {
+            Modal::Recording(action) => Some(action),
+            _ => None,
+        }
     }
 
     // ---- panes and tabs -----------------------------------------------
@@ -866,7 +957,7 @@ impl App {
                 _ => None,
             };
             if let Some((kind, x, y)) = kind {
-                self.tab_menu = Some(TabMenu { tab: self.tabs.active_id(), x, y, kind, opened: now });
+                self.open_modal(Modal::Menu(TabMenu { tab: self.tabs.active_id(), x, y, kind, opened: now }));
                 self.dirty = true;
                 return;
             }

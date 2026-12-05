@@ -189,7 +189,7 @@ impl App {
         }
         let summary = self.titles.get(&self.tabs.active_id()).and_then(|title| title.summary.clone());
         let sidebar = self.strip == TabStrip::Left && self.tab_list_visible();
-        let menu_open = self.tab_menu.as_ref().is_some_and(|menu| menu.kind == MenuKind::Account);
+        let menu_open = self.open_menu().is_some_and(|menu| menu.kind == MenuKind::Account);
         let (mx, my) = self.mouse;
         let Self { scene, ctx, title, hits, .. } = self;
         let Hits { collapse_hit, account_hit, .. } = hits;
@@ -300,8 +300,7 @@ impl App {
                     color: self.tabs[index].color.map(|c| Color::hex(TAB_COLORS[c])),
                     mark: self.tabs[index].mark,
                     editing: self
-                        .renaming
-                        .as_ref()
+                        .renaming()
                         .filter(|rename| rename.tab == self.tabs[index].id)
                         .map(|rename| (rename.name.clone(), rename.selected)),
                 }
@@ -704,7 +703,7 @@ impl App {
     /// to compact at the other end (above it when compact, as it expands
     /// back).
     fn draw_sidebar_foot(&mut self, area: Rect, foot: f32) {
-        let menu_open = self.tab_menu.as_ref().is_some_and(|menu| menu.kind == MenuKind::Account);
+        let menu_open = self.open_menu().is_some_and(|menu| menu.kind == MenuKind::Account);
         let Self { scene, ctx, .. } = self;
         let Ctx { text, theme, .. } = ctx;
         scene.push_clip(Rect::new(0.0, area.y, area.w - 1.0, area.h));
@@ -790,7 +789,7 @@ impl App {
         draw_tab_background(&mut self.scene, &self.ctx.theme, card, tab.color, current, dragged, hovered);
         self.draw_tab(index, tab, head, None, true);
         let focus = self.tabs.get(index).map(|tab| tab.focus);
-        let idle = matches!(self.pointer, Pointer::Idle) && self.tab_menu.is_none();
+        let idle = matches!(self.pointer, Pointer::Idle) && self.open_menu().is_none();
         let (mx, my) = self.mouse;
         let t = self.ctx.blink_epoch.elapsed().as_secs_f32();
         let Self { scene, ctx, hits, .. } = self;
@@ -852,7 +851,7 @@ impl App {
     /// full row's folder after a moment, when its title doesn't show it.
     pub(super) fn draw_tab_hint(&mut self, tabs: &[TabView]) {
         // An open menu would sit under the hint.
-        if !matches!(self.pointer, Pointer::Idle) || self.tab_menu.is_some() {
+        if !matches!(self.pointer, Pointer::Idle) || self.open_menu().is_some() {
             return;
         }
         let (mx, my) = self.mouse;

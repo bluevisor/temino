@@ -58,7 +58,7 @@ impl App {
             UiEvent::Text(text) => {
                 self.preedit.clear();
                 self.ctx.blink_epoch = Instant::now();
-                if let Some((_, field, selected)) = self.field.as_mut() {
+                if let Some((field, selected)) = self.field_mut() {
                     if std::mem::take(selected) {
                         field.clear();
                     }
@@ -101,7 +101,7 @@ impl App {
         if self.record_key(&key) {
             return;
         }
-        if self.renaming.is_none() && self.field.is_none() {
+        if !self.is_renaming() && !self.is_editing_field() {
             if self.bindings.refresh() && !self.bindings.errors.is_empty() {
                 let errors = &self.bindings.errors;
                 self.ctx.show_toast(&format!("Keys file: {} not understood ({})", errors.len(), errors[0]));
@@ -154,7 +154,7 @@ impl App {
     }
     /// Window shortcuts (tabs, splits, font size); the rest go to the pane.
     pub(super) fn default_key(&mut self, key: KeyEvent) {
-        if self.tab_menu.take().is_some() && key.named == Some(Named::Escape) {
+        if self.take_menu().is_some() && key.named == Some(Named::Escape) {
             return;
         }
         if key.named == Some(Named::Escape) {
@@ -369,15 +369,15 @@ impl App {
         }
         // So does a click off the box a tab's name is typed in, keeping
         // the name, whatever else the click then does.
-        let on_rename = self.renaming.is_some() && self.hits.rename_field.contains(x, y);
+        let on_rename = self.is_renaming() && self.hits.rename_field.contains(x, y);
         if !on_rename {
             self.finish_rename();
         }
         let in_settings = matches!(self.pane_at(x, y), Some((SETTINGS, _)));
         let action = if in_settings { self.settings.action_at(x, y) } else { None };
         // A click anywhere but a shortcut stops waiting for keys.
-        if self.recording.is_some() && !matches!(action, Some(Action::RecordKey(_))) {
-            self.recording = None;
+        if self.recording_action().is_some() && !matches!(action, Some(Action::RecordKey(_))) {
+            self.modal = Modal::None;
             self.dirty = true;
         }
         // A click off the open list closes it, and does nothing else.
@@ -392,12 +392,12 @@ impl App {
                 return;
             }
         }
-        if let Some(menu) = self.tab_menu.take() {
+        if let Some(menu) = self.take_menu() {
             // A click anywhere else only closes the menu.
             if let Some(&(_, action)) = self.hits.menu_hits.iter().find(|(r, _)| r.contains(x, y)) {
                 self.menu_action(menu.tab, action);
             } else if self.hits.menu_rect.contains(x, y) {
-                self.tab_menu = Some(menu);
+                self.modal = Modal::Menu(menu);
             }
             return;
         }
@@ -426,8 +426,8 @@ impl App {
         }
         if self.hits.account_hit.contains(x, y) {
             let (x, y) = self.account_menu_at();
-            self.tab_menu =
-                Some(TabMenu { tab: self.tabs.active_id(), x, y, kind: MenuKind::Account, opened: Instant::now() });
+            let menu = TabMenu { tab: self.tabs.active_id(), x, y, kind: MenuKind::Account, opened: Instant::now() };
+            self.open_modal(Modal::Menu(menu));
             self.dirty = true;
             return;
         }
@@ -534,8 +534,8 @@ impl App {
         let reports = self.panes.iter().find(|p| p.id == id).is_some_and(|p| p.reports_mouse());
         if secondary && !(reports && mods & platform::mods::SHIFT == 0) {
             self.finish_rename();
-            self.tab_menu =
-                Some(TabMenu { tab: self.tabs.active_id(), x, y, kind: MenuKind::Pane, opened: Instant::now() });
+            let menu = TabMenu { tab: self.tabs.active_id(), x, y, kind: MenuKind::Pane, opened: Instant::now() };
+            self.open_modal(Modal::Menu(menu));
             return;
         }
         self.pointer = Pointer::Pane(id);
@@ -549,7 +549,7 @@ impl App {
     /// Photoshop; the divider then follows the pointer the new way.
     pub(super) fn modifiers_changed(&mut self, mods: u32) {
         let pressed = mods & platform::mods::OPTION != 0 && self.held & platform::mods::OPTION == 0;
-        if self.tab_menu.is_some() && (mods ^ self.held) & platform::mods::OPTION != 0 {
+        if self.open_menu().is_some() && (mods ^ self.held) & platform::mods::OPTION != 0 {
             // The menu's colors swap to their alternates while Option is held.
             self.dirty = true;
         }
