@@ -33,7 +33,7 @@ impl App {
         self.preview_failed = false;
         match preview {
             Preview::Theme(index) => {
-                let Some(palette) = self.themes.get(index) else { return };
+                let Some(palette) = self.themes.all().get(index) else { return };
                 // Picked, a theme drops the background preset.
                 let mode = self.mode.unwrap_or_else(|| palette.mode());
                 self.ctx.theme = build_theme(palette, None, self.ctx.theme.opacity, mode);
@@ -44,7 +44,7 @@ impl App {
                 if index >= backgrounds(mode).len() {
                     return;
                 }
-                let palette = self.themes.get(self.palette).unwrap_or(&self.themes[0]);
+                let palette = self.themes.current();
                 self.ctx.theme = build_theme(palette, Some(index), self.ctx.theme.opacity, mode);
                 platform::set_background(self.ctx.theme.background.to_rgb8());
             }

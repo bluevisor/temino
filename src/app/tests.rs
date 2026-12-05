@@ -467,3 +467,34 @@ fn the_window_wakes_for_every_timer_thats_running_and_no_later() {
     assert!(window.ctx.toast.is_none() && window.dirty);
     assert_eq!(window.timer_at(Timer::Toast), None);
 }
+
+/// The theme in use was kept as its place in the list, and the list is
+/// read again from the folder: a file added before it (by another
+/// window) left the editor on the theme now at that place, and Delete
+/// removed that one's file.
+#[test]
+fn the_editor_deletes_the_theme_in_use_after_another_was_added_before_it() {
+    let dir = themes_dir();
+    std::fs::create_dir_all(&dir).unwrap();
+    let file = |name: &str| format!("{dir}/{name}.conf");
+    let colors = "background = #101010\nforeground = #f0f0f0\n";
+    std::fs::write(file("Test Zed"), colors).unwrap();
+    let mut window = window(1);
+    window.pick_theme("Test Zed");
+    window.open_theme_editor(true);
+    assert_eq!(window.theme_edit_values().map(|edit| edit.palette.name).as_deref(), Some("Test Zed"));
+    // Another window saves a theme that sorts before it, and this one
+    // opens its list of themes.
+    std::fs::write(file("Test Aaa"), colors).unwrap();
+    window.open_settings();
+    window.settings_action(Action::List(List::Themes));
+    assert_eq!(window.theme_edit_values().map(|edit| edit.palette.name).as_deref(), Some("Test Zed"));
+    // Delete asks once, then removes it.
+    window.delete_theme();
+    window.delete_theme();
+    assert!(!std::path::Path::new(&file("Test Zed")).exists());
+    assert!(std::path::Path::new(&file("Test Aaa")).exists());
+    assert_eq!(window.themes.current().name, "Test Aaa");
+    let _ = std::fs::remove_file(file("Test Aaa"));
+    crate::save_setting("theme", "");
+}

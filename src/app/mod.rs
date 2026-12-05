@@ -23,7 +23,7 @@ use crate::scene::{Quad, Rect, Scene, LAYER_CONTENT, LAYER_OVERLAY};
 use crate::settings::{self, Action, Field, List};
 use crate::shells::{self, KINDS};
 use crate::text::{Style, TextSystem, UI, UI_BOLD};
-use crate::theme::{self, backgrounds, Color, Mode, Palette, Theme, OPACITIES, SURFACE_LIFT};
+use crate::theme::{self, backgrounds, Color, Mode, Palette, Theme, Themes, OPACITIES, SURFACE_LIFT};
 use crate::ui;
 use crate::update::{self, Release};
 use crate::viewer::{self, Viewer};
@@ -449,10 +449,9 @@ pub struct App {
     settings: settings::Page,
     /// The theme library, the scheme in use, and the background picked
     /// over it (None: the scheme's own).
-    themes: Vec<Palette>,
+    themes: Themes,
     /// The keys file, as last read.
     bindings: Bindings,
-    palette: usize,
     /// The choice the pointer is over in Settings, shown for now in place
     /// of the one in use (see `preview`), and whether it failed to load.
     previewing: Option<settings::Preview>,
@@ -552,11 +551,10 @@ impl App {
         crate::trace("app: fonts ready");
         let background = load_background();
         let opacity = load_opacity();
-        let themes = theme::library(&themes_dir());
-        let palette = crate::setting("theme").and_then(|name| themes.iter().position(|t| t.name == name)).unwrap_or(0);
+        let themes = Themes::load(&themes_dir(), crate::setting("theme").as_deref());
         let mode = crate::setting("appearance").and_then(|value| Mode::parse(&value));
-        let shown_mode = mode.unwrap_or_else(|| themes[palette].mode());
-        let theme = build_theme(&themes[palette], background, OPACITIES[opacity] as f32 / 100.0, shown_mode);
+        let shown_mode = mode.unwrap_or_else(|| themes.current().mode());
+        let theme = build_theme(themes.current(), background, OPACITIES[opacity] as f32 / 100.0, shown_mode);
         platform::set_background(theme.background.to_rgb8());
         let names = backgrounds(shown_mode).map(|(name, _)| name);
         platform::set_background_menu(&names, background.unwrap_or(usize::MAX));
@@ -630,7 +628,6 @@ impl App {
             settings: settings::Page::default(),
             themes,
             bindings: Bindings::default(),
-            palette,
             previewing: None,
             preview_failed: false,
             theme_edit: None,

@@ -9,7 +9,7 @@ use crate::theme::{Channel, Slot};
 impl App {
     /// The theme in use, if it's one of your own.
     fn own_theme(&self) -> Option<&Palette> {
-        self.themes.get(self.palette).filter(|t| t.file.is_some())
+        Some(self.themes.current()).filter(|t| t.file.is_some())
     }
 
     /// What the editor draws, while it's open on a theme of your own.
@@ -26,9 +26,8 @@ impl App {
 
     /// Picks the theme called `name` from a freshly read library.
     fn select_theme(&mut self, name: &str) {
-        self.themes = theme::library(&themes_dir());
-        self.palette = self.themes.iter().position(|t| t.name == name).unwrap_or(0);
-        crate::save_setting("theme", &self.themes[self.palette].name);
+        self.themes.select(name);
+        crate::save_setting("theme", &self.themes.current().name);
         self.apply_theme();
     }
 
@@ -46,13 +45,13 @@ impl App {
     /// background picked over it included), saved as a theme of your own
     /// and opened in the editor.
     pub(super) fn duplicate_theme(&mut self) {
-        self.themes = theme::library(&themes_dir());
+        self.themes.reload();
         let mode = self.shown_mode();
-        let Some(current) = self.themes.get(self.palette) else { return };
+        let current = self.themes.current();
         // Named for the version shown when it isn't the theme's own.
         let base =
             if current.mode() == mode { current.name.clone() } else { format!("{} {}", current.name, mode.name()) };
-        let name = theme::copy_name(&self.themes, &base);
+        let name = theme::copy_name(self.themes.all(), &base);
         let mut copy = current.in_mode(mode).copy_as(&name);
         if let Some(&(_, rgb)) = self.background.and_then(|i| backgrounds(mode).get(i)) {
             copy.background = rgb;
@@ -82,14 +81,12 @@ impl App {
         }
         let Some(own) = self.own_theme() else { return };
         let (name, path) = (own.name.clone(), own.file.clone().unwrap_or_default());
+        let previous = self.themes.name_before();
         if let Err(error) = std::fs::remove_file(&path) {
             crate::store::log(&format!("delete theme {}: {error}", path.display()));
             self.ctx.show_toast(&format!("Couldn't delete {name}"));
             return;
         }
-        let before = self.palette.saturating_sub(1);
-        self.themes = theme::library(&themes_dir());
-        let previous = self.themes.get(before.min(self.themes.len() - 1)).map(|t| t.name.clone()).unwrap_or_default();
         self.select_theme(&previous);
         self.theme_edit = None;
         self.ctx.show_toast(&format!("Deleted {name}"));
@@ -104,7 +101,7 @@ impl App {
     /// Sets the picked color of the theme being edited, saves it, and shows it.
     fn set_color(&mut self, rgb: u32) {
         let Some((slot, _)) = self.theme_edit else { return };
-        let Some(own) = self.themes.get_mut(self.palette).filter(|t| t.file.is_some()) else { return };
+        let Some(own) = Some(self.themes.current_mut()).filter(|t| t.file.is_some()) else { return };
         slot.set(own, rgb);
         if let Err(error) = own.save() {
             self.ctx.show_toast(&error);
@@ -140,7 +137,7 @@ impl App {
             return;
         }
         let Some(own) = self.own_theme().cloned() else { return };
-        let name = match theme::check_name(&self.themes, text, Some(self.palette)) {
+        let name = match theme::check_name(self.themes.all(), text, Some(self.themes.index())) {
             Ok(name) if name == own.name => return,
             Ok(name) => name,
             Err(why) => return self.ctx.show_toast(&why),

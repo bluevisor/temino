@@ -3,7 +3,7 @@ use super::*;
 impl App {
     /// Light or Dark: the one picked, else the theme's own.
     pub(super) fn shown_mode(&self) -> Mode {
-        self.mode.unwrap_or_else(|| self.themes.get(self.palette).map_or(Mode::Dark, Palette::mode))
+        self.mode.unwrap_or_else(|| self.themes.current().mode())
     }
     /// Settings ▸ Appearance ▸ Light or dark: every theme in `mode` from now on.
     pub(super) fn set_mode(&mut self, mode: Mode) {
@@ -70,12 +70,21 @@ impl App {
     /// Settings ▸ Theme: the scheme `step` places along the library; its
     /// own background replaces one picked before.
     pub(super) fn step_theme(&mut self, step: i32) {
-        self.themes = theme::library(&themes_dir());
-        let n = self.themes.len() as i32;
-        self.palette = (self.palette as i32 + step).rem_euclid(n) as usize;
+        self.themes.step(step);
+        self.theme_picked();
+    }
+    /// Settings ▸ Theme ▸ the list: the theme called `name`, if it's
+    /// still there.
+    pub(super) fn pick_theme(&mut self, name: &str) {
+        if self.themes.select(name) {
+            self.theme_picked();
+        }
+    }
+    /// A theme was picked: it's saved as the one to use, and shown.
+    fn theme_picked(&mut self) {
         self.background = None;
         crate::save_setting("background", "");
-        crate::save_setting("theme", &self.themes[self.palette].name);
+        crate::save_setting("theme", &self.themes.current().name);
         // The editor stays open from one theme of your own to the next.
         self.open_theme_editor(self.theme_edit.is_some());
         self.apply_theme();
@@ -98,7 +107,7 @@ impl App {
     }
     pub(super) fn apply_theme(&mut self) {
         let mode = self.shown_mode();
-        let palette = self.themes.get(self.palette).unwrap_or(&self.themes[0]);
+        let palette = self.themes.current();
         self.ctx.theme = build_theme(palette, self.background, self.ctx.theme.opacity, mode);
         platform::set_background(self.ctx.theme.background.to_rgb8());
         let names = backgrounds(mode).map(|(name, _)| name);
@@ -255,13 +264,13 @@ impl App {
     pub(super) fn settings_values(&self) -> settings::Values {
         settings::Values {
             background: self.background,
-            theme: self.themes.get(self.palette).map(|t| t.name.clone()).unwrap_or_default(),
-            themes: self.themes.len(),
+            theme: self.themes.current().name.clone(),
+            themes: self.themes.all().len(),
             palettes: match self.settings.open {
-                Some(List::Themes) => self.themes.iter().map(|p| p.in_mode(self.shown_mode())).collect(),
+                Some(List::Themes) => self.themes.all().iter().map(|p| p.in_mode(self.shown_mode())).collect(),
                 _ => Vec::new(),
             },
-            palette: self.palette,
+            palette: self.themes.index(),
             editor: self.theme_edit_values(),
             mode: self.shown_mode(),
             keys: self.bindings.list.clone(),
@@ -334,7 +343,13 @@ impl App {
             Action::Font(step) => self.step_font(step),
             Action::List(list) => {
                 match list {
-                    List::Themes => self.themes = theme::library(&themes_dir()),
+                    List::Themes => {
+                        // The one in use deleted elsewhere: what shows
+                        // follows what the list now marks.
+                        if !self.themes.reload() {
+                            self.apply_theme();
+                        }
+                    }
                     List::Fonts => self.font_choices = App::font_choices(),
                 }
                 self.settings.toggle(list);
@@ -342,7 +357,10 @@ impl App {
             Action::PickTheme(index) => {
                 self.settings.open = None;
                 self.previewing = None;
-                self.step_theme(index as i32 - self.palette as i32);
+                // By name: the list may read differently by now.
+                if let Some(name) = self.themes.all().get(index).map(|t| t.name.clone()) {
+                    self.pick_theme(&name);
+                }
             }
             Action::PickFont(index) => {
                 self.settings.open = None;
