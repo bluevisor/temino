@@ -69,7 +69,7 @@ impl Window {
 
     /// The middle of tab `id`'s row in the tab list, as last drawn.
     fn row(&self, id: TabId) -> (f32, f32) {
-        let (rect, _) = self.tab_hits.iter().find(|(_, tab)| *tab == id).expect("the tab's row");
+        let (rect, _) = self.hits.tab_hits.iter().find(|(_, tab)| *tab == id).expect("the tab's row");
         (rect.x + rect.w / 2.0, rect.y + rect.h / 2.0)
     }
 
@@ -92,7 +92,7 @@ fn a_window_opens_draws_and_takes_new_tabs_with_no_gpu() {
     assert_eq!(window.shape(), [[1], [2]]);
     assert_eq!(window.tabs.active(), 1);
     // Both tabs have a row to click.
-    assert_eq!(window.tab_hits.len(), 2);
+    assert_eq!(window.hits.tab_hits.len(), 2);
 }
 
 /// #189: a press held on the last tab while another tab's shell exits,
@@ -221,5 +221,5 @@ fn every_frame_lays_out_after_tabs_and_panes_come_and_go() {
     window.close_tab(0);
     window.render();
     assert_eq!(window.shape(), [[2, 3]]);
-    assert_eq!(window.tab_hits.len(), usize::from(window.tab_list_visible()));
+    assert_eq!(window.hits.tab_hits.len(), usize::from(window.tab_list_visible()));
 }

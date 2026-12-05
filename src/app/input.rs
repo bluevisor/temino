@@ -369,7 +369,7 @@ impl App {
         }
         // So does a click off the box a tab's name is typed in, keeping
         // the name, whatever else the click then does.
-        let on_rename = self.renaming.is_some() && self.rename_field.contains(x, y);
+        let on_rename = self.renaming.is_some() && self.hits.rename_field.contains(x, y);
         if !on_rename {
             self.finish_rename();
         }
@@ -394,24 +394,24 @@ impl App {
         }
         if let Some(menu) = self.tab_menu.take() {
             // A click anywhere else only closes the menu.
-            if let Some(&(_, action)) = self.menu_hits.iter().find(|(r, _)| r.contains(x, y)) {
+            if let Some(&(_, action)) = self.hits.menu_hits.iter().find(|(r, _)| r.contains(x, y)) {
                 self.menu_action(menu.tab, action);
-            } else if self.menu_rect.contains(x, y) {
+            } else if self.hits.menu_rect.contains(x, y) {
                 self.tab_menu = Some(menu);
             }
             return;
         }
-        if let Some((_, device, allow)) = self.ask_hits.iter().find(|(r, _, _)| r.contains(x, y)).cloned() {
+        if let Some((_, device, allow)) = self.hits.ask_hits.iter().find(|(r, _, _)| r.contains(x, y)).cloned() {
             crate::relay::decide(&device, allow);
             self.asks.retain(|(d, _, _)| *d != device);
             self.dirty = true;
             return;
         }
-        if let Some(&(_, action)) = self.update_hits.iter().find(|(r, _)| r.contains(x, y)) {
+        if let Some(&(_, action)) = self.hits.update_hits.iter().find(|(r, _)| r.contains(x, y)) {
             self.update_action(action);
             return;
         }
-        if self.update_card.contains(x, y) {
+        if self.hits.update_card.contains(x, y) {
             return;
         }
         // A click elsewhere puts the card away, and goes on to what it hit.
@@ -420,11 +420,11 @@ impl App {
         }
         // The sidebar's collapse button and the account button: in the
         // title bar on macOS, else at the sidebar's foot.
-        if self.collapse_hit.contains(x, y) {
+        if self.hits.collapse_hit.contains(x, y) {
             self.set_compact(!self.compact);
             return;
         }
-        if self.account_hit.contains(x, y) {
+        if self.hits.account_hit.contains(x, y) {
             let (x, y) = self.account_menu_at();
             self.tab_menu =
                 Some(TabMenu { tab: self.tabs.active_id(), x, y, kind: MenuKind::Account, opened: Instant::now() });
@@ -435,7 +435,7 @@ impl App {
             self.pointer = Pointer::Sidebar;
             return;
         }
-        if let Some((_, id, url)) = self.server_hits.iter().find(|(r, _, _)| r.contains(x, y)).cloned() {
+        if let Some((_, id, url)) = self.hits.server_hits.iter().find(|(r, _, _)| r.contains(x, y)).cloned() {
             // The link to a local server a pane runs: open it beside it.
             self.open_link(id, url);
             self.dirty = true;
@@ -444,7 +444,7 @@ impl App {
         // A pane's header goes to that pane; dragged, it moves the pane
         // (see pane_drag). An agent's header, or its extension, clicked,
         // opens or closes.
-        let agent = self.header_hits.iter().find(|(r, _)| r.contains(x, y)).map(|&(_, id)| id);
+        let agent = self.hits.header_hits.iter().find(|(r, _)| r.contains(x, y)).map(|&(_, id)| id);
         if let Some(id) = agent.or_else(|| self.header_bar_at(x, y)) {
             if self.focused_id() != Some(id) {
                 self.set_focus(id);
@@ -459,7 +459,7 @@ impl App {
             pressed & buttons::SECONDARY != 0 || (cfg!(target_os = "macos") && mods & platform::mods::CONTROL != 0);
         // Hit areas are last frame's: a tab closed since has none of its own
         // any more, and a press on where it was does nothing.
-        let pane_hit = self.pane_hits.iter().find(|(r, _, _)| r.contains(x, y)).copied();
+        let pane_hit = self.hits.pane_hits.iter().find(|(r, _, _)| r.contains(x, y)).copied();
         if let Some((_, tab_id, id)) = pane_hit {
             let Some(tab) = self.tabs.index_of(tab_id).filter(|&tab| self.tabs[tab].root.contains(id)) else { return };
             // A pane's line in the extended sidebar, or its agent header:
@@ -481,11 +481,11 @@ impl App {
             return;
         }
         if self.tab_area().contains(x, y) {
-            if let Some(&(_, tab)) = self.close_hits.iter().find(|(r, _)| r.contains(x, y)) {
+            if let Some(&(_, tab)) = self.hits.close_hits.iter().find(|(r, _)| r.contains(x, y)) {
                 if let Some(index) = self.tabs.index_of(tab) {
                     self.close_tab(index);
                 }
-            } else if let Some(&(_, tab)) = self.tab_hits.iter().find(|(r, _)| r.contains(x, y)) {
+            } else if let Some(&(_, tab)) = self.hits.tab_hits.iter().find(|(r, _)| r.contains(x, y)) {
                 let Some(index) = self.tabs.index_of(tab) else { return };
                 if secondary {
                     // The tab's menu opens at the pointer.
@@ -498,14 +498,14 @@ impl App {
                     self.switch_tab(index);
                     self.pointer = Pointer::Tab { tab, x, y, dragging: false };
                 }
-            } else if self.new_tab_hit.contains(x, y) {
+            } else if self.hits.new_tab_hit.contains(x, y) {
                 if let Err(error) = self.new_tab() {
                     self.ctx.show_toast(&error);
                 }
             }
             return;
         }
-        if let Some(divider) = self.dividers.iter().find(|d| d.grab_area().contains(x, y)) {
+        if let Some(divider) = self.hits.dividers.iter().find(|d| d.grab_area().contains(x, y)) {
             // A double click gives the panes it sits between the same room:
             // two panes meet in the middle, three in a row get a third each.
             if clicks >= 2 {
@@ -573,9 +573,9 @@ impl App {
     pub(super) fn mouse_moved(&mut self, x: f32, y: f32, pressed: i32) {
         let edge_hover = |px, py| {
             self.sidebar_edge().contains(px, py)
-                || self.dividers.iter().any(|d| d.grab_area().contains(px, py))
-                || self.collapse_hit.contains(px, py)
-                || self.account_hit.contains(px, py)
+                || self.hits.dividers.iter().any(|d| d.grab_area().contains(px, py))
+                || self.hits.collapse_hit.contains(px, py)
+                || self.hits.account_hit.contains(px, py)
         };
         if edge_hover(self.mouse.0, self.mouse.1) || edge_hover(x, y) {
             self.dirty = true;
@@ -587,10 +587,10 @@ impl App {
         if previewable || self.previewing.is_some() || self.settings.open.is_some() {
             self.dirty = true;
         }
-        if !self.update_hits.is_empty() {
+        if !self.hits.update_hits.is_empty() {
             // The pill and the card's buttons light up under the pointer.
             self.dirty = true;
-            if self.update_card.contains(x, y) || self.update_hits.iter().any(|(r, _)| r.contains(x, y)) {
+            if self.hits.update_card.contains(x, y) || self.hits.update_hits.iter().any(|(r, _)| r.contains(x, y)) {
                 self.set_cursor(Cursor::Arrow);
                 return;
             }
@@ -620,7 +620,7 @@ impl App {
             }
             self.pointer = Pointer::Idle;
         }
-        let hover = self.tab_hits.iter().find(|(r, _)| r.contains(x, y)).map(|&(_, tab)| tab);
+        let hover = self.hits.tab_hits.iter().find(|(r, _)| r.contains(x, y)).map(|&(_, tab)| tab);
         if hover != self.hover_tab {
             self.dirty = true;
             self.hover_at = Instant::now();
@@ -668,7 +668,7 @@ impl App {
         // Only the pane under the pointer underlines a link.
         let over_chrome = self.sidebar_edge().contains(x, y)
             || self.tab_area().contains(x, y)
-            || self.dividers.iter().any(|d| d.grab_area().contains(x, y));
+            || self.hits.dividers.iter().any(|d| d.grab_area().contains(x, y));
         let hovered = self.pane_at(x, y).map(|(id, _)| id).filter(|_| !over_chrome);
         for pane in self.panes.iter_mut().filter(|pane| Some(pane.id) != hovered) {
             pane.pointer_left();
@@ -683,12 +683,12 @@ impl App {
             self.dirty = true;
             return;
         }
-        if let Some(divider) = self.dividers.iter().find(|d| d.grab_area().contains(x, y)) {
+        if let Some(divider) = self.hits.dividers.iter().find(|d| d.grab_area().contains(x, y)) {
             let cursor = if divider.axis == Axis::Row { Cursor::ResizeColumn } else { Cursor::ResizeRow };
             self.set_cursor(cursor);
             return;
         }
-        let server = self.server_hits.iter().find(|(r, _, _)| r.contains(x, y)).map(|&(_, id, _)| id);
+        let server = self.hits.server_hits.iter().find(|(r, _, _)| r.contains(x, y)).map(|&(_, id, _)| id);
         if server != self.server_hover {
             self.server_hover = server;
             self.dirty = true;
@@ -697,7 +697,7 @@ impl App {
             self.set_cursor(Cursor::Link);
             return;
         }
-        let header = self.header_hits.iter().find(|(r, _)| r.contains(x, y)).map(|&(_, id)| id);
+        let header = self.hits.header_hits.iter().find(|(r, _)| r.contains(x, y)).map(|&(_, id)| id);
         if header != self.header_hover {
             // The header's toggle lights up under the pointer.
             self.header_hover = header;

@@ -424,14 +424,15 @@ impl App {
                 }
             }
             if index == self.tabs.active() {
-                self.dividers = dividers;
+                self.hits.dividers = dividers;
             }
         }
         self.dirty = true;
     }
     /// The tab whose slot in the list is under the pointer, along the list.
     pub(super) fn tab_slot_at(&self, x: f32, y: f32) -> Option<usize> {
-        self.tab_hits
+        self.hits
+            .tab_hits
             .iter()
             .find(|(r, _)| match self.strip {
                 TabStrip::Left => y >= r.y && y < r.bottom() + 4.0,
