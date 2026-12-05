@@ -49,10 +49,10 @@ impl App {
         self.animation_at = animation;
         self.draw_viewers(&visible);
         self.wake_for_agents(&agents);
-        self.pane_hits.clear();
+        self.hits.pane_hits.clear();
         self.draw_agent_headers();
         self.draw_remote_marks(&visible);
-        for divider in &self.dividers {
+        for divider in &self.hits.dividers {
             self.scene.set_layer(LAYER_OVERLAY);
             let over = divider.grab_area().contains(self.mouse.0, self.mouse.1);
             let ink = if over { self.ctx.theme.accent.alpha(0.65) } else { self.ctx.theme.divider };
@@ -104,8 +104,8 @@ impl App {
     /// terminal, its running command, or its folder at rest. The focused
     /// pane's is lit. An agent's, opened, pushes its terminal down.
     pub(super) fn draw_agent_headers(&mut self) {
-        self.header_hits.clear();
-        self.server_hits.clear();
+        self.hits.header_hits.clear();
+        self.hits.server_hits.clear();
         if self.tabs.is_empty() || self.zen {
             return;
         }
@@ -143,7 +143,8 @@ impl App {
             let label = server.as_deref().map(crate::pane::server_label);
             let link = label.as_deref().map(|label| (label, self.server_hover == Some(id)));
             let tab = self.tabs.active_id();
-            let Self { scene, ctx, pane_hits, header_hits, server_hits, panes, .. } = self;
+            let Self { scene, ctx, panes, hits, .. } = self;
+            let Hits { pane_hits, header_hits, server_hits, .. } = hits;
             let Ctx { text, theme, .. } = ctx;
             let reach = match (info, program, shell) {
                 (Some(info), _, _) => {
@@ -190,7 +191,8 @@ impl App {
         let sidebar = self.strip == TabStrip::Left && self.tab_list_visible();
         let menu_open = self.tab_menu.as_ref().is_some_and(|menu| menu.kind == MenuKind::Account);
         let (mx, my) = self.mouse;
-        let Self { scene, ctx, title, collapse_hit, account_hit, .. } = self;
+        let Self { scene, ctx, title, hits, .. } = self;
+        let Hits { collapse_hit, account_hit, .. } = hits;
         let Ctx { text, theme, .. } = ctx;
         scene.fill(Rect::new(0.0, 0.0, self.width, top), theme.panel(SURFACE_LIFT / 2.0));
         scene.fill(Rect::new(0.0, top - 1.0, self.width, 1.0), theme.divider);
@@ -231,15 +233,15 @@ impl App {
         text.draw_text(scene, &shown, (self.width - w) / 2.0, y, face, font, theme.text_dim);
     }
     pub(super) fn draw_tab_bar(&mut self, agents: &[Option<AgentState>]) {
-        self.tab_hits.clear();
-        self.close_hits.clear();
+        self.hits.tab_hits.clear();
+        self.hits.close_hits.clear();
         // A closed tab's row slides nowhere.
         let Self { slides, tabs, .. } = self;
         slides.retain(|id, _| tabs.index_of(*id).is_some());
-        self.rename_field = Rect::default();
-        self.new_tab_hit = Rect::default();
-        self.collapse_hit = Rect::default();
-        self.account_hit = Rect::default();
+        self.hits.rename_field = Rect::default();
+        self.hits.new_tab_hit = Rect::default();
+        self.hits.collapse_hit = Rect::default();
+        self.hits.account_hit = Rect::default();
         if !self.tab_list_visible() {
             return;
         }
@@ -394,7 +396,8 @@ impl App {
             (12.0, 18.0)
         };
         let t = self.ctx.blink_epoch.elapsed().as_secs_f32();
-        let Self { scene, ctx, tab_hits, close_hits, rename_field, .. } = self;
+        let Self { scene, ctx, hits, .. } = self;
+        let Hits { tab_hits, close_hits, rename_field, .. } = hits;
         let Ctx { text, theme, .. } = ctx;
         let ascent = text.ui_ascent(font);
         let baseline = (rect.y + (rect.h + ascent * 0.72) / 2.0).round();
@@ -524,11 +527,12 @@ impl App {
             let badge = (tab.panes > 1).then(|| format!("{}", tab.panes));
             self.draw_tab(index, tab, rect, badge, false);
             // Hits go by where it belongs, so a drag doesn't chase it.
-            if let Some(hit) = self.tab_hits.last_mut() {
+            if let Some(hit) = self.hits.tab_hits.last_mut() {
                 hit.0 = place;
             }
         }
-        let Self { scene, ctx, new_tab_hit, .. } = self;
+        let Self { scene, ctx, hits, .. } = self;
+        let Hits { new_tab_hit, .. } = hits;
         let Ctx { text, theme, .. } = ctx;
         let px = 6.0 + tabs.len() as f32 * tab_width;
         let plus_rect = Rect::new(px, top + 5.0, 26.0, TAB_BAR_HEIGHT - 9.0);
@@ -584,7 +588,7 @@ impl App {
             }
         }
         self.sidebar_scroll = self.sidebar_scroll.clamp(0.0, self.sidebar_scroll_max);
-        let (tab_start, pane_start) = (self.tab_hits.len(), self.pane_hits.len());
+        let (tab_start, pane_start) = (self.hits.tab_hits.len(), self.hits.pane_hits.len());
         self.scene.push_clip(list);
         let dragged = match self.pointer {
             Pointer::Tab { tab, dragging: true, .. } => self.tabs.index_of(tab),
@@ -596,7 +600,7 @@ impl App {
             let rect = self.slid(index, place);
             if self.compact {
                 self.draw_compact_tab(index, tab, rect, dragged == Some(index));
-                if let Some(hit) = self.tab_hits.last_mut() {
+                if let Some(hit) = self.hits.tab_hits.last_mut() {
                     hit.0 = place;
                 }
                 y += SIDEBAR_ROW + 4.0;
@@ -606,7 +610,7 @@ impl App {
                 let group = Rect::new(rect.x, rect.y, rect.w, group_height(tab));
                 let hovered = self.hover_tab == Some(tab.id) && dragged.is_none();
                 self.draw_tab_group(index, tab, group, dragged == Some(index), hovered);
-                if let Some(hit) = self.tab_hits.last_mut() {
+                if let Some(hit) = self.hits.tab_hits.last_mut() {
                     hit.0 = Rect::new(place.x, place.y, group.w, group.h);
                 }
                 y += group.h + 4.0;
@@ -631,7 +635,7 @@ impl App {
                 self.hover_tab == Some(tab.id) && dragged.is_none(),
             );
             self.draw_tab(index, tab, rect, None, false);
-            if let Some(hit) = self.tab_hits.last_mut() {
+            if let Some(hit) = self.hits.tab_hits.last_mut() {
                 hit.0 = Rect::new(place.x, place.y, row.w, row.h);
             }
             let below = rect.bottom() - 6.0;
@@ -641,7 +645,8 @@ impl App {
             self.draw_pane_lines(index, tab, Rect::new(rect.x, below + meta + 2.0, rect.w, extra));
             y += row.h + 4.0;
         }
-        let Self { scene, ctx, new_tab_hit, .. } = self;
+        let Self { scene, ctx, hits, .. } = self;
+        let Hits { new_tab_hit, .. } = hits;
         let Ctx { text, theme, .. } = ctx;
         let plus = Rect::new(6.0, y, area.w - 13.0, SIDEBAR_ROW);
         let plus_hit = clipped(plus, list);
@@ -671,14 +676,14 @@ impl App {
         }
         *new_tab_hit = plus_hit;
         // Rows scrolled out of the list can't be clicked or hovered.
-        for hit in &mut self.tab_hits[tab_start..] {
+        for hit in &mut self.hits.tab_hits[tab_start..] {
             hit.0 = clipped(hit.0, list);
         }
-        self.tab_hits.retain(|(rect, _)| rect.h > 0.0);
-        for hit in &mut self.pane_hits[pane_start..] {
+        self.hits.tab_hits.retain(|(rect, _)| rect.h > 0.0);
+        for hit in &mut self.hits.pane_hits[pane_start..] {
             hit.0 = clipped(hit.0, list);
         }
-        self.pane_hits.retain(|(rect, ..)| rect.h > 0.0);
+        self.hits.pane_hits.retain(|(rect, ..)| rect.h > 0.0);
         let Self { scene, ctx, .. } = self;
         let theme = &ctx.theme;
         // A thin thumb on the right edge says there's more to scroll to.
@@ -714,13 +719,13 @@ impl App {
         }
         let face = Rect::new(account.x + 4.0, account.y + 3.0, 20.0, 20.0);
         draw_account_face(scene, text, theme, face, account_info().as_ref());
-        self.account_hit = account;
+        self.hits.account_hit = account;
         let over = collapse.contains(self.mouse.0, self.mouse.1);
         if over {
             scene.quad(Quad::new(collapse, theme.panel(HOVER_LIFT)).radius(6.0));
         }
         draw_sidebar_icon(scene, collapse, if over { theme.text_dim } else { theme.text_faint });
-        self.collapse_hit = collapse;
+        self.hits.collapse_hit = collapse;
         scene.pop_clip();
     }
     /// A sidebar row's line under its title, lined up with it: how many
@@ -749,7 +754,8 @@ impl App {
     pub(super) fn draw_pane_lines(&mut self, index: usize, tab: &TabView, area: Rect) {
         let t = self.ctx.blink_epoch.elapsed().as_secs_f32();
         let focus = self.tabs.get(index).map(|tab| tab.focus);
-        let Self { scene, ctx, pane_hits, .. } = self;
+        let Self { scene, ctx, hits, .. } = self;
+        let Hits { pane_hits, .. } = hits;
         let Ctx { text, theme, .. } = ctx;
         let font = 11.5;
         let ascent = text.ui_ascent(font);
@@ -787,7 +793,8 @@ impl App {
         let idle = matches!(self.pointer, Pointer::Idle) && self.tab_menu.is_none();
         let (mx, my) = self.mouse;
         let t = self.ctx.blink_epoch.elapsed().as_secs_f32();
-        let Self { scene, ctx, pane_hits, .. } = self;
+        let Self { scene, ctx, hits, .. } = self;
+        let Hits { pane_hits, .. } = hits;
         let Ctx { text, theme, .. } = ctx;
         let mut y = card.y + 2.0;
         for (pane, row) in tab.rows.iter().enumerate() {
@@ -827,7 +834,8 @@ impl App {
     }
     /// A compact sidebar row: the tab's number on its background.
     pub(super) fn draw_compact_tab(&mut self, index: usize, tab: &TabView, rect: Rect, dragged: bool) {
-        let Self { scene, ctx, tab_hits, .. } = self;
+        let Self { scene, ctx, hits, .. } = self;
+        let Hits { tab_hits, .. } = hits;
         let Ctx { text, theme, blink_epoch, .. } = ctx;
         let current = index == self.tabs.active();
         draw_tab_background(scene, theme, rect, tab.color, current, dragged, self.hover_tab == Some(tab.id));
@@ -848,7 +856,7 @@ impl App {
             return;
         }
         let (mx, my) = self.mouse;
-        let Some(&(row, id)) = self.tab_hits.iter().find(|(r, _)| r.contains(mx, my)) else { return };
+        let Some(&(row, id)) = self.hits.tab_hits.iter().find(|(r, _)| r.contains(mx, my)) else { return };
         let Some(tab) = tabs.iter().find(|tab| tab.id == id) else { return };
         let title = if self.compact {
             match tab.agent {

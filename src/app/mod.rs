@@ -315,6 +315,41 @@ enum Pointer {
     },
 }
 
+/// What a frame lays out for the pointer to land on: where each thing
+/// that takes a click or a hover was drawn, and what it stands for.
+/// Drawing writes these and input reads them, a frame later at most, so
+/// each names its tab or pane by id and is looked up again when used.
+#[derive(Default)]
+struct Hits {
+    /// The tab list's rows, and the × on each.
+    tab_hits: Vec<(Rect, TabId)>,
+    close_hits: Vec<(Rect, TabId)>,
+    /// The box a tab's new name is typed in, while renaming.
+    rename_field: Rect,
+    new_tab_hit: Rect,
+    collapse_hit: Rect,
+    /// The account button in the title bar.
+    account_hit: Rect,
+    /// The extended sidebar's pane lines and the agent headers, by pane.
+    pane_hits: Vec<(Rect, TabId, u64)>,
+    /// Each agent header, with its extension while open: a click there
+    /// opens or closes it.
+    header_hits: Vec<(Rect, u64)>,
+    /// Each link in a pane's header to the local server it runs: where,
+    /// which pane, the address.
+    server_hits: Vec<(Rect, u64, String)>,
+    /// The open menu's rows, and the menu itself.
+    menu_hits: Vec<(Rect, MenuAction)>,
+    menu_rect: Rect,
+    /// The current tab's dividers.
+    dividers: Vec<Divider>,
+    /// The update pill and card's buttons, and the card.
+    update_hits: Vec<(Rect, UpdateAction)>,
+    update_card: Rect,
+    /// The Allow and Deny buttons of each phone asking to connect.
+    ask_hits: Vec<(Rect, String, bool)>,
+}
+
 pub struct App {
     /// What draws the frames. None runs the window with no picture: every
     /// event is handled and every frame laid out, but nothing is shown
@@ -369,28 +404,12 @@ pub struct App {
     /// When the frame on screen goes stale on its own (spinner, blink).
     animation_at: Option<Instant>,
     pointer: Pointer,
-    /// Per frame: the tab bar's hit areas and the active tab's dividers.
-    tab_hits: Vec<(Rect, TabId)>,
-    close_hits: Vec<(Rect, TabId)>,
-    /// The box a tab's new name is typed in, while renaming.
-    rename_field: Rect,
-    new_tab_hit: Rect,
-    collapse_hit: Rect,
-    /// The account button at the sidebar's foot.
-    account_hit: Rect,
-    /// The extended sidebar's pane lines and the agent headers, by pane.
-    pane_hits: Vec<(Rect, TabId, u64)>,
-    /// Each agent header, with its extension while open: a click there
-    /// opens or closes it. And the one under the pointer.
-    header_hits: Vec<(Rect, u64)>,
+    /// What the last frame laid out for the pointer to land on.
+    hits: Hits,
+    /// The agent header under the pointer, and the pane whose server
+    /// link is.
     header_hover: Option<u64>,
-    /// Each link in a pane's header to the local server it runs: where,
-    /// which pane, the address. And the pane whose link is under the pointer.
-    server_hits: Vec<(Rect, u64, String)>,
     server_hover: Option<u64>,
-    menu_hits: Vec<(Rect, MenuAction)>,
-    menu_rect: Rect,
-    dividers: Vec<Divider>,
     tab_menu: Option<TabMenu>,
     /// The tab number a ⌘-digit just picked and when: a quick next digit
     /// extends it (⌘1 ⌘2 → tab 12).
@@ -443,9 +462,6 @@ pub struct App {
     /// Temino is the system's terminal, as of the Settings tab opening.
     default_terminal: Option<bool>,
     update: Option<UpdateOffer>,
-    /// Per frame: the update pill and card's hit areas, and the card.
-    update_hits: Vec<(Rect, UpdateAction)>,
-    update_card: Rect,
     /// When the current foreground minute began (analytics' gauge).
     active_at: Instant,
     /// When to see again whether the daily update check and usage ping
@@ -454,7 +470,6 @@ pub struct App {
     /// Phones asking to control this machine (device, name, code), and
     /// where their Allow and Deny buttons are.
     asks: Vec<(String, String, String)>,
-    ask_hits: Vec<(Rect, String, bool)>,
     /// The toast on screen and when it came up: it fades in from there.
     toast_shown: Option<(String, Instant)>,
     /// Quitting to start the installed update.
@@ -581,20 +596,9 @@ impl App {
             leave: None,
             animation_at: None,
             pointer: Pointer::Idle,
-            tab_hits: Vec::new(),
-            close_hits: Vec::new(),
-            rename_field: Rect::default(),
-            new_tab_hit: Rect::default(),
-            collapse_hit: Rect::default(),
-            account_hit: Rect::default(),
-            pane_hits: Vec::new(),
-            header_hits: Vec::new(),
+            hits: Hits::default(),
             header_hover: None,
-            server_hits: Vec::new(),
             server_hover: None,
-            menu_hits: Vec::new(),
-            menu_rect: Rect::default(),
-            dividers: Vec::new(),
             tab_menu: None,
             tab_digits: None,
             renaming: None,
@@ -623,12 +627,9 @@ impl App {
             fetches_installed: [false; FETCHES.len()],
             default_terminal: None,
             update: None,
-            update_hits: Vec::new(),
-            update_card: Rect::default(),
             active_at: Instant::now(),
             daily_at: Instant::now() + DAILY_CHECK_EVERY,
             asks: Vec::new(),
-            ask_hits: Vec::new(),
             toast_shown: None,
             remote_at: Instant::now(),
             open_test: std::env::var("TEMINO_OPEN_TEST")
@@ -855,11 +856,11 @@ impl App {
             // tab or pane, that menu; with settings, the Settings tab.
             let menu = std::env::var("TEMINO_MENU_TEST").unwrap_or_default();
             let kind = match menu.as_str() {
-                "account" if self.account_hit.w > 0.0 => {
+                "account" if self.hits.account_hit.w > 0.0 => {
                     let (x, y) = self.account_menu_at();
                     Some((MenuKind::Account, x, y))
                 }
-                "tab" => self.tab_hits.first().map(|(row, _)| (MenuKind::Tab, row.x + 40.0, row.bottom() - 6.0)),
+                "tab" => self.hits.tab_hits.first().map(|(row, _)| (MenuKind::Tab, row.x + 40.0, row.bottom() - 6.0)),
                 "pane" => Some((MenuKind::Pane, self.width * 0.5, self.height * 0.3)),
                 _ => None,
             };
