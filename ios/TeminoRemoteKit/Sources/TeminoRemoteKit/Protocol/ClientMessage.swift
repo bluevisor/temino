@@ -4,20 +4,24 @@ import Foundation
 public enum ClientMessage: Equatable, Sendable {
     /// `[window, pane]` pairs whose screens to send; replaces the last watch.
     case watch([[Int]])
-    /// Switch the desktop to that tab.
-    case tab(window: Int, index: Int)
+    /// Switch the desktop to that tab. `tab` is the tab's own id (`Tab.stable`),
+    /// which the desktop goes by when it's given: the tab at `index` may be
+    /// another by the time the message arrives.
+    case tab(window: Int, index: Int, tab: Int? = nil)
     case focus(window: Int, pane: Int)
     case text(window: Int, pane: Int, text: String)
     case key(window: Int, pane: Int, key: String, mods: [Modifier])
     case newTab(window: Int, shell: String?)
-    case closeTab(window: Int, index: Int)
+    case closeTab(window: Int, index: Int, tab: Int? = nil)
     case newWindow(window: Int)
 
     public var json: String {
         var object: [String: Any]
         switch self {
         case .watch(let panes): object = ["type": "watch", "panes": panes]
-        case .tab(let w, let index): object = ["type": "tab", "window": w, "index": index]
+        case .tab(let w, let index, let tab):
+            object = ["type": "tab", "window": w, "index": index]
+            if let tab { object["tab"] = tab }
         case .focus(let w, let pane): object = ["type": "focus", "window": w, "pane": pane]
         case .text(let w, let pane, let text): object = ["type": "text", "window": w, "pane": pane, "text": text]
         case .key(let w, let pane, let key, let mods):
@@ -25,7 +29,9 @@ public enum ClientMessage: Equatable, Sendable {
         case .newTab(let w, let shell):
             object = ["type": "new_tab", "window": w]
             if let shell { object["shell"] = shell }
-        case .closeTab(let w, let index): object = ["type": "close_tab", "window": w, "index": index]
+        case .closeTab(let w, let index, let tab):
+            object = ["type": "close_tab", "window": w, "index": index]
+            if let tab { object["tab"] = tab }
         case .newWindow(let w): object = ["type": "new_window", "window": w]
         }
         let data = (try? JSONSerialization.data(withJSONObject: object, options: [.sortedKeys])) ?? Data()

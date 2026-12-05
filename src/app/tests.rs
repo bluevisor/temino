@@ -498,3 +498,32 @@ fn the_editor_deletes_the_theme_in_use_after_another_was_added_before_it() {
     let _ = std::fs::remove_file(file("Test Aaa"));
     crate::save_setting("theme", "");
 }
+
+/// What a phone shows is a little behind the window: a tab it asks to
+/// close by its place may not be the tab there when the message arrives.
+#[test]
+fn a_remote_closes_the_tab_it_named_and_none_once_thats_gone() {
+    use crate::remote::{Command, TabRef};
+    let mut window = window(3);
+    let ids: Vec<u64> = window.tabs.iter().map(|tab| tab.id.number()).collect();
+    // The phone saw three tabs; the first closes before its message lands.
+    window.close_tab(0);
+    window.handle(Msg::Remote(Command::CloseTab(TabRef::Id(ids[1]))));
+    assert_eq!(window.tabs.iter().map(|tab| tab.id.number()).collect::<Vec<_>>(), [ids[2]]);
+    // Asked again, and for a tab closed before: nothing more closes.
+    window.new_tab().unwrap();
+    window.handle(Msg::Remote(Command::CloseTab(TabRef::Id(ids[1]))));
+    window.handle(Msg::Remote(Command::Tab(TabRef::Id(ids[0]))));
+    assert_eq!(window.tabs.len(), 2);
+    // Switching goes to the tab named, wherever it is now.
+    window.handle(Msg::Remote(Command::Tab(TabRef::Id(ids[2]))));
+    assert_eq!(window.tabs.active(), 0);
+    // A client that sends only a place still gets the tab there.
+    window.handle(Msg::Remote(Command::Tab(TabRef::Index(1))));
+    assert_eq!(window.tabs.active(), 1);
+    window.handle(Msg::Remote(Command::CloseTab(TabRef::Index(9))));
+    assert_eq!(window.tabs.len(), 2);
+    // And the state it's sent says which tab is which.
+    let (state, _) = window.remote_state();
+    assert!(state.contains(&format!(r#""index":0,"id":{},"#, ids[2])), "{state}");
+}

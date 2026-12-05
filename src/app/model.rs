@@ -27,6 +27,13 @@ pub(super) const SETTINGS: PaneId = PaneId(0);
 #[derive(Clone, Copy, PartialEq, Eq, Hash, Debug)]
 pub(super) struct TabId(u64);
 
+impl TabId {
+    /// The id as a plain number, for telling a remote which tab is which.
+    pub(super) fn number(self) -> u64 {
+        self.0
+    }
+}
+
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 pub(super) enum Axis {
     /// Side by side, divided by a vertical line.
@@ -208,6 +215,11 @@ impl Tabs {
     /// Where tab `id` is in the list now, if it's still open.
     pub(super) fn index_of(&self, id: TabId) -> Option<usize> {
         self.list.iter().position(|tab| tab.id == id)
+    }
+
+    /// Where the tab a remote names by `TabId::number` is, if it's open.
+    pub(super) fn numbered(&self, number: u64) -> Option<usize> {
+        self.list.iter().position(|tab| tab.id.0 == number)
     }
 
     /// The place of the tab pane `id` is in.

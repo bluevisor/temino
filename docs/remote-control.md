@@ -110,14 +110,14 @@ Client → host:
 ```json
 {"type":"hello","token":"…"}
 {"type":"watch","panes":[[1, 5]]}            // [window, pane] pairs; replaces the last watch
-{"type":"tab","window":1,"index":2}          // switch the desktop to that tab
+{"type":"tab","window":1,"tab":7,"index":2}  // switch the desktop to that tab (see below)
 {"type":"focus","window":1,"pane":5}
 {"type":"text","window":1,"pane":5,"text":"ls"}
 {"type":"key","window":1,"pane":5,"key":"Enter"}
 {"type":"key","window":1,"pane":5,"key":"c","mods":["ctrl"]}
 {"type":"new_tab","window":1}                // in the usual shell
 {"type":"new_tab","window":1,"shell":"zsh"}  // or another installed one
-{"type":"close_tab","window":1,"index":2}
+{"type":"close_tab","window":1,"tab":7,"index":2}
 {"type":"new_window","window":1}
 ```
 
@@ -128,13 +128,19 @@ through the desktop's own shortcuts (⌘T, ⌘D, ⌘1…).
 Text, keys and focus bring the pane's tab forward on the desktop and give
 the pane the keyboard: it's control, not a second view.
 
+`tab` is the tab's `id` from the state below, and is what the desktop goes
+by: that tab or, once it's closed, none. What a client shows is a little
+behind the desktop, so the tab at `index` there may be another by the time
+the message arrives. `index` alone still works, for clients from before
+tabs had ids; send both to work with desktops from before, too.
+
 Host → client:
 
 ```json
 {"type":"hello","device":"Johns-M5-MacBook-Pro","version":"0.2.8"}
 {"type":"state","windows":[{
   "no":1,"title":"~ — Temino","active":0,"theme":{"background":"#0f1117","text":"#e6e8ec","accent":"#67b0e8","…":"…"},"shells":["fish","bash","zsh"],
-  "tabs":[{"index":0,"title":"silverride","color":"#67b0e8","agent":"running","focus":5,
+  "tabs":[{"index":0,"id":7,"title":"silverride","color":"#67b0e8","agent":"running","focus":5,
     "panes":[{"id":5,"title":"silverride · claude","cwd":"/Users/…","agent":"running",
               "screen":{…}}]}]}]}
 {"type":"error","error":"bad token"}

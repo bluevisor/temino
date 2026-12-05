@@ -106,7 +106,8 @@ impl App {
                     })
                     .collect();
                 format!(
-                    r#"{{"index":{index},"number":{first},"group":{group},"title":{},"color":{},"agent":{},"focus":{},"panes":[{}]}}"#,
+                    r#"{{"index":{index},"id":{},"number":{first},"group":{group},"title":{},"color":{},"agent":{},"focus":{},"panes":[{}]}}"#,
+                    tab.id.number(),
                     remote::quote(&self.tab_title(index)),
                     tab.color.map_or("null".to_owned(), |c| format!("\"#{:06x}\"", TAB_COLORS[c])),
                     agent_name(agents[index]),
@@ -156,6 +157,14 @@ impl App {
     }
     /// Carries out what a remote asked, as this window's own keyboard
     /// would have.
+    /// Where the tab a remote means is now, if it's still open.
+    fn remote_tab(&self, tab: remote::TabRef) -> Option<usize> {
+        match tab {
+            remote::TabRef::Id(number) => self.tabs.numbered(number),
+            remote::TabRef::Index(index) => (index < self.tabs.len()).then_some(index),
+        }
+    }
+
     pub(super) fn remote_command(&mut self, command: remote::Command) {
         self.dirty = true;
         // The pane's tab comes forward and the pane takes the keyboard.
@@ -176,7 +185,11 @@ impl App {
             true
         };
         match command {
-            remote::Command::Tab(index) => self.switch_tab(index),
+            remote::Command::Tab(tab) => {
+                if let Some(index) = self.remote_tab(tab) {
+                    self.switch_tab(index);
+                }
+            }
             remote::Command::Focus(id) => {
                 focus(self, PaneId(id));
             }
@@ -201,8 +214,8 @@ impl App {
                     self.ctx.shell = usual;
                 }
             }
-            remote::Command::CloseTab(index) => {
-                if index < self.tabs.len() {
+            remote::Command::CloseTab(tab) => {
+                if let Some(index) = self.remote_tab(tab) {
                     self.close_tab(index);
                 }
             }

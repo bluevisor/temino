@@ -36,11 +36,29 @@ const POLL: Duration = Duration::from_millis(40);
 /// The test page, served at / to whatever isn't a WebSocket.
 const PAGE: &str = include_str!("remote.html");
 
+/// Which tab a remote means.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub enum TabRef {
+    /// The tab with this id (`"tab"`: the `id` the window's state gave
+    /// it). That tab or, once it's closed, none: what a phone shows is a
+    /// little behind the window, and tabs open and close in between.
+    Id(u64),
+    /// The tab at this place (`"index"`), from a client that sends no
+    /// id: whatever tab is there by the time the message arrives.
+    Index(usize),
+}
+
+/// The tab a message names: by id when it gives one.
+fn tab_ref(message: &Value) -> Option<TabRef> {
+    let id = message.num_at("tab").map(|id| TabRef::Id(id as u64));
+    id.or_else(|| message.num_at("index").map(|index| TabRef::Index(index as usize)))
+}
+
 /// What a remote asks a window to do.
 #[derive(Debug)]
 pub enum Command {
-    /// Switch to the tab at this index.
-    Tab(usize),
+    /// Switch to this tab.
+    Tab(TabRef),
     /// Give this pane the keyboard (switching to its tab).
     Focus(u64),
     /// Type this into the pane, as an input method would.
@@ -49,7 +67,7 @@ pub enum Command {
     Key(u64, KeyEvent),
     /// A new tab, in the shell named (bash, zsh, fish) or the usual one.
     NewTab(Option<crate::shells::Kind>),
-    CloseTab(usize),
+    CloseTab(TabRef),
     NewWindow,
     /// Build the state now: someone new is watching, or watches more.
     Refresh,
@@ -453,14 +471,13 @@ fn page(mut stream: TcpStream) {
 fn command(message: &Value) {
     let window = message.num_at("window").unwrap_or(1.0) as u32;
     let pane = message.num_at("pane").map(|p| p as u64);
-    let index = message.num_at("index").map(|i| i as usize);
     let command = match (message.str_at("type"), pane) {
-        (Some("tab"), _) => index.map(Command::Tab),
+        (Some("tab"), _) => tab_ref(message).map(Command::Tab),
         (Some("focus"), Some(pane)) => Some(Command::Focus(pane)),
         (Some("text"), Some(pane)) => message.str_at("text").map(|text| Command::Text(pane, text.to_owned())),
         (Some("key"), Some(pane)) => key(message).map(|key| Command::Key(pane, key)),
         (Some("new_tab"), _) => Some(Command::NewTab(message.str_at("shell").and_then(crate::shells::Kind::from_name))),
-        (Some("close_tab"), _) => index.map(Command::CloseTab),
+        (Some("close_tab"), _) => tab_ref(message).map(Command::CloseTab),
         (Some("new_window"), _) => Some(Command::NewWindow),
         _ => None,
     };
@@ -536,6 +553,15 @@ pub fn quote(text: &str) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_tab_is_named_by_its_id_when_the_message_has_one() {
+        let read = |text: &str| tab_ref(&json::parse(text).unwrap());
+        assert_eq!(read(r#"{"type":"close_tab","window":1,"tab":7,"index":2}"#), Some(TabRef::Id(7)));
+        // A client from before tabs had ids.
+        assert_eq!(read(r#"{"type":"close_tab","window":1,"index":2}"#), Some(TabRef::Index(2)));
+        assert_eq!(read(r#"{"type":"close_tab","window":1}"#), None);
+    }
 
     #[test]
     fn keys_read_like_the_keyboard_sent_them() {
