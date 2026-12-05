@@ -42,6 +42,7 @@ mod resume;
 mod scene;
 mod session;
 mod settings;
+mod settings_file;
 mod shells;
 mod store;
 mod text;
@@ -104,25 +105,14 @@ fn settings_dir_real() -> String {
     }
 }
 
-/// `key=value` lines in the settings file: the value of `key`, if set.
+/// `key=value` lines in the settings file: the value of `key`, if set
+/// (see settings_file.rs, which every read and save goes through).
 pub fn setting(key: &str) -> Option<String> {
-    let settings = std::fs::read_to_string(format!("{}/settings", settings_dir())).ok()?;
-    let prefix = format!("{key}=");
-    settings.lines().find_map(|line| line.strip_prefix(&prefix)).map(|value| value.trim().to_owned())
+    settings_file::get(key)
 }
 
 pub fn save_setting(key: &str, value: &str) {
-    let path = format!("{}/settings", settings_dir());
-    let prefix = format!("{key}=");
-    let mut lines: Vec<String> = std::fs::read_to_string(&path)
-        .unwrap_or_default()
-        .lines()
-        .filter(|line| !line.starts_with(&prefix))
-        .map(str::to_owned)
-        .collect();
-    lines.push(format!("{prefix}{value}"));
-    create_private_dir(&settings_dir());
-    store::write_atomic(&path, (lines.join("\n") + "\n").as_bytes(), false);
+    settings_file::set(key, value);
 }
 
 /// Makes `dir` (and its parents) and leaves it readable only by you, as
