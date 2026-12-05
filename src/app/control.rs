@@ -51,7 +51,9 @@ impl App {
                 tab.zoomed = false;
             }
             _ => {
+                let tab = self.new_tab_id();
                 self.open_tab(Tab {
+                    id: tab,
                     root: Node::Leaf(id),
                     focus: id,
                     zoomed: false,

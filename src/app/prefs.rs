@@ -248,7 +248,9 @@ impl App {
             self.switch_tab(index);
             return;
         }
+        let id = self.new_tab_id();
         self.tabs.push(Tab {
+            id,
             root: Node::Leaf(SETTINGS),
             focus: SETTINGS,
             zoomed: false,

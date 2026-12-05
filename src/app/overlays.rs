@@ -43,7 +43,7 @@ impl App {
             MenuKind::Account => return self.draw_account_menu(),
             MenuKind::Tab => {}
         }
-        let Some(tab) = self.tabs.get(menu.tab) else { return };
+        let Some(tab) = self.tab_index(menu.tab).map(|index| &self.tabs[index]) else { return };
         let selected = tab.color;
         let first = if self.held & platform::mods::OPTION != 0 { SWATCHES } else { 0 };
         let marked = tab.mark;

@@ -107,7 +107,22 @@ fn numbered_rows(leaves: &[Vec<u64>], by_pane: bool) -> Vec<(usize, Option<u64>)
 }
 
 impl App {
+    pub(super) fn new_tab_id(&mut self) -> TabId {
+        self.next_tab += 1;
+        TabId(self.next_tab - 1)
+    }
+    /// Where tab `id` is in the list now, if it's still open.
+    pub(super) fn tab_index(&self, id: TabId) -> Option<usize> {
+        self.tabs.iter().position(|tab| tab.id == id)
+    }
+    /// The current tab's id (no tab's, in the moment a window has none).
+    pub(super) fn active_tab_id(&self) -> TabId {
+        self.tabs.get(self.active).map_or(TabId(0), |tab| tab.id)
+    }
     pub(super) fn close_tab(&mut self, index: usize) {
+        if index >= self.tabs.len() {
+            return;
+        }
         crate::debug_log!("tab {}: closing, of {}", index + 1, self.tabs.len());
         let mut leaves = Vec::new();
         self.tabs[index].root.leaves(&mut leaves);
@@ -241,6 +256,9 @@ impl App {
         })
     }
     pub(super) fn move_tab(&mut self, from: usize, to: usize) {
+        if from >= self.tabs.len() || to >= self.tabs.len() {
+            return;
+        }
         let tab = self.tabs.remove(from);
         self.tabs.insert(to, tab);
         // Every tab between the two ends moved; each slides over from where
@@ -249,15 +267,9 @@ impl App {
         for tab in &mut self.tabs[from.min(to)..=from.max(to)] {
             tab.slide = tab.shown.map(|at| (at, now));
         }
-        // Whatever points at a tab by its place follows it.
-        let moved = |index| moved_place(index, from, to);
-        self.active = moved(self.active);
-        if let Some(rename) = self.renaming.as_mut() {
-            rename.tab = moved(rename.tab);
-        }
-        if let Some(menu) = self.tab_menu.as_mut() {
-            menu.tab = moved(menu.tab);
-        }
+        // The current tab stays current; whatever else points at a tab
+        // holds its id, which doesn't move.
+        self.active = moved_place(self.active, from, to);
     }
     /// Opens `tab` just after the current one, the tabs below sliding down
     /// to make room, and switches to it.
@@ -273,19 +285,20 @@ impl App {
     pub(super) fn start_rename(&mut self, index: usize) {
         let Some(tab) = self.tabs.get(index) else { return };
         let name = tab.name.clone().unwrap_or_else(|| self.tab_title(index));
-        self.renaming = Some(Rename { tab: index, name, selected: true });
+        self.renaming = Some(Rename { tab: tab.id, name, selected: true });
     }
     /// Ends renaming, keeping the name typed; an empty name goes back to the
     /// pane's title.
     pub(super) fn finish_rename(&mut self) {
         let Some(rename) = self.renaming.take() else { return };
-        if let Some(tab) = self.tabs.get_mut(rename.tab) {
+        if let Some(index) = self.tab_index(rename.tab) {
+            let tab = &self.tabs[index];
             let name = rename.name.trim().to_owned();
             // Left as it was, the title keeps following the panes.
             let typed = !name.is_empty() && tab.name.as_deref() != Some(&name);
             if typed || name.is_empty() {
-                let auto = self.auto_title(rename.tab);
-                let tab = &mut self.tabs[rename.tab];
+                let auto = self.auto_title(index);
+                let tab = &mut self.tabs[index];
                 tab.name = (typed && name != auto).then_some(name);
             }
         }
@@ -329,24 +342,43 @@ impl App {
     }
     pub(super) fn open_tab_menu(&mut self, tab: usize, x: f32, y: f32) {
         self.finish_rename();
+        let Some(id) = self.tabs.get(tab).map(|tab| tab.id) else { return };
         self.switch_tab(tab);
-        self.tab_menu = Some(TabMenu { tab, x, y, kind: MenuKind::Tab, opened: Instant::now() });
+        self.tab_menu = Some(TabMenu { tab: id, x, y, kind: MenuKind::Tab, opened: Instant::now() });
     }
-    pub(super) fn menu_action(&mut self, tab: usize, action: MenuAction) {
+    pub(super) fn menu_action(&mut self, tab: TabId, action: MenuAction) {
         self.tab_menu = None;
+        // The tab the menu was opened on, where it is now. Gone (its
+        // shell exited under the open menu), what acts on it does nothing.
+        let on_tab = matches!(
+            action,
+            MenuAction::Rename
+                | MenuAction::Color(_)
+                | MenuAction::Mark(_)
+                | MenuAction::Close
+                | MenuAction::CloseOthers
+        );
+        let index = self.tab_index(tab);
+        if on_tab && index.is_none() {
+            return;
+        }
+        let index = index.unwrap_or(self.active);
         match action {
-            MenuAction::Rename => self.start_rename(tab),
+            MenuAction::Rename => self.start_rename(index),
             MenuAction::Color(color) => {
-                if let Some(tab) = self.tabs.get_mut(tab) {
+                if let Some(tab) = self.tabs.get_mut(index) {
                     tab.color = color;
                 }
                 self.save_tabs();
             }
-            MenuAction::Mark(mark) => self.toggle_mark(tab, mark),
-            MenuAction::Close => self.close_tab(tab),
+            MenuAction::Mark(mark) => self.toggle_mark(index, mark),
+            MenuAction::Close => self.close_tab(index),
             MenuAction::CloseOthers => {
-                for index in (0..self.tabs.len()).rev().filter(|&i| i != tab) {
-                    self.close_tab(index);
+                let others: Vec<TabId> = self.tabs.iter().map(|t| t.id).filter(|&id| id != tab).collect();
+                for other in others.into_iter().rev() {
+                    if let Some(index) = self.tab_index(other) {
+                        self.close_tab(index);
+                    }
                 }
             }
             MenuAction::SplitRight => self.split(Axis::Row, false),

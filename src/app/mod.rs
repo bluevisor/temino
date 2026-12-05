@@ -184,7 +184,15 @@ struct AiTitle {
     recheck: bool,
 }
 
+/// A tab's name for as long as it's open. Its place in the list changes
+/// under anything that outlives one pass of the loop (a press held, an
+/// open menu, a rename, last frame's hit areas) whenever a tab opens,
+/// closes or moves; those hold this and look the place up when they act.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+struct TabId(u64);
+
 struct Tab {
+    id: TabId,
     root: Node,
     focus: u64,
     /// The focused pane fills the tab (Command+Enter).
@@ -239,7 +247,7 @@ enum MenuKind {
 
 /// A tab's menu, the focused pane's or the account's, open at a point.
 struct TabMenu {
-    tab: usize,
+    tab: TabId,
     x: f32,
     y: f32,
     kind: MenuKind,
@@ -267,7 +275,7 @@ enum UpdateAction {
 
 /// A tab being renamed in place.
 struct Rename {
-    tab: usize,
+    tab: TabId,
     name: String,
     /// The whole name is selected: typing replaces it.
     selected: bool,
@@ -275,6 +283,7 @@ struct Rename {
 
 /// How a tab is drawn in the tab list.
 struct TabView {
+    id: TabId,
     /// The number its row shows, from 0; a group's pane rows count on from it.
     number: usize,
     title: String,
@@ -330,7 +339,7 @@ enum Pointer {
     Header(HeaderDrag),
     /// Pressed on a tab: a click, or a drag that moves it in the list.
     Tab {
-        index: usize,
+        tab: TabId,
         x: f32,
         y: f32,
         dragging: bool,
@@ -370,6 +379,7 @@ pub struct App {
     /// once there is a second tab. Hidden, tabs still switch by key.
     tab_list: Option<bool>,
     next_id: u64,
+    next_tab: u64,
     /// The window's size in logical pixels, and physical pixels per logical one.
     window: (f32, f32),
     scale: f32,
@@ -391,8 +401,8 @@ pub struct App {
     animation_at: Option<Instant>,
     pointer: Pointer,
     /// Per frame: the tab bar's hit areas and the active tab's dividers.
-    tab_hits: Vec<(Rect, usize)>,
-    close_hits: Vec<(Rect, usize)>,
+    tab_hits: Vec<(Rect, TabId)>,
+    close_hits: Vec<(Rect, TabId)>,
     /// The box a tab's new name is typed in, while renaming.
     rename_field: Rect,
     new_tab_hit: Rect,
@@ -400,7 +410,7 @@ pub struct App {
     /// The account button at the sidebar's foot.
     account_hit: Rect,
     /// The extended sidebar's pane lines and the agent headers, by pane.
-    pane_hits: Vec<(Rect, usize, u64)>,
+    pane_hits: Vec<(Rect, TabId, u64)>,
     /// Each agent header, with its extension while open: a click there
     /// opens or closes it. And the one under the pointer.
     header_hits: Vec<(Rect, u64)>,
@@ -420,7 +430,7 @@ pub struct App {
     /// The Settings text field being typed in, its text, and whether
     /// that's all selected.
     field: Option<(Field, String, bool)>,
-    hover_tab: Option<usize>,
+    hover_tab: Option<TabId>,
     /// When the pointer came onto the hovered tab, for its path's label.
     hover_at: Instant,
     mouse: (f32, f32),
@@ -580,6 +590,7 @@ impl App {
             sidebar_shown: (usize::MAX, 0),
             tab_list: None,
             next_id: 1,
+            next_tab: 1,
             window: (width as f32, height as f32),
             scale: 1.0,
             zoom: 1.0,
@@ -726,7 +737,9 @@ impl App {
                 pane.run_when_ready(command);
             }
         }
+        let tab = self.new_tab_id();
         self.open_tab(Tab {
+            id: tab,
             root: Node::Leaf(id),
             focus: id,
             zoomed: false,
@@ -887,7 +900,7 @@ impl App {
                 _ => None,
             };
             if let Some((kind, x, y)) = kind {
-                self.tab_menu = Some(TabMenu { tab: self.active, x, y, kind, opened: now });
+                self.tab_menu = Some(TabMenu { tab: self.active_tab_id(), x, y, kind, opened: now });
                 self.dirty = true;
                 return;
             }
