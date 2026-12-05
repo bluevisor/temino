@@ -7,6 +7,8 @@ impl App {
     pub(super) fn restore_tabs(&mut self) -> Result<(), String> {
         let saved = std::fs::read_to_string(tabs_path()).unwrap_or_default();
         let mut active = 0;
+        // The panes that came back under the key they were saved with.
+        let mut keyed: Vec<u64> = Vec::new();
         for line in saved.lines() {
             // active?, color, panes, name, mark — separated by tabs.
             let mut fields = line.splitn(5, '\t');
@@ -16,7 +18,7 @@ impl App {
                 continue;
             };
             let mut focus = None;
-            let root = self.restore_node(&mut layout.split(LAYOUT_SEPARATOR), &mut focus)?;
+            let root = self.restore_node(&mut layout.split(LAYOUT_SEPARATOR), &mut focus, &mut keyed)?;
             let mut leaves = Vec::new();
             root.leaves(&mut leaves);
             let mut tab = self.tabs.tab_of_tree(root, focus.unwrap_or(leaves[0]));
@@ -32,21 +34,22 @@ impl App {
             return self.new_tab();
         }
         let restore_output = crate::setting("restore_output").as_deref() != Some("off");
-        for (index, id) in self.saved_panes().into_iter().enumerate() {
-            if let Some(pane) = self.pane(id) {
+        let saved = self.saved_names(&keyed);
+        for (id, name) in &saved {
+            if let Some(pane) = self.pane(*id) {
                 if restore_output {
-                    pane.session.restore_blocks(&format!("{}/{index}", sessions_dir()));
+                    pane.session.restore_blocks(&format!("{}/{name}", sessions_dir()));
                 }
-                pane.restore_history(&format!("{}/{index}", pane_history_dir()));
+                pane.restore_history(&format!("{}/{name}", pane_history_dir()));
             }
         }
         // Read once: a crash before the next quit mustn't run these again
         // in panes that by then hold something else.
         let resumes = std::fs::read_to_string(resume_path()).unwrap_or_default();
         let _ = std::fs::remove_file(resume_path());
-        let panes = self.saved_panes();
-        for (index, kind, line) in read_resumes(&resumes) {
-            if let Some(pane) = panes.get(index).copied().filter(|_| kind.enabled()).and_then(|id| self.pane(id)) {
+        for (name, kind, line) in read_resumes(&resumes) {
+            let pane = saved.iter().find(|(_, saved)| *saved == name).map(|&(id, _)| id);
+            if let Some(pane) = pane.filter(|_| kind.enabled()).and_then(|id| self.pane(id)) {
                 pane.run_when_ready(line);
             }
         }
@@ -59,6 +62,28 @@ impl App {
     pub(super) fn saved_panes(&self) -> Vec<u64> {
         self.tabs.saved_panes()
     }
+    /// What each saved pane's own files are called: its key (see
+    /// `key_name`), which no other pane has and which it keeps when panes
+    /// before it close or tabs are reordered. A pane restored from a tabs
+    /// file that has no keys yet (an older build's; `keyed` lists the panes
+    /// that did come back with one) goes by its number among the saved
+    /// panes, as those files did.
+    fn saved_names(&self, keyed: &[u64]) -> Vec<(u64, String)> {
+        let key = |id: u64| self.panes.iter().find(|pane| pane.id == id).map(|pane| pane.key);
+        self.saved_panes()
+            .into_iter()
+            .enumerate()
+            .filter_map(|(index, id)| {
+                let name = if keyed.contains(&id) { key_name(key(id)?) } else { index.to_string() };
+                Some((id, name))
+            })
+            .collect()
+    }
+    /// Every saved pane with its key's name, for writing its files.
+    fn keyed_names(&self) -> Vec<(u64, String)> {
+        let all = self.saved_panes();
+        self.saved_names(&all)
+    }
     /// Each pane's finished blocks and own history, for `restore_tabs` to
     /// bring back. The history is kept even with output restore off: it's
     /// what you typed, not what programs printed.
@@ -70,18 +95,17 @@ impl App {
         let _ = std::fs::remove_dir_all(&history);
         crate::create_private_dir(&crate::settings_dir());
         crate::create_private_dir(&history);
-        for (index, id) in self.saved_panes().into_iter().enumerate() {
-            if let Some(pane) = self.pane(id) {
-                pane.save_history(&format!("{history}/{index}"));
+        let names = self.keyed_names();
+        for (id, name) in &names {
+            if let Some(pane) = self.pane(*id) {
+                pane.save_history(&format!("{history}/{name}"));
             }
         }
-        let resumes: Vec<(usize, Kind, String)> = self
-            .saved_panes()
-            .into_iter()
-            .enumerate()
-            .filter_map(|(index, id)| {
-                let (kind, line) = self.pane(id)?.resume().filter(|(kind, _)| kind.enabled())?;
-                Some((index, kind, line))
+        let resumes: Vec<(String, Kind, String)> = names
+            .iter()
+            .filter_map(|(id, name)| {
+                let (kind, line) = self.pane(*id)?.resume().filter(|(kind, _)| kind.enabled())?;
+                Some((name.clone(), kind, line))
             })
             .collect();
         if resumes.is_empty() {
@@ -96,9 +120,9 @@ impl App {
         }
         crate::create_private_dir(&crate::settings_dir());
         crate::create_private_dir(&dir);
-        for (index, id) in self.saved_panes().into_iter().enumerate() {
-            if let Some(pane) = self.pane(id) {
-                pane.session.save_blocks(&format!("{dir}/{index}"));
+        for (id, name) in &names {
+            if let Some(pane) = self.pane(*id) {
+                pane.session.save_blocks(&format!("{dir}/{name}"));
             }
         }
     }
@@ -107,8 +131,21 @@ impl App {
         &mut self,
         tokens: &mut impl Iterator<Item = &'a str>,
         focus: &mut Option<u64>,
+        keyed: &mut Vec<u64>,
     ) -> Result<Node, String> {
-        read_node(tokens, focus, &mut |cwd| self.make_pane_in(cwd))
+        read_node(tokens, focus, &mut |cwd, key| {
+            let id = self.make_pane_in(cwd)?;
+            // Its key comes back with it, unless another pane already has
+            // that key (a tabs file changed by hand): then it's a new pane.
+            let taken = |key: u64| self.panes.iter().any(|pane| pane.id != id && pane.key == key);
+            if let Some(key) = key.filter(|&key| !taken(key)) {
+                if let Some(pane) = self.pane(id) {
+                    pane.key = key;
+                }
+                keyed.push(id);
+            }
+            Ok(id)
+        })
     }
     /// Writes the tabs down for `restore_tabs`.
     pub(super) fn save_tabs(&self) {
@@ -138,7 +175,8 @@ impl App {
     /// Writes one node down for `restore_node`, see `write_node`.
     pub(super) fn save_node(&self, node: &Node, focus: u64, out: &mut Vec<String>) {
         let cwd = |id: u64| self.panes.iter().find(|p| p.id == id).map_or("", |p| p.session.cwd.as_str());
-        write_node(node, focus, &|id| self.is_viewer(id), &cwd, out);
+        let key = |id: u64| self.panes.iter().find(|p| p.id == id).map(|p| p.key);
+        write_node(node, focus, &|id| self.is_viewer(id), &cwd, &key, out);
     }
     pub(super) fn is_viewer(&self, id: u64) -> bool {
         self.tabs.is_viewer(id)
@@ -161,13 +199,31 @@ impl App {
     }
 }
 
+/// A pane's key as its files are named and its token starts: sixteen hex
+/// digits, so it can't be taken for a pane's number or a directory.
+pub(super) fn key_name(key: u64) -> String {
+    format!("{key:016x}")
+}
+
+/// A pane token's key and directory: `00c0ffee00c0ffee:/home/you`. A
+/// token with no key (an older build's) is all directory.
+fn split_key(token: &str) -> (Option<u64>, &str) {
+    match token.split_once(':') {
+        Some((key, cwd)) if key.len() == 16 && key.bytes().all(|b| b.is_ascii_hexdigit()) => {
+            (u64::from_str_radix(key, 16).ok(), cwd)
+        }
+        _ => (None, token),
+    }
+}
+
 /// Rebuilds one node written by `write_node`, opening each pane with
-/// `open` in its directory (None when that's gone). A bare directory (the
+/// `open` in its directory (None when that's gone) under its key (None
+/// when it was saved without one). A bare directory (the
 /// older format, one pane a tab) is a focused pane.
 pub(super) fn read_node<'a>(
     tokens: &mut impl Iterator<Item = &'a str>,
     focus: &mut Option<u64>,
-    open: &mut impl FnMut(Option<String>) -> Result<u64, String>,
+    open: &mut impl FnMut(Option<String>, Option<u64>) -> Result<u64, String>,
 ) -> Result<Node, String> {
     let token = tokens.next().unwrap_or("");
     let axis = match token.get(..1) {
@@ -185,8 +241,9 @@ pub(super) fn read_node<'a>(
         Some("P") => (false, token.get(1..).unwrap_or("")),
         _ => (true, token),
     };
+    let (key, cwd) = split_key(cwd);
     let cwd = Some(cwd.to_owned()).filter(|d| std::path::Path::new(d).is_dir());
-    let id = open(cwd)?;
+    let id = open(cwd, key)?;
     if focused && focus.is_none() {
         *focus = Some(id);
     }
@@ -194,27 +251,32 @@ pub(super) fn read_node<'a>(
 }
 
 /// A node in prefix order: `R`/`C` and the ratio for a split, then its
-/// two sides; `F` (focused) or `P` and the directory (`cwd`) for a pane.
+/// two sides; `F` (focused) or `P`, the pane's key and `:` when it has
+/// one, and the directory (`cwd`) for a pane.
 /// Viewers aren't written; a split with one on a side is its other side.
 pub(super) fn write_node<'a>(
     node: &Node,
     focus: u64,
     is_viewer: &impl Fn(u64) -> bool,
     cwd: &impl Fn(u64) -> &'a str,
+    key: &impl Fn(u64) -> Option<u64>,
     out: &mut Vec<String>,
 ) {
     match node {
-        Node::Leaf(id) => out.push(format!("{}{}", if *id == focus { 'F' } else { 'P' }, cwd(*id))),
+        Node::Leaf(id) => {
+            let key = key(*id).map(|key| key_name(key) + ":").unwrap_or_default();
+            out.push(format!("{}{key}{}", if *id == focus { 'F' } else { 'P' }, cwd(*id)));
+        }
         Node::Split { first, second, .. } if !node_has_shell(first, is_viewer) => {
-            write_node(second, focus, is_viewer, cwd, out)
+            write_node(second, focus, is_viewer, cwd, key, out)
         }
         Node::Split { first, second, .. } if !node_has_shell(second, is_viewer) => {
-            write_node(first, focus, is_viewer, cwd, out)
+            write_node(first, focus, is_viewer, cwd, key, out)
         }
         Node::Split { axis, ratio, first, second } => {
             out.push(format!("{}{ratio}", if *axis == Axis::Row { 'R' } else { 'C' }));
-            write_node(first, focus, is_viewer, cwd, out);
-            write_node(second, focus, is_viewer, cwd, out);
+            write_node(first, focus, is_viewer, cwd, key, out);
+            write_node(second, focus, is_viewer, cwd, key, out);
         }
     }
 }
@@ -231,20 +293,21 @@ pub(super) fn resume_path() -> String {
     format!("{}/resume", crate::settings_dir())
 }
 
-/// A line a pane: its number in `saved_panes`, the setting that brings
-/// it back (`Kind::code`), then the command line.
-pub(super) fn write_resumes(resumes: &[(usize, Kind, String)]) -> String {
-    resumes.iter().map(|(index, kind, line)| format!("{index}\t{}\t{line}\n", kind.code())).collect()
+/// A line a pane: its files' name (see `saved_names`), the setting that
+/// brings it back (`Kind::code`), then the command line.
+pub(super) fn write_resumes(resumes: &[(String, Kind, String)]) -> String {
+    resumes.iter().map(|(name, kind, line)| format!("{name}\t{}\t{line}\n", kind.code())).collect()
 }
 
-pub(super) fn read_resumes(text: &str) -> Vec<(usize, Kind, String)> {
+pub(super) fn read_resumes(text: &str) -> Vec<(String, Kind, String)> {
     text.lines()
         .filter_map(|line| {
             let mut fields = line.splitn(3, '\t');
-            let index = fields.next()?.parse().ok()?;
+            // A key's name, or a number from before panes had keys.
+            let name = fields.next().filter(|name| !name.is_empty() && name.bytes().all(|b| b.is_ascii_hexdigit()))?;
             let kind = Kind::from_code(fields.next()?)?;
             let line = fields.next().filter(|line| !line.trim().is_empty())?;
-            Some((index, kind, line.to_owned()))
+            Some((name.to_owned(), kind, line.to_owned()))
         })
         .collect()
 }
@@ -288,7 +351,7 @@ mod tests {
         let cwds: Vec<(u64, String)> = ids.into_iter().map(|id| (id, cwd(id))).collect();
         let lookup = |id: u64| cwds.iter().find(|(i, _)| *i == id).map_or("", |(_, d)| d.as_str());
         let mut out = Vec::new();
-        write_node(node, focus, &|id| viewers.contains(&id), &lookup, &mut out);
+        write_node(node, focus, &|id| viewers.contains(&id), &lookup, &|_| None, &mut out);
         out.join(&LAYOUT_SEPARATOR.to_string())
     }
 
@@ -297,7 +360,7 @@ mod tests {
     fn restore(layout: &str) -> (Result<Node, String>, Option<u64>, Vec<Option<String>>) {
         let mut opened = Vec::new();
         let mut focus = None;
-        let node = read_node(&mut layout.split(LAYOUT_SEPARATOR), &mut focus, &mut |cwd| {
+        let node = read_node(&mut layout.split(LAYOUT_SEPARATOR), &mut focus, &mut |cwd, _| {
             opened.push(cwd);
             Ok(99 + opened.len() as u64)
         });
@@ -410,7 +473,7 @@ mod tests {
         let mut focus = None;
         let mut tokens = "R0.5\u{1f}F\u{1f}P".split(LAYOUT_SEPARATOR);
         let mut count = 0;
-        let result = read_node(&mut tokens, &mut focus, &mut |_| {
+        let result = read_node(&mut tokens, &mut focus, &mut |_, _| {
             count += 1;
             if count == 2 {
                 Err("no pty".to_owned())
@@ -424,15 +487,15 @@ mod tests {
     #[test]
     fn what_panes_ran_is_written_and_read_back() {
         let resumes = vec![
-            (0, Kind::Program, "claude-max --resume 1234-abcd".to_owned()),
-            (3, Kind::Server, "npm run dev".to_owned()),
+            (key_name(0xc0ffee), Kind::Program, "claude-max --resume 1234-abcd".to_owned()),
+            (key_name(u64::MAX), Kind::Server, "npm run dev".to_owned()),
         ];
         let text = write_resumes(&resumes);
-        assert_eq!(text, "0\tP\tclaude-max --resume 1234-abcd\n3\tS\tnpm run dev\n");
+        assert_eq!(text, "0000000000c0ffee\tP\tclaude-max --resume 1234-abcd\nffffffffffffffff\tS\tnpm run dev\n");
         assert_eq!(read_resumes(&text), resumes);
         // Damaged or unknown lines are skipped, not run.
         let damaged = "x\tP\tls\n1\tZ\tls\n2\tP\t \nclaude\n4\tP\tvim a\tb\n";
-        assert_eq!(read_resumes(damaged), [(4, Kind::Program, "vim a\tb".to_owned())]);
+        assert_eq!(read_resumes(damaged), [("4".to_owned(), Kind::Program, "vim a\tb".to_owned())]);
     }
 
     #[test]
@@ -442,5 +505,41 @@ mod tests {
         assert_eq!(shape(&node.unwrap()), "100");
         let (node, _, _) = restore("R0.5\u{1f}F");
         assert_eq!(shape(&node.unwrap()), "R0.5(100,101)");
+    }
+
+    #[test]
+    fn a_panes_key_is_written_before_its_directory_and_read_back() {
+        let dirs = dirs("keys", 2);
+        let root = split(Axis::Row, 0.5, Node::Leaf(1), Node::Leaf(2));
+        let cwd = |id: u64| dirs[id as usize - 1].as_str();
+        let key = |id: u64| Some([0xc0ffee, u64::MAX][id as usize - 1]);
+        let mut out = Vec::new();
+        write_node(&root, 2, &|_| false, &cwd, &key, &mut out);
+        let layout = out.join(&LAYOUT_SEPARATOR.to_string());
+        assert_eq!(layout, format!("R0.5\u{1f}P0000000000c0ffee:{}\u{1f}Fffffffffffffffff:{}", dirs[0], dirs[1]));
+        let mut opened = Vec::new();
+        let mut focus = None;
+        let node = read_node(&mut layout.split(LAYOUT_SEPARATOR), &mut focus, &mut |cwd, key| {
+            opened.push((cwd, key));
+            Ok(opened.len() as u64)
+        });
+        assert_eq!(shape(&node.unwrap()), "R0.5(1,2)");
+        assert_eq!(opened, [(Some(dirs[0].clone()), Some(0xc0ffee)), (Some(dirs[1].clone()), Some(u64::MAX))]);
+        assert_eq!(focus, Some(2));
+    }
+
+    #[test]
+    fn only_sixteen_hex_digits_and_a_colon_are_a_key() {
+        assert_eq!(split_key("0000000000c0ffee:/home/you"), (Some(0xc0ffee), "/home/you"));
+        // A pane saved before its directory was known.
+        assert_eq!(split_key("0000000000c0ffee:"), (Some(0xc0ffee), ""));
+        // An older build's token is all directory, colons and all.
+        assert_eq!(split_key("/home/you"), (None, "/home/you"));
+        assert_eq!(split_key("/home/you/a:b"), (None, "/home/you/a:b"));
+        assert_eq!(split_key("c0ffee:/home/you"), (None, "c0ffee:/home/you"));
+        assert_eq!(split_key("000000000000zzzz:/x"), (None, "000000000000zzzz:/x"));
+        assert_eq!(split_key(""), (None, ""));
+        // A key's name is never a pane's number among the saved ones.
+        assert_eq!(key_name(7), "0000000000000007");
     }
 }

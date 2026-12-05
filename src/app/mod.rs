@@ -508,7 +508,13 @@ const QUICK_TERMINAL_KEY: &str = "ctrl+`";
 
 impl App {
     fn new(sender: Sender<Msg>, width: u32, height: u32, start: Start) -> Result<App, String> {
-        App::build(Some(Gpu::new()?), shells::default_shell(), sender, width, height, start)
+        let app = App::build(Some(Gpu::new()?), shells::default_shell(), sender, width, height, start)?;
+        if app.primary {
+            crate::update::check(app.ctx.sender.clone(), false);
+            crate::analytics::bump(crate::analytics::Counter::Launches);
+            crate::analytics::ping();
+        }
+        Ok(app)
     }
 
     /// The window's state, drawn by `gpu` (or not at all), its new panes
@@ -658,11 +664,6 @@ impl App {
         match start {
             Start::Restore => app.restore_tabs()?,
             Start::Fresh(cwd) => app.new_tab_in(cwd)?,
-        }
-        if app.primary {
-            crate::update::check(app.ctx.sender.clone(), false);
-            crate::analytics::bump(crate::analytics::Counter::Launches);
-            crate::analytics::ping();
         }
         crate::trace("app: shell started");
         Ok(app)

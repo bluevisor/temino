@@ -7,6 +7,7 @@
 //! `settings_dir`), and these windows are never the one that keeps the
 //! tabs, so nothing is saved, checked for updates or sent anywhere.
 
+use super::persist::{key_name, pane_history_dir, resume_path, sessions_dir, tabs_path};
 use super::*;
 use std::sync::mpsc;
 
@@ -222,4 +223,66 @@ fn every_frame_lays_out_after_tabs_and_panes_come_and_go() {
     window.render();
     assert_eq!(window.shape(), [[2, 3]]);
     assert_eq!(window.hits.tab_hits.len(), usize::from(window.tab_list_visible()));
+}
+
+/// The one window in these tests that keeps its tabs for the next launch,
+/// as the first window of a real run does. One test, so nothing else
+/// writes the test run's tabs file under it.
+fn first_window() -> Window {
+    let (sender, events) = mpsc::channel();
+    let app = App::build(None, "/bin/sh".to_owned(), sender, 980, 640, Start::Restore).expect("a window");
+    Window { app, _events: events }
+}
+
+impl Window {
+    /// What Up recalls in each pane, tab by tab.
+    fn histories(&mut self) -> Vec<Vec<String>> {
+        let panes = self.saved_panes();
+        panes.into_iter().map(|id| self.pane(id).expect("the pane").ran().entries.clone()).collect()
+    }
+}
+
+/// Saved output and history are a pane's own: closing a tab and then
+/// crashing used to hand each later pane the files of the one before it.
+#[test]
+fn a_panes_saved_history_comes_back_to_that_pane_after_a_tab_closed_and_a_crash() {
+    for file in [tabs_path(), resume_path()] {
+        let _ = std::fs::remove_file(file);
+    }
+    for dir in [sessions_dir(), pane_history_dir()] {
+        let _ = std::fs::remove_dir_all(dir);
+    }
+    // Three tabs, each with a command of its own, and a clean quit.
+    let mut first = first_window();
+    first.new_tab().unwrap();
+    first.new_tab().unwrap();
+    for (pane, command) in [(1, "one"), (2, "two"), (3, "three")] {
+        first.pane(pane).unwrap().ran().push(command);
+    }
+    let keys: Vec<u64> = first.panes.iter().map(|pane| pane.key).collect();
+    first.shut_down();
+    drop(first);
+
+    // The next launch: every pane has its history and its key.
+    let mut second = first_window();
+    assert_eq!(second.histories(), [["one"], ["two"], ["three"]]);
+    assert_eq!(second.panes.iter().map(|pane| pane.key).collect::<Vec<_>>(), keys);
+    // The first tab closes, the last two trade places, a new one opens,
+    // and then the app goes down without a quit.
+    second.close_tab(0);
+    second.move_tab(0, 1);
+    second.new_tab().unwrap();
+    second.save_tabs();
+    drop(second);
+
+    // What comes back is each pane's own, and nothing for the new pane.
+    let mut third = first_window();
+    assert_eq!(third.histories(), [vec!["three"], vec![], vec!["two"]]);
+    third.shut_down();
+    drop(third);
+
+    // And after that clean quit, the closed pane's files are gone.
+    let kept = std::fs::read_dir(pane_history_dir()).unwrap().count();
+    assert!(kept >= 2, "{kept} history files");
+    assert!(!std::path::Path::new(&format!("{}/{}", pane_history_dir(), key_name(keys[0]))).exists());
 }

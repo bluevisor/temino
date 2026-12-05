@@ -182,6 +182,10 @@ struct Layout {
 
 pub struct Pane {
     pub id: u64,
+    /// Its name in what's saved between launches (its place in the tabs
+    /// file, its output, its history): the same for as long as the pane
+    /// keeps coming back, where `id` starts over at each launch.
+    pub key: u64,
     pub session: Session,
     editor: Editor,
     /// Commands run and requests asked in this pane: what its Up and Down
@@ -356,6 +360,7 @@ impl Pane {
             .map_err(|e| format!("starting the shell: {e}"))?;
         Ok(Pane {
             id,
+            key: crate::store::random_key(),
             session,
             editor: Editor::new(),
             completion: None,
@@ -634,6 +639,12 @@ impl Pane {
     pub fn save_history(&self, path: &str) {
         self.ran.save_to(path);
         self.asked_here.save_to(&format!("{path}.ai"));
+    }
+
+    /// What Up recalls here, oldest first.
+    #[cfg(test)]
+    pub fn ran(&mut self) -> &mut History {
+        &mut self.ran
     }
 
     /// Reads what `save_history` wrote. With no file yet (saved by a build
