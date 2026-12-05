@@ -24,7 +24,7 @@ pub(super) enum Drop {
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 pub(super) enum Landing {
     /// On a pane of the same tab.
-    Pane(u64, Drop),
+    Pane(PaneId, Drop),
     /// On another tab in the list: the pane joins it, on its right.
     Tab(TabId),
     /// On the new-tab button: the pane gets a tab of its own.
@@ -33,7 +33,7 @@ pub(super) enum Landing {
 
 /// A press on a pane's header, and the drag it may turn into.
 pub(super) struct HeaderDrag {
-    pub(super) id: u64,
+    pub(super) id: PaneId,
     pub(super) from: (f32, f32),
     pub(super) dragging: bool,
     /// An agent's header: a click that doesn't drag opens or closes it.
@@ -73,7 +73,7 @@ impl Drop {
 
 impl Node {
     /// Leaves `a` and `b` trade places.
-    pub(super) fn swap(&mut self, a: u64, b: u64) {
+    pub(super) fn swap(&mut self, a: PaneId, b: PaneId) {
         match self {
             Node::Leaf(id) if *id == a => *id = b,
             Node::Leaf(id) if *id == b => *id = a,
@@ -89,7 +89,7 @@ impl Node {
 /// Moves pane `id` to `drop` on pane `target`, in the tree `root`.
 /// False, and nothing changed, when it can't (the same pane, or one of
 /// them isn't in the tree).
-pub(super) fn rearrange(root: &mut Node, id: u64, target: u64, drop: Drop) -> bool {
+pub(super) fn rearrange(root: &mut Node, id: PaneId, target: PaneId, drop: Drop) -> bool {
     if id == target || !root.contains(id) || !root.contains(target) {
         return false;
     }
@@ -110,7 +110,7 @@ pub(super) fn rearrange(root: &mut Node, id: u64, target: u64, drop: Drop) -> bo
 
 impl App {
     /// The pane of the active tab whose header bar is at the point.
-    pub(super) fn header_bar_at(&self, x: f32, y: f32) -> Option<u64> {
+    pub(super) fn header_bar_at(&self, x: f32, y: f32) -> Option<PaneId> {
         self.tab_slots(self.tabs.active())
             .0
             .into_iter()
@@ -120,7 +120,7 @@ impl App {
     }
 
     /// Where pane `id`, dragged by its header, would land at the point.
-    fn landing_at(&self, x: f32, y: f32, id: u64) -> Option<Landing> {
+    fn landing_at(&self, x: f32, y: f32, id: PaneId) -> Option<Landing> {
         let slots = self.tab_slots(self.tabs.active()).0;
         if self.tab_area().contains(x, y) {
             if self.hits.new_tab_hit.contains(x, y) {
@@ -197,7 +197,7 @@ impl App {
     /// Moves pane `id` out of the active tab: into tab `to`, on the right
     /// of what it shows, or (None) into a tab of its own after this one.
     /// A tab it leaves empty closes. Either way, its new tab comes up.
-    fn move_pane_to_tab(&mut self, id: u64, to: Option<usize>) {
+    fn move_pane_to_tab(&mut self, id: PaneId, to: Option<usize>) {
         let Some(moved) = self.tabs.move_pane(id, to) else { return };
         if moved.emptied {
             self.drop_tab_modal();
@@ -215,7 +215,7 @@ impl App {
             return;
         }
         let slots = self.tab_slots(self.tabs.active()).0;
-        let slot = |id: u64| slots.iter().find(|(pane, _)| *pane == id).map(|&(_, rect)| rect);
+        let slot = |id: PaneId| slots.iter().find(|(pane, _)| *pane == id).map(|&(_, rect)| rect);
         let target = match drag.target {
             Some(Landing::Pane(id, drop)) => slot(id).map(|rect| drop.area(rect).inset(6.0, 6.0)),
             Some(Landing::Tab(to)) => self.hits.tab_hits.iter().find(|(_, tab)| *tab == to).map(|&(rect, _)| rect),
@@ -240,13 +240,13 @@ impl App {
 mod tests {
     use super::*;
 
-    fn leaves(node: &Node) -> Vec<u64> {
+    fn leaves(node: &Node) -> Vec<PaneId> {
         let mut out = Vec::new();
         node.leaves(&mut out);
         out
     }
 
-    fn pair(axis: Axis, a: u64, b: u64) -> Node {
+    fn pair(axis: Axis, a: PaneId, b: PaneId) -> Node {
         Node::Split { axis, ratio: 0.5, first: Box::new(Node::Leaf(a)), second: Box::new(Node::Leaf(b)) }
     }
 
@@ -282,10 +282,10 @@ mod tests {
         let mut root = Node::Split {
             axis: Axis::Row,
             ratio: 0.3,
-            first: Box::new(Node::Leaf(1)),
-            second: Box::new(pair(Axis::Column, 2, 3)),
+            first: Box::new(leaf(1)),
+            second: Box::new(pair(Axis::Column, PaneId(2), PaneId(3))),
         };
-        assert!(rearrange(&mut root, 1, 3, Drop::Swap));
+        assert!(rearrange(&mut root, PaneId(1), PaneId(3), Drop::Swap));
         assert_eq!(leaves(&root), [3, 2, 1]);
         // The splits and their sizes stay as they were.
         assert!(matches!(root, Node::Split { axis: Axis::Row, ratio, .. } if ratio == 0.3));
@@ -297,10 +297,10 @@ mod tests {
         let mut root = Node::Split {
             axis: Axis::Row,
             ratio: 0.5,
-            first: Box::new(pair(Axis::Row, 1, 2)),
-            second: Box::new(Node::Leaf(3)),
+            first: Box::new(pair(Axis::Row, PaneId(1), PaneId(2))),
+            second: Box::new(leaf(3)),
         };
-        assert!(rearrange(&mut root, 3, 1, Drop::Top));
+        assert!(rearrange(&mut root, PaneId(3), PaneId(1), Drop::Top));
         assert_eq!(leaves(&root), [3, 1, 2]);
         let Node::Split { first, .. } = &root else { panic!("still split") };
         assert_eq!(axis_of(first), Some(Axis::Column));
@@ -308,17 +308,17 @@ mod tests {
 
     #[test]
     fn two_side_by_side_panes_can_be_stacked() {
-        let mut root = pair(Axis::Row, 1, 2);
-        assert!(rearrange(&mut root, 1, 2, Drop::Bottom));
+        let mut root = pair(Axis::Row, PaneId(1), PaneId(2));
+        assert!(rearrange(&mut root, PaneId(1), PaneId(2), Drop::Bottom));
         assert_eq!(leaves(&root), [2, 1]);
         assert_eq!(axis_of(&root), Some(Axis::Column));
     }
 
     #[test]
     fn a_pane_dropped_on_itself_or_a_stranger_changes_nothing() {
-        let mut root = pair(Axis::Row, 1, 2);
-        assert!(!rearrange(&mut root, 1, 1, Drop::Left));
-        assert!(!rearrange(&mut root, 1, 9, Drop::Swap));
+        let mut root = pair(Axis::Row, PaneId(1), PaneId(2));
+        assert!(!rearrange(&mut root, PaneId(1), PaneId(1), Drop::Left));
+        assert!(!rearrange(&mut root, PaneId(1), PaneId(9), Drop::Swap));
         assert_eq!(leaves(&root), [1, 2]);
         assert_eq!(axis_of(&root), Some(Axis::Row));
     }

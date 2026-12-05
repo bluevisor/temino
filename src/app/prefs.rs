@@ -174,7 +174,7 @@ impl App {
     }
     /// After a Settings ▸ Shell install command finishes: use the shell if
     /// it is there now.
-    pub(super) fn check_install(&mut self, id: u64) {
+    pub(super) fn check_install(&mut self, id: PaneId) {
         let Some((pane_id, what)) = self.installing else { return };
         if pane_id != id {
             return;

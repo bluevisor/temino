@@ -25,6 +25,7 @@ use alacritty_terminal::vte::ansi::Processor;
 use crate::shells::Kind;
 use crate::theme::Theme;
 use crate::Msg;
+use crate::PaneId;
 
 mod block;
 mod links;
@@ -286,7 +287,13 @@ impl Session {
     }
 
     /// Starts `shell`; its output arrives as `Msg::Pty(id, ...)`.
-    pub fn start(&mut self, id: u64, shell: &str, sender: Sender<Msg>, credits: Arc<Credits>) -> std::io::Result<()> {
+    pub fn start(
+        &mut self,
+        id: PaneId,
+        shell: &str,
+        sender: Sender<Msg>,
+        credits: Arc<Credits>,
+    ) -> std::io::Result<()> {
         self.shell_name = shell.rsplit('/').next().unwrap_or(shell).to_owned();
         let mut env: Vec<String> = std::env::vars()
             .filter(|(key, _)| {

@@ -28,6 +28,7 @@ use crate::ui;
 use crate::update::{self, Release};
 use crate::viewer::{self, Viewer};
 use crate::Msg;
+use crate::PaneId;
 
 mod api;
 mod chrome;
@@ -293,7 +294,7 @@ struct TabView {
 
 /// One pane's row in a split tab's group in the sidebar.
 struct PaneRow {
-    id: u64,
+    id: PaneId,
     title: String,
     agent: Option<AgentState>,
     /// How long ago its unseen finish came in, for the green to pop.
@@ -304,7 +305,7 @@ struct PaneRow {
 
 /// One pane's line in the extended sidebar.
 struct PaneLine {
-    id: u64,
+    id: PaneId,
     agent: Option<AgentState>,
     /// Something runs in it.
     busy: bool,
@@ -316,7 +317,7 @@ struct PaneLine {
 enum Pointer {
     Idle,
     /// A press went to this pane; drags and the release follow it.
-    Pane(u64),
+    Pane(PaneId),
     /// Resizing the split at this path.
     Divider(Divider),
     /// Dragging the sidebar's edge.
@@ -348,13 +349,13 @@ struct Hits {
     /// The account button in the title bar.
     account_hit: Rect,
     /// The extended sidebar's pane lines and the agent headers, by pane.
-    pane_hits: Vec<(Rect, TabId, u64)>,
+    pane_hits: Vec<(Rect, TabId, PaneId)>,
     /// Each agent header, with its extension while open: a click there
     /// opens or closes it.
-    header_hits: Vec<(Rect, u64)>,
+    header_hits: Vec<(Rect, PaneId)>,
     /// Each link in a pane's header to the local server it runs: where,
     /// which pane, the address.
-    server_hits: Vec<(Rect, u64, String)>,
+    server_hits: Vec<(Rect, PaneId, String)>,
     /// The open menu's rows, and the menu itself.
     menu_hits: Vec<(Rect, MenuAction)>,
     menu_rect: Rect,
@@ -425,8 +426,8 @@ pub struct App {
     hits: Hits,
     /// The agent header under the pointer, and the pane whose server
     /// link is.
-    header_hover: Option<u64>,
-    server_hover: Option<u64>,
+    header_hover: Option<PaneId>,
+    server_hover: Option<PaneId>,
     /// What has the keyboard and the next click before the panes do.
     modal: Modal,
     /// The tab number a ⌘-digit just picked and when: a quick next digit
@@ -443,7 +444,7 @@ pub struct App {
     /// The caret last reported to the platform, in window pixels.
     caret_sent: Option<[i32; 3]>,
     /// The pane installing a shell or a fetch from Settings ▸ Shell, and which.
-    installing: Option<(u64, Install)>,
+    installing: Option<(PaneId, Install)>,
     /// The Settings tab's page, and what it shows that the theme doesn't.
     settings: settings::Page,
     /// The theme library, the scheme in use, and the background picked
@@ -763,29 +764,29 @@ impl App {
 
     // ---- panes and tabs -----------------------------------------------
 
-    fn pane(&mut self, id: u64) -> Option<&mut Pane> {
+    fn pane(&mut self, id: PaneId) -> Option<&mut Pane> {
         self.panes.iter_mut().find(|p| p.id == id)
     }
 
-    fn focused_id(&self) -> Option<u64> {
+    fn focused_id(&self) -> Option<PaneId> {
         self.tabs.focused()
     }
 
     /// A new pane, in the focused pane's directory.
     /// A new pane, in `cwd` or else the focused pane's directory.
-    fn make_pane_in(&mut self, cwd: Option<String>) -> Result<u64, String> {
+    fn make_pane_in(&mut self, cwd: Option<String>) -> Result<PaneId, String> {
         let id = self.tabs.new_pane_id();
         let cwd = cwd.or_else(|| {
             self.focused_id().and_then(|f| self.panes.iter().find(|p| p.id == f)).map(|p| p.session.cwd.clone())
         });
         let rect = self.content_rect();
         // Only the window's first pane greets with the banner.
-        let pane = Pane::new(id, &mut self.ctx, rect, cwd, id == 1)?;
+        let pane = Pane::new(id, &mut self.ctx, rect, cwd, id == PaneId(1))?;
         self.panes.push(pane);
         Ok(id)
     }
 
-    fn make_pane(&mut self) -> Result<u64, String> {
+    fn make_pane(&mut self) -> Result<PaneId, String> {
         // The split / new-pane path (tabs and restores go through
         // make_pane_in directly and aren't counted here).
         let id = self.make_pane_in(None)?;
@@ -853,7 +854,7 @@ impl App {
                 }
                 self.dirty = true;
             }
-            Msg::Viewer(id, event) => self.viewer_event(id, event),
+            Msg::Viewer(id, event) => self.viewer_event(PaneId(id), event),
             Msg::Remote(command) => self.remote_command(command),
             Msg::Api(call) => {
                 let params = crate::json::parse(&call.params).unwrap_or(crate::json::Value::Null);

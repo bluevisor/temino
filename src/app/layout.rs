@@ -1,7 +1,7 @@
 use super::*;
 
 impl Node {
-    pub(super) fn leaves(&self, out: &mut Vec<u64>) {
+    pub(super) fn leaves(&self, out: &mut Vec<PaneId>) {
         match self {
             Node::Leaf(id) => out.push(*id),
             Node::Split { first, second, .. } => {
@@ -11,7 +11,7 @@ impl Node {
         }
     }
 
-    pub(super) fn contains(&self, id: u64) -> bool {
+    pub(super) fn contains(&self, id: PaneId) -> bool {
         match self {
             Node::Leaf(leaf) => *leaf == id,
             Node::Split { first, second, .. } => first.contains(id) || second.contains(id),
@@ -20,7 +20,7 @@ impl Node {
 
     /// Replaces leaf `id` with a split of it and `new`.
     /// Splits leaf `id`, `new` after it (right or below), or before it.
-    pub(super) fn split(&mut self, id: u64, new: u64, axis: Axis, before: bool) -> bool {
+    pub(super) fn split(&mut self, id: PaneId, new: PaneId, axis: Axis, before: bool) -> bool {
         match self {
             Node::Leaf(leaf) if *leaf == id => {
                 let (first, second) = if before { (new, id) } else { (id, new) };
@@ -41,12 +41,12 @@ impl Node {
 
     /// Takes leaf `id` out; its sibling takes the parent's place. Returns
     /// false when `id` is this whole node (the caller drops it).
-    pub(super) fn remove(&mut self, id: u64) -> bool {
+    pub(super) fn remove(&mut self, id: PaneId) -> bool {
         let Node::Split { first, second, .. } = self else { return false };
         let keep = if matches!(**first, Node::Leaf(leaf) if leaf == id) {
-            std::mem::replace(&mut **second, Node::Leaf(0))
+            std::mem::replace(&mut **second, Node::Leaf(SETTINGS))
         } else if matches!(**second, Node::Leaf(leaf) if leaf == id) {
-            std::mem::replace(&mut **first, Node::Leaf(0))
+            std::mem::replace(&mut **first, Node::Leaf(SETTINGS))
         } else {
             return first.remove(id) || second.remove(id);
         };
@@ -60,7 +60,7 @@ impl Node {
         &self,
         rect: Rect,
         path: &mut Vec<bool>,
-        panes: &mut Vec<(u64, Rect)>,
+        panes: &mut Vec<(PaneId, Rect)>,
         dividers: &mut Vec<Divider>,
     ) {
         match self {
@@ -178,7 +178,7 @@ impl App {
         }
     }
     /// Closes a pane, its tab when it was the last, the window after that.
-    pub(super) fn close_pane(&mut self, id: u64) {
+    pub(super) fn close_pane(&mut self, id: PaneId) {
         crate::debug_log!("pane {id}: closing");
         if let Some(index) = self.viewers.iter().position(|v| v.id == id) {
             let viewer = &mut self.viewers[index];
@@ -192,7 +192,7 @@ impl App {
                 return;
             }
             self.viewers.remove(index);
-            platform::viewer_close(id);
+            platform::viewer_close(id.0);
         }
         if let Some(index) = self.panes.iter().position(|p| p.id == id) {
             let mut pane = self.panes.remove(index);
@@ -218,14 +218,14 @@ impl App {
             }
         }
     }
-    pub(super) fn set_focus(&mut self, id: u64) {
+    pub(super) fn set_focus(&mut self, id: PaneId) {
         let before = self.focused_id();
         self.tabs.focus(id);
         self.relayout();
         self.focus_moved(before);
     }
     /// Tells programs that asked (focus reporting) that focus moved.
-    pub(super) fn focus_moved(&mut self, before: Option<u64>) {
+    pub(super) fn focus_moved(&mut self, before: Option<PaneId>) {
         let after = self.focused_id();
         if before == after {
             return;
@@ -236,7 +236,7 @@ impl App {
         // The keyboard goes to a viewer's native view, or back from one.
         let viewer = after.filter(|&id| self.is_viewer(id));
         if viewer.is_some() || before.is_some_and(|id| self.is_viewer(id)) {
-            platform::viewer_focus(viewer);
+            platform::viewer_focus(viewer.map(|id| id.0));
         }
         let now = Instant::now();
         self.ctx.blink_epoch = now;
@@ -265,7 +265,7 @@ impl App {
     /// newest. With nothing to see, back to the pane you were in before.
     pub(super) fn jump_to_needs(&mut self, newest: bool) {
         let focus = self.focused_id();
-        let mut needs: Vec<(AgentState, Instant, u64)> = self
+        let mut needs: Vec<(AgentState, Instant, PaneId)> = self
             .panes
             .iter()
             .filter(|pane| Some(pane.id) != focus)
@@ -273,7 +273,7 @@ impl App {
             .filter(|pane| !self.mark_of(pane.id).is_some_and(Mark::aside))
             .filter_map(|pane| pane.needs_since.map(|(state, at)| (state, at, pane.id)))
             .collect();
-        let important = |id: u64| self.mark_of(id) == Some(Mark::Important);
+        let important = |id: PaneId| self.mark_of(id) == Some(Mark::Important);
         needs.sort_by(|a, b| {
             important(b.2).cmp(&important(a.2)).then(b.0.cmp(&a.0)).then(if newest {
                 b.1.cmp(&a.1)
@@ -288,7 +288,7 @@ impl App {
         }
     }
     /// Focuses pane `id`, in whichever tab it's in.
-    pub(super) fn reveal_pane(&mut self, id: u64) {
+    pub(super) fn reveal_pane(&mut self, id: PaneId) {
         let before = self.focused_id();
         if !self.tabs.reveal(id) {
             return;
@@ -381,7 +381,7 @@ impl App {
     }
     /// Lays out one tab: its panes' rectangles, under their headers, and
     /// its dividers.
-    pub(super) fn tab_layout(&self, index: usize) -> (Vec<(u64, Rect)>, Vec<Divider>) {
+    pub(super) fn tab_layout(&self, index: usize) -> (Vec<(PaneId, Rect)>, Vec<Divider>) {
         let (mut panes, dividers) = self.tab_slots(index);
         for (id, rect) in &mut panes {
             // Zen mode has no headers.
@@ -393,7 +393,7 @@ impl App {
     }
     /// Each pane's whole place in tab `index`, its header's included, and
     /// the tab's dividers.
-    pub(super) fn tab_slots(&self, index: usize) -> (Vec<(u64, Rect)>, Vec<Divider>) {
+    pub(super) fn tab_slots(&self, index: usize) -> (Vec<(PaneId, Rect)>, Vec<Divider>) {
         let tab = &self.tabs[index];
         let rect = self.content_rect();
         let (mut panes, mut dividers) = (Vec::new(), Vec::new());
@@ -404,7 +404,7 @@ impl App {
         }
         (panes, dividers)
     }
-    pub(super) fn visible_panes(&self) -> Vec<(u64, Rect)> {
+    pub(super) fn visible_panes(&self) -> Vec<(PaneId, Rect)> {
         if self.tabs.is_empty() {
             return Vec::new();
         }
@@ -438,7 +438,7 @@ impl App {
             })
             .and_then(|&(_, tab)| self.tabs.index_of(tab))
     }
-    pub(super) fn pane_at(&self, x: f32, y: f32) -> Option<(u64, Rect)> {
+    pub(super) fn pane_at(&self, x: f32, y: f32) -> Option<(PaneId, Rect)> {
         self.visible_panes().into_iter().find(|(_, rect)| rect.contains(x, y))
     }
 }
@@ -464,13 +464,13 @@ mod tests {
         Node::Split { axis, ratio, first: Box::new(first), second: Box::new(second) }
     }
 
-    fn leaves(node: &Node) -> Vec<u64> {
+    fn leaves(node: &Node) -> Vec<PaneId> {
         let mut out = Vec::new();
         node.leaves(&mut out);
         out
     }
 
-    fn lay_out(node: &Node, rect: Rect) -> (Vec<(u64, Rect)>, Vec<Divider>) {
+    fn lay_out(node: &Node, rect: Rect) -> (Vec<(PaneId, Rect)>, Vec<Divider>) {
         let (mut panes, mut dividers) = (Vec::new(), Vec::new());
         node.layout(rect, &mut Vec::new(), &mut panes, &mut dividers);
         (panes, dividers)
@@ -489,65 +489,61 @@ mod tests {
 
     #[test]
     fn a_new_pane_opens_after_the_focused_one_or_before_it() {
-        let mut root = Node::Leaf(1);
-        assert!(root.split(1, 2, Axis::Row, false));
+        let mut root = leaf(1);
+        assert!(root.split(PaneId(1), PaneId(2), Axis::Row, false));
         assert_eq!(shape(&root), "R(1,2)");
         // Splitting a pane inside a split nests there, in its place.
-        assert!(root.split(1, 3, Axis::Column, true));
+        assert!(root.split(PaneId(1), PaneId(3), Axis::Column, true));
         assert_eq!(shape(&root), "R(C(3,1),2)");
-        assert!(root.split(2, 4, Axis::Column, false));
+        assert!(root.split(PaneId(2), PaneId(4), Axis::Column, false));
         assert_eq!(shape(&root), "R(C(3,1),C(2,4))");
         assert_eq!(leaves(&root), [3, 1, 2, 4]);
     }
 
     #[test]
     fn splitting_a_pane_that_isnt_there_changes_nothing() {
-        let mut root = split(Axis::Row, 0.3, Node::Leaf(1), Node::Leaf(2));
-        assert!(!root.split(9, 5, Axis::Column, false));
+        let mut root = split(Axis::Row, 0.3, leaf(1), leaf(2));
+        assert!(!root.split(PaneId(9), PaneId(5), Axis::Column, false));
         assert_eq!(shape(&root), "R0.3(1,2)");
     }
 
     #[test]
     fn a_closed_pane_hands_its_place_to_its_sibling() {
         // 1 | (2 over (3 | 4))
-        let mut root = split(
-            Axis::Row,
-            0.3,
-            Node::Leaf(1),
-            split(Axis::Column, 0.7, Node::Leaf(2), split(Axis::Row, 0.5, Node::Leaf(3), Node::Leaf(4))),
-        );
-        assert!(root.remove(4));
+        let mut root =
+            split(Axis::Row, 0.3, leaf(1), split(Axis::Column, 0.7, leaf(2), split(Axis::Row, 0.5, leaf(3), leaf(4))));
+        assert!(root.remove(PaneId(4)));
         assert_eq!(shape(&root), "R0.3(1,C0.7(2,3))");
         // The last pane but one in a branch: the branch is now just its pane.
-        assert!(root.remove(2));
+        assert!(root.remove(PaneId(2)));
         assert_eq!(shape(&root), "R0.3(1,3)");
         // The sibling keeps its own splits and ratios when it moves up.
-        let mut root = split(Axis::Row, 0.3, Node::Leaf(1), split(Axis::Column, 0.7, Node::Leaf(2), Node::Leaf(3)));
-        assert!(root.remove(1));
+        let mut root = split(Axis::Row, 0.3, leaf(1), split(Axis::Column, 0.7, leaf(2), leaf(3)));
+        assert!(root.remove(PaneId(1)));
         assert_eq!(shape(&root), "C0.7(2,3)");
-        assert!(root.remove(3));
+        assert!(root.remove(PaneId(3)));
         assert_eq!(shape(&root), "2");
     }
 
     #[test]
     fn closing_the_only_pane_leaves_the_tab_to_its_caller() {
-        let mut root = Node::Leaf(7);
-        assert!(!root.remove(7));
+        let mut root = leaf(7);
+        assert!(!root.remove(PaneId(7)));
         assert_eq!(shape(&root), "7");
         // Nor does closing a pane that isn't there change anything.
-        let mut root = split(Axis::Row, 0.5, Node::Leaf(1), Node::Leaf(2));
-        assert!(!root.remove(3));
+        let mut root = split(Axis::Row, 0.5, leaf(1), leaf(2));
+        assert!(!root.remove(PaneId(3)));
         assert_eq!(shape(&root), "R(1,2)");
     }
 
     #[test]
     fn panes_are_found_anywhere_in_the_tree() {
-        let root = split(Axis::Row, 0.5, Node::Leaf(1), split(Axis::Column, 0.5, Node::Leaf(2), Node::Leaf(3)));
+        let root = split(Axis::Row, 0.5, leaf(1), split(Axis::Column, 0.5, leaf(2), leaf(3)));
         for id in [1, 2, 3] {
-            assert!(root.contains(id), "{id}");
+            assert!(root.contains(PaneId(id)), "{id}");
         }
-        assert!(!root.contains(4));
-        assert!(!root.contains(0));
+        assert!(!root.contains(PaneId(4)));
+        assert!(!root.contains(PaneId(0)));
     }
 
     #[test]
@@ -588,8 +584,8 @@ mod tests {
         let root = split(
             Axis::Row,
             0.4,
-            split(Axis::Column, 0.3, Node::Leaf(1), Node::Leaf(2)),
-            split(Axis::Row, 0.6, Node::Leaf(3), split(Axis::Column, 0.5, Node::Leaf(4), Node::Leaf(5))),
+            split(Axis::Column, 0.3, leaf(1), leaf(2)),
+            split(Axis::Row, 0.6, leaf(3), split(Axis::Column, 0.5, leaf(4), leaf(5))),
         );
         let rect = Rect::new(100.0, 50.0, 1200.0, 800.0);
         let (panes, dividers) = lay_out(&root, rect);
@@ -616,7 +612,7 @@ mod tests {
 
     #[test]
     fn each_divider_leads_back_to_its_split() {
-        let mut root = split(Axis::Row, 0.5, Node::Leaf(1), split(Axis::Column, 0.5, Node::Leaf(2), Node::Leaf(3)));
+        let mut root = split(Axis::Row, 0.5, leaf(1), split(Axis::Column, 0.5, leaf(2), leaf(3)));
         let rect = Rect::new(0.0, 0.0, 801.0, 601.0);
         let (_, dividers) = lay_out(&root, rect);
         assert_eq!(dividers[0].path, Vec::<bool>::new());
@@ -632,22 +628,22 @@ mod tests {
         assert_eq!(panes[1].1.h, 150.0);
         assert_eq!(panes[2].1.h, 450.0);
         // Paths into panes stop there; paths past a pane lead nowhere.
-        assert!(matches!(root.at_path(&[false]), Some(Node::Leaf(1))));
-        assert!(matches!(root.at_path(&[true, true]), Some(Node::Leaf(3))));
+        assert!(matches!(root.at_path(&[false]), Some(Node::Leaf(PaneId(1)))));
+        assert!(matches!(root.at_path(&[true, true]), Some(Node::Leaf(PaneId(3)))));
         assert!(root.at_path(&[false, true]).is_none());
     }
 
     #[test]
     fn evening_out_centers_the_divider_between_two_panes() {
-        let mut root = split(Axis::Row, 0.2, Node::Leaf(1), Node::Leaf(2));
+        let mut root = split(Axis::Row, 0.2, leaf(1), leaf(2));
         root.even_out(&[]);
         assert_eq!(shape(&root), "R(1,2)");
         // A split the other way inside it is one slot, and keeps its ratio.
-        let mut root = split(Axis::Row, 0.2, Node::Leaf(1), split(Axis::Column, 0.7, Node::Leaf(2), Node::Leaf(3)));
+        let mut root = split(Axis::Row, 0.2, leaf(1), split(Axis::Column, 0.7, leaf(2), leaf(3)));
         root.even_out(&[]);
         assert_eq!(shape(&root), "R(1,C0.7(2,3))");
         // And its own divider evens out only its two panes.
-        let mut root = split(Axis::Row, 0.2, Node::Leaf(1), split(Axis::Column, 0.7, Node::Leaf(2), Node::Leaf(3)));
+        let mut root = split(Axis::Row, 0.2, leaf(1), split(Axis::Column, 0.7, leaf(2), leaf(3)));
         root.even_out(&[true]);
         assert_eq!(shape(&root), "R0.2(1,C(2,3))");
         // A path that leads to a pane, or nowhere, changes nothing.
@@ -664,9 +660,9 @@ mod tests {
         for inner in [true, false] {
             for path in [vec![], vec![inner]] {
                 let mut root = if inner {
-                    split(Axis::Column, 0.8, Node::Leaf(1), stack(Node::Leaf(2), Node::Leaf(3)))
+                    split(Axis::Column, 0.8, leaf(1), stack(leaf(2), leaf(3)))
                 } else {
-                    split(Axis::Column, 0.8, stack(Node::Leaf(1), Node::Leaf(2)), Node::Leaf(3))
+                    split(Axis::Column, 0.8, stack(leaf(1), leaf(2)), leaf(3))
                 };
                 root.even_out(&path);
                 let (panes, _) = lay_out(&root, rect);
@@ -679,8 +675,8 @@ mod tests {
         let mut root = split(
             Axis::Row,
             0.3,
-            split(Axis::Row, 0.9, Node::Leaf(1), split(Axis::Column, 0.25, Node::Leaf(2), Node::Leaf(3))),
-            split(Axis::Row, 0.6, Node::Leaf(4), Node::Leaf(5)),
+            split(Axis::Row, 0.9, leaf(1), split(Axis::Column, 0.25, leaf(2), leaf(3))),
+            split(Axis::Row, 0.6, leaf(4), leaf(5)),
         );
         root.even_out(&[true]);
         assert_eq!(shape(&root), "R(R(1,C0.25(2,3)),R(4,5))");

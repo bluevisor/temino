@@ -94,7 +94,7 @@ fn tab_number(last: Option<(usize, Instant)>, digit: usize, now: Instant, rows: 
 /// What each number in the tab list stands for, in order: a tab, or where
 /// split tabs list their panes (`by_pane`), a split tab's pane apiece.
 /// `leaves` holds each tab's panes.
-fn numbered_rows(leaves: &[Vec<u64>], by_pane: bool) -> Vec<(usize, Option<u64>)> {
+fn numbered_rows(leaves: &[Vec<PaneId>], by_pane: bool) -> Vec<(usize, Option<PaneId>)> {
     let mut rows = Vec::new();
     for (index, panes) in leaves.iter().enumerate() {
         if by_pane && panes.len() > 1 {
@@ -125,7 +125,7 @@ impl App {
     /// Makes the tab at `index` the one showing. `before` is the pane that
     /// had focus and `was` the place of the tab that showed, both as they
     /// were before whatever led here (a tab closing, say) changed them.
-    pub(super) fn show_tab(&mut self, index: usize, before: Option<u64>, was: usize) {
+    pub(super) fn show_tab(&mut self, index: usize, before: Option<PaneId>, was: usize) {
         if index >= self.tabs.len() {
             return;
         }
@@ -143,8 +143,8 @@ impl App {
     }
     /// The tab list's rows in order, as `numbered_rows` gives them: the
     /// numbers the sidebar shows and ⌘-digits pick, from 1 at the start.
-    pub(super) fn tab_rows(&self) -> Vec<(usize, Option<u64>)> {
-        let leaves: Vec<Vec<u64>> = self
+    pub(super) fn tab_rows(&self) -> Vec<(usize, Option<PaneId>)> {
+        let leaves: Vec<Vec<PaneId>> = self
             .tabs
             .iter()
             .map(|tab| {
@@ -219,7 +219,7 @@ impl App {
         self.dirty = true;
     }
     /// The tab holding pane `id`.
-    pub(super) fn tab_of(&self, id: u64) -> Option<&Tab> {
+    pub(super) fn tab_of(&self, id: PaneId) -> Option<&Tab> {
         self.tabs.iter().find(|tab| {
             let mut leaves = Vec::new();
             tab.root.leaves(&mut leaves);
@@ -227,11 +227,11 @@ impl App {
         })
     }
     /// The mark on the tab holding pane `id`.
-    pub(super) fn mark_of(&self, id: u64) -> Option<Mark> {
+    pub(super) fn mark_of(&self, id: PaneId) -> Option<Mark> {
         self.tab_of(id).and_then(|tab| tab.mark)
     }
     /// What the mark on pane `id`'s tab adds to its recap.
-    pub(super) fn mark_note(&self, id: u64, now: Instant) -> Option<MarkNote> {
+    pub(super) fn mark_note(&self, id: PaneId, now: Instant) -> Option<MarkNote> {
         let tab = self.tab_of(id)?;
         let mark = tab.mark?;
         let ago = tab.marked_at.map(|at| ui::short_duration(now.duration_since(at)));
@@ -554,13 +554,13 @@ impl App {
         }
     }
     /// The tab holding pane `id`, by index.
-    pub(super) fn tab_index_of(&self, id: u64) -> Option<usize> {
+    pub(super) fn tab_index_of(&self, id: PaneId) -> Option<usize> {
         self.tabs.holding(id)
     }
     /// Pane `id` of this window, as a notification about it says: a click
     /// opens it.
-    fn notify_source(&self, id: u64) -> crate::notify::Source {
-        crate::notify::Source { window: platform::window_no(), pane: Some(id) }
+    fn notify_source(&self, id: PaneId) -> crate::notify::Source {
+        crate::notify::Source { window: platform::window_no(), pane: Some(id.0) }
     }
     /// Desktop notifications programs asked for, for the panes you can't
     /// see right now (another tab, or the window isn't in front); titled
@@ -719,11 +719,13 @@ mod tests {
         use super::numbered_rows;
         // A split tab, a one-pane tab, another split tab: in the full
         // sidebar the second group's panes are 4 and 5, not 1 and 2 again.
-        let leaves = [vec![10, 11], vec![20], vec![30, 31]];
-        let rows = numbered_rows(&leaves, true);
-        assert_eq!(rows, [(0, Some(10)), (0, Some(11)), (1, None), (2, Some(30)), (2, Some(31))]);
+        let leaves = [vec![10, 11], vec![20], vec![30, 31]].map(|tab| tab.into_iter().map(PaneId).collect::<Vec<_>>());
+        let rows = |by_pane| -> Vec<(usize, Option<u64>)> {
+            numbered_rows(&leaves, by_pane).into_iter().map(|(tab, pane)| (tab, pane.map(|id| id.0))).collect()
+        };
+        assert_eq!(rows(true), [(0, Some(10)), (0, Some(11)), (1, None), (2, Some(30)), (2, Some(31))]);
         // Compact or across the top, a number per tab.
-        assert_eq!(numbered_rows(&leaves, false), [(0, None), (1, None), (2, None)]);
+        assert_eq!(rows(false), [(0, None), (1, None), (2, None)]);
     }
     use super::*;
 

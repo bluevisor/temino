@@ -55,16 +55,38 @@ use std::sync::mpsc;
 use std::thread;
 pub use store::Locked;
 
+/// A pane's number in this window: a shell, a viewer or Settings. Its
+/// own type, so it can't be passed where a tab's place, a pane's saved
+/// key or a process id is meant; `.0` is the number, for the command
+/// line, remotes and the environment (`TEMINO_PANE`).
+#[derive(Clone, Copy, PartialEq, Eq, Hash, PartialOrd, Ord, Debug)]
+pub struct PaneId(pub u64);
+
+/// In tests a pane's number can be compared with a plain one, so what a
+/// test expects reads `[3, 1, 2]`.
+#[cfg(test)]
+impl PartialEq<u64> for PaneId {
+    fn eq(&self, other: &u64) -> bool {
+        self.0 == *other
+    }
+}
+
+impl std::fmt::Display for PaneId {
+    fn fmt(&self, f: &mut std::fmt::Formatter) -> std::fmt::Result {
+        self.0.fmt(f)
+    }
+}
+
 pub enum Msg {
     Ui(platform::UiEvent),
     /// Output from the shell of the pane with this id.
-    Pty(u64, Vec<u8>),
-    ShellExited(u64, i32),
+    Pty(PaneId, Vec<u8>),
+    ShellExited(PaneId, i32),
     /// A message for the user from another thread (the updater).
     Notice(String),
     Update(update::Event),
     /// How many files changed in a pane's repository: pane, folder, count.
-    Git(u64, String, usize),
+    Git(PaneId, String, usize),
     /// News from the viewer with this id.
     Viewer(u64, platform::ViewerEvent),
     /// What a remote (the phone) asks this window to do.

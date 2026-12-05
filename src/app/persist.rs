@@ -8,7 +8,7 @@ impl App {
         let saved = std::fs::read_to_string(tabs_path()).unwrap_or_default();
         let mut active = 0;
         // The panes that came back under the key they were saved with.
-        let mut keyed: Vec<u64> = Vec::new();
+        let mut keyed: Vec<PaneId> = Vec::new();
         for line in saved.lines() {
             // active?, color, panes, name, mark — separated by tabs.
             let mut fields = line.splitn(5, '\t');
@@ -59,7 +59,7 @@ impl App {
     /// Every shell pane, tab by tab, in the order the tabs file lists them:
     /// viewers and tabs of viewers alone left out, as `save_tabs` leaves
     /// them out, so the numbers match the panes they reopen as.
-    pub(super) fn saved_panes(&self) -> Vec<u64> {
+    pub(super) fn saved_panes(&self) -> Vec<PaneId> {
         self.tabs.saved_panes()
     }
     /// What each saved pane's own files are called: its key (see
@@ -68,8 +68,8 @@ impl App {
     /// file that has no keys yet (an older build's; `keyed` lists the panes
     /// that did come back with one) goes by its number among the saved
     /// panes, as those files did.
-    fn saved_names(&self, keyed: &[u64]) -> Vec<(u64, String)> {
-        let key = |id: u64| self.panes.iter().find(|pane| pane.id == id).map(|pane| pane.key);
+    fn saved_names(&self, keyed: &[PaneId]) -> Vec<(PaneId, String)> {
+        let key = |id: PaneId| self.panes.iter().find(|pane| pane.id == id).map(|pane| pane.key);
         self.saved_panes()
             .into_iter()
             .enumerate()
@@ -80,7 +80,7 @@ impl App {
             .collect()
     }
     /// Every saved pane with its key's name, for writing its files.
-    fn keyed_names(&self) -> Vec<(u64, String)> {
+    fn keyed_names(&self) -> Vec<(PaneId, String)> {
         let all = self.saved_panes();
         self.saved_names(&all)
     }
@@ -130,8 +130,8 @@ impl App {
     pub(super) fn restore_node<'a>(
         &mut self,
         tokens: &mut impl Iterator<Item = &'a str>,
-        focus: &mut Option<u64>,
-        keyed: &mut Vec<u64>,
+        focus: &mut Option<PaneId>,
+        keyed: &mut Vec<PaneId>,
     ) -> Result<Node, String> {
         read_node(tokens, focus, &mut |cwd, key| {
             let id = self.make_pane_in(cwd)?;
@@ -173,12 +173,12 @@ impl App {
         crate::write_private(&tabs_path(), lines);
     }
     /// Writes one node down for `restore_node`, see `write_node`.
-    pub(super) fn save_node(&self, node: &Node, focus: u64, out: &mut Vec<String>) {
-        let cwd = |id: u64| self.panes.iter().find(|p| p.id == id).map_or("", |p| p.session.cwd.as_str());
-        let key = |id: u64| self.panes.iter().find(|p| p.id == id).map(|p| p.key);
+    pub(super) fn save_node(&self, node: &Node, focus: PaneId, out: &mut Vec<String>) {
+        let cwd = |id: PaneId| self.panes.iter().find(|p| p.id == id).map_or("", |p| p.session.cwd.as_str());
+        let key = |id: PaneId| self.panes.iter().find(|p| p.id == id).map(|p| p.key);
         write_node(node, focus, &|id| self.is_viewer(id), &cwd, &key, out);
     }
-    pub(super) fn is_viewer(&self, id: u64) -> bool {
+    pub(super) fn is_viewer(&self, id: PaneId) -> bool {
         self.tabs.is_viewer(id)
     }
     /// Whether anything in a viewer is unsaved, warning about it the first
@@ -222,8 +222,8 @@ fn split_key(token: &str) -> (Option<u64>, &str) {
 /// older format, one pane a tab) is a focused pane.
 pub(super) fn read_node<'a>(
     tokens: &mut impl Iterator<Item = &'a str>,
-    focus: &mut Option<u64>,
-    open: &mut impl FnMut(Option<String>, Option<u64>) -> Result<u64, String>,
+    focus: &mut Option<PaneId>,
+    open: &mut impl FnMut(Option<String>, Option<u64>) -> Result<PaneId, String>,
 ) -> Result<Node, String> {
     let token = tokens.next().unwrap_or("");
     let axis = match token.get(..1) {
@@ -256,10 +256,10 @@ pub(super) fn read_node<'a>(
 /// Viewers aren't written; a split with one on a side is its other side.
 pub(super) fn write_node<'a>(
     node: &Node,
-    focus: u64,
-    is_viewer: &impl Fn(u64) -> bool,
-    cwd: &impl Fn(u64) -> &'a str,
-    key: &impl Fn(u64) -> Option<u64>,
+    focus: PaneId,
+    is_viewer: &impl Fn(PaneId) -> bool,
+    cwd: &impl Fn(PaneId) -> &'a str,
+    key: &impl Fn(PaneId) -> Option<u64>,
     out: &mut Vec<String>,
 ) {
     match node {
@@ -282,7 +282,7 @@ pub(super) fn write_node<'a>(
 }
 
 /// Whether a part of a tab has a shell pane in it, not only viewers.
-pub(super) fn node_has_shell(node: &Node, is_viewer: &impl Fn(u64) -> bool) -> bool {
+pub(super) fn node_has_shell(node: &Node, is_viewer: &impl Fn(PaneId) -> bool) -> bool {
     let mut leaves = Vec::new();
     node.leaves(&mut leaves);
     leaves.iter().any(|&id| !is_viewer(id))
@@ -348,21 +348,21 @@ mod tests {
     fn save(node: &Node, focus: u64, viewers: &[u64], cwd: &dyn Fn(u64) -> String) -> String {
         let mut ids = Vec::new();
         node.leaves(&mut ids);
-        let cwds: Vec<(u64, String)> = ids.into_iter().map(|id| (id, cwd(id))).collect();
-        let lookup = |id: u64| cwds.iter().find(|(i, _)| *i == id).map_or("", |(_, d)| d.as_str());
+        let cwds: Vec<(PaneId, String)> = ids.into_iter().map(|id| (id, cwd(id.0))).collect();
+        let lookup = |id: PaneId| cwds.iter().find(|(i, _)| *i == id).map_or("", |(_, d)| d.as_str());
         let mut out = Vec::new();
-        write_node(node, focus, &|id| viewers.contains(&id), &lookup, &|_| None, &mut out);
+        write_node(node, PaneId(focus), &|id| viewers.contains(&id.0), &lookup, &|_| None, &mut out);
         out.join(&LAYOUT_SEPARATOR.to_string())
     }
 
     /// Reads a layout field back as `restore_tabs` does, numbering the new
     /// panes from 100 and noting the directory each was opened in.
-    fn restore(layout: &str) -> (Result<Node, String>, Option<u64>, Vec<Option<String>>) {
+    fn restore(layout: &str) -> (Result<Node, String>, Option<PaneId>, Vec<Option<String>>) {
         let mut opened = Vec::new();
         let mut focus = None;
         let node = read_node(&mut layout.split(LAYOUT_SEPARATOR), &mut focus, &mut |cwd, _| {
             opened.push(cwd);
-            Ok(99 + opened.len() as u64)
+            Ok(PaneId(99 + opened.len() as u64))
         });
         (node, focus, opened)
     }
@@ -381,28 +381,24 @@ mod tests {
 
     #[test]
     fn panes_are_written_in_prefix_order_with_ratios_and_focus() {
-        let root = split(Axis::Row, 0.3, Node::Leaf(1), split(Axis::Column, 0.7, Node::Leaf(2), Node::Leaf(3)));
+        let root = split(Axis::Row, 0.3, leaf(1), split(Axis::Column, 0.7, leaf(2), leaf(3)));
         let layout = save(&root, 2, &[], &|id| format!("/dir{id}"));
         assert_eq!(layout, "R0.3\u{1f}P/dir1\u{1f}C0.7\u{1f}F/dir2\u{1f}P/dir3");
         // A pane whose directory isn't known yet is still written.
-        assert_eq!(save(&Node::Leaf(4), 4, &[], &|_| String::new()), "F");
+        assert_eq!(save(&leaf(4), 4, &[], &|_| String::new()), "F");
     }
 
     #[test]
     fn a_split_tab_comes_back_with_its_layout_directories_and_focus() {
         let dirs = dirs("roundtrip", 4);
         // (1 over 2) | (3 | 4), focus on 3.
-        let root = split(
-            Axis::Row,
-            0.25,
-            split(Axis::Column, 0.6, Node::Leaf(1), Node::Leaf(2)),
-            split(Axis::Row, 0.5, Node::Leaf(3), Node::Leaf(4)),
-        );
+        let root =
+            split(Axis::Row, 0.25, split(Axis::Column, 0.6, leaf(1), leaf(2)), split(Axis::Row, 0.5, leaf(3), leaf(4)));
         let layout = save(&root, 3, &[], &|id| dirs.get(id as usize - 1).cloned().unwrap_or_default());
         let (node, focus, opened) = restore(&layout);
         let node = node.unwrap();
         assert_eq!(shape(&node), "R0.25(C0.6(100,101),R0.5(102,103))");
-        assert_eq!(focus, Some(102));
+        assert_eq!(focus, Some(PaneId(102)));
         assert_eq!(opened, dirs.iter().cloned().map(Some).collect::<Vec<_>>());
         // And it writes the same again.
         let again = save(&node, 102, &[], &|id| dirs.get(id.wrapping_sub(100) as usize).cloned().unwrap_or_default());
@@ -412,20 +408,16 @@ mod tests {
     #[test]
     fn viewers_are_left_out_and_their_sibling_takes_the_split() {
         // 1 | (viewer 2 over (3 | viewer 4)): only panes 1 and 3 are shells.
-        let root = split(
-            Axis::Row,
-            0.4,
-            Node::Leaf(1),
-            split(Axis::Column, 0.5, Node::Leaf(2), split(Axis::Row, 0.5, Node::Leaf(3), Node::Leaf(4))),
-        );
+        let root =
+            split(Axis::Row, 0.4, leaf(1), split(Axis::Column, 0.5, leaf(2), split(Axis::Row, 0.5, leaf(3), leaf(4))));
         let layout = save(&root, 1, &[2, 4], &|id| format!("/d{id}"));
         assert_eq!(layout, "R0.4\u{1f}F/d1\u{1f}P/d3");
         // A branch of viewers alone drops out whole.
-        let root = split(Axis::Column, 0.5, split(Axis::Row, 0.5, Node::Leaf(5), Node::Leaf(6)), Node::Leaf(7));
+        let root = split(Axis::Column, 0.5, split(Axis::Row, 0.5, leaf(5), leaf(6)), leaf(7));
         assert_eq!(save(&root, 5, &[5, 6], &|id| format!("/d{id}")), "P/d7");
-        let is_viewer = |id: u64| [5, 6].contains(&id);
+        let is_viewer = |id: PaneId| [5, 6].contains(&id.0);
         assert!(node_has_shell(&root, &is_viewer));
-        assert!(!node_has_shell(&split(Axis::Row, 0.5, Node::Leaf(5), Node::Leaf(6)), &is_viewer));
+        assert!(!node_has_shell(&split(Axis::Row, 0.5, leaf(5), leaf(6)), &is_viewer));
     }
 
     #[test]
@@ -435,7 +427,7 @@ mod tests {
         let (node, focus, opened) = restore(&format!("C0.5\u{1f}P{missing}\u{1f}F{}", dirs[0]));
         assert_eq!(shape(&node.unwrap()), "C0.5(100,101)");
         assert_eq!(opened, [None, Some(dirs[0].clone())]);
-        assert_eq!(focus, Some(101));
+        assert_eq!(focus, Some(PaneId(101)));
         // So does a pane saved before its directory was known.
         let (_, _, opened) = restore("F");
         assert_eq!(opened, [None]);
@@ -446,7 +438,7 @@ mod tests {
         let dirs = dirs("old", 1);
         let (node, focus, opened) = restore(&dirs[0]);
         assert_eq!(shape(&node.unwrap()), "100");
-        assert_eq!(focus, Some(100));
+        assert_eq!(focus, Some(PaneId(100)));
         assert_eq!(opened, [Some(dirs[0].clone())]);
     }
 
@@ -455,7 +447,7 @@ mod tests {
         let (_, focus, _) = restore("R0.5\u{1f}P\u{1f}P");
         assert_eq!(focus, None);
         let (_, focus, _) = restore("R0.5\u{1f}P\u{1f}C0.5\u{1f}F\u{1f}F");
-        assert_eq!(focus, Some(101));
+        assert_eq!(focus, Some(PaneId(101)));
     }
 
     #[test]
@@ -478,7 +470,7 @@ mod tests {
             if count == 2 {
                 Err("no pty".to_owned())
             } else {
-                Ok(count)
+                Ok(PaneId(count))
             }
         });
         assert_eq!(result.err().as_deref(), Some("no pty"));
@@ -510,22 +502,22 @@ mod tests {
     #[test]
     fn a_panes_key_is_written_before_its_directory_and_read_back() {
         let dirs = dirs("keys", 2);
-        let root = split(Axis::Row, 0.5, Node::Leaf(1), Node::Leaf(2));
-        let cwd = |id: u64| dirs[id as usize - 1].as_str();
-        let key = |id: u64| Some([0xc0ffee, u64::MAX][id as usize - 1]);
+        let root = split(Axis::Row, 0.5, leaf(1), leaf(2));
+        let cwd = |id: PaneId| dirs[id.0 as usize - 1].as_str();
+        let key = |id: PaneId| Some([0xc0ffee, u64::MAX][id.0 as usize - 1]);
         let mut out = Vec::new();
-        write_node(&root, 2, &|_| false, &cwd, &key, &mut out);
+        write_node(&root, PaneId(2), &|_| false, &cwd, &key, &mut out);
         let layout = out.join(&LAYOUT_SEPARATOR.to_string());
         assert_eq!(layout, format!("R0.5\u{1f}P0000000000c0ffee:{}\u{1f}Fffffffffffffffff:{}", dirs[0], dirs[1]));
         let mut opened = Vec::new();
         let mut focus = None;
         let node = read_node(&mut layout.split(LAYOUT_SEPARATOR), &mut focus, &mut |cwd, key| {
             opened.push((cwd, key));
-            Ok(opened.len() as u64)
+            Ok(PaneId(opened.len() as u64))
         });
         assert_eq!(shape(&node.unwrap()), "R0.5(1,2)");
         assert_eq!(opened, [(Some(dirs[0].clone()), Some(0xc0ffee)), (Some(dirs[1].clone()), Some(u64::MAX))]);
-        assert_eq!(focus, Some(2));
+        assert_eq!(focus, Some(PaneId(2)));
     }
 
     #[test]

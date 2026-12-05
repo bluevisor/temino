@@ -64,7 +64,7 @@ impl Window {
             .map(|tab| {
                 let mut leaves = Vec::new();
                 tab.root.leaves(&mut leaves);
-                leaves
+                leaves.into_iter().map(|id| id.0).collect()
             })
             .collect()
     }
@@ -88,7 +88,7 @@ impl Window {
 fn a_window_opens_draws_and_takes_new_tabs_with_no_gpu() {
     let mut window = window(1);
     assert_eq!(window.shape(), [[1]]);
-    assert_eq!(window.focused_id(), Some(1));
+    assert_eq!(window.focused_id(), Some(PaneId(1)));
     window.new_tab().unwrap();
     window.render();
     assert_eq!(window.shape(), [[1], [2]]);
@@ -108,7 +108,7 @@ fn a_tab_dragged_after_another_closed_under_the_press_moves_and_nothing_crashes(
     window.press(bottom, buttons::PRIMARY);
     assert!(matches!(window.pointer, Pointer::Tab { tab, .. } if tab == held));
     // The first tab's shell exits while the button is down.
-    window.handle(Msg::ShellExited(1, 0));
+    window.handle(Msg::ShellExited(PaneId(1), 0));
     assert_eq!(window.shape(), [[2], [3]]);
     // Dragged before the next frame, over rows that are last frame's: the
     // top one is the closed tab's, and nothing moves.
@@ -131,7 +131,7 @@ fn a_tab_that_closed_under_the_press_is_let_go_of() {
     let (first, held) = (window.tabs[0].id, window.tabs[2].id);
     let (top, bottom) = (window.row(first), window.row(held));
     window.press(bottom, buttons::PRIMARY);
-    window.handle(Msg::ShellExited(3, 0));
+    window.handle(Msg::ShellExited(PaneId(3), 0));
     assert_eq!(window.shape(), [[1], [2]]);
     window.drag_to(top);
     assert!(matches!(window.pointer, Pointer::Idle));
@@ -144,7 +144,7 @@ fn a_tab_that_closed_under_the_press_is_let_go_of() {
 fn a_middle_click_on_a_row_whose_tab_just_closed_closes_nothing() {
     let mut window = window(3);
     let last = window.row(window.tabs[2].id);
-    window.handle(Msg::ShellExited(3, 0));
+    window.handle(Msg::ShellExited(PaneId(3), 0));
     window.press(last, buttons::TERTIARY);
     assert_eq!(window.shape(), [[1], [2]]);
     // On a row whose tab is still there, it closes that tab.
@@ -176,17 +176,17 @@ fn a_split_pane_takes_focus_and_gives_it_back_when_it_closes() {
     let mut window = window(1);
     window.split(Axis::Row, false);
     assert_eq!(window.shape(), [[1, 2]]);
-    assert_eq!(window.focused_id(), Some(2));
+    assert_eq!(window.focused_id(), Some(PaneId(2)));
     window.split(Axis::Column, true);
     assert_eq!(window.shape(), [[1, 3, 2]]);
-    assert_eq!(window.focused_id(), Some(3));
+    assert_eq!(window.focused_id(), Some(PaneId(3)));
     window.cycle_focus(1);
-    assert_eq!(window.focused_id(), Some(2));
-    window.close_pane(2);
+    assert_eq!(window.focused_id(), Some(PaneId(2)));
+    window.close_pane(PaneId(2));
     assert_eq!(window.shape(), [[1, 3]]);
-    assert_eq!(window.focused_id(), Some(1));
+    assert_eq!(window.focused_id(), Some(PaneId(1)));
     // Its shell gone, a pane closes like one closed by hand.
-    window.handle(Msg::ShellExited(3, 0));
+    window.handle(Msg::ShellExited(PaneId(3), 0));
     assert_eq!(window.shape(), [[1]]);
 }
 
@@ -195,7 +195,7 @@ fn settings_opens_as_a_tab_and_closing_it_goes_back_where_it_was_opened() {
     let mut window = window(3);
     window.switch_tab(0);
     window.open_settings();
-    assert_eq!(window.shape(), [vec![1], vec![2], vec![3], vec![SETTINGS]]);
+    assert_eq!(window.shape(), [vec![1], vec![2], vec![3], vec![SETTINGS.0]]);
     assert_eq!(window.focused_id(), Some(SETTINGS));
     // Asked for again from another tab: the same Settings tab, and that
     // other tab is now where closing it goes.
@@ -205,7 +205,7 @@ fn settings_opens_as_a_tab_and_closing_it_goes_back_where_it_was_opened() {
     window.close_pane(SETTINGS);
     assert_eq!(window.shape(), [[1], [2], [3]]);
     assert_eq!(window.tabs.active(), 1);
-    assert_eq!(window.focused_id(), Some(2));
+    assert_eq!(window.focused_id(), Some(PaneId(2)));
 }
 
 #[test]
@@ -258,7 +258,7 @@ fn a_panes_saved_history_comes_back_to_that_pane_after_a_tab_closed_and_a_crash(
     first.new_tab().unwrap();
     first.new_tab().unwrap();
     for (pane, command) in [(1, "one"), (2, "two"), (3, "three")] {
-        first.pane(pane).unwrap().ran().push(command);
+        first.pane(PaneId(pane)).unwrap().ran().push(command);
     }
     let keys: Vec<u64> = first.panes.iter().map(|pane| pane.key).collect();
     first.shut_down();
@@ -370,7 +370,7 @@ fn a_renamed_tab_that_closes_takes_its_rename_with_it() {
     let mut window = window(3);
     window.start_rename(1);
     window.keys("gone");
-    window.handle(Msg::ShellExited(2, 0));
+    window.handle(Msg::ShellExited(PaneId(2), 0));
     assert!(!window.is_renaming());
     assert_eq!(window.names(), [None, None]);
     // Keys go to the terminal again, not to a name.

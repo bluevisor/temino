@@ -319,7 +319,7 @@ impl App {
         }
     }
     /// Pane `id`'s row in its tab's group: its name and its agent.
-    pub(super) fn pane_row(&self, id: u64, line: Option<PaneLine>, now: Instant) -> PaneRow {
+    pub(super) fn pane_row(&self, id: PaneId, line: Option<PaneLine>, now: Instant) -> PaneRow {
         let pane = self.panes.iter().find(|pane| pane.id == id);
         let title = if id == SETTINGS {
             "Settings".to_owned()
@@ -336,7 +336,7 @@ impl App {
     }
     /// What each of `leaves` is doing, a line apiece: an agent's state, turn
     /// and last prompt; a shell's running command, or its folder.
-    pub(super) fn pane_lines(&mut self, index: usize, leaves: &[u64], now: Instant) -> Vec<PaneLine> {
+    pub(super) fn pane_lines(&mut self, index: usize, leaves: &[PaneId], now: Instant) -> Vec<PaneLine> {
         let sender = self.ctx.sender.clone();
         for pane in self.panes.iter_mut().filter(|pane| leaves.contains(&pane.id)) {
             pane.refresh_git(&sender, now);

@@ -25,6 +25,7 @@ use crate::text::{Style, TextSystem, UI, UI_BOLD};
 use crate::theme::{Color, Theme, SURFACE_LIFT};
 use crate::ui::{self, GridView, Span};
 use crate::Msg;
+use crate::PaneId;
 
 mod attention;
 mod draw;
@@ -116,7 +117,7 @@ pub struct Ctx {
     pub composing: bool,
     /// Desktop notifications programs asked for, by pane: title, body. The
     /// window shows those for panes you can't see.
-    pub notifications: Vec<(u64, Option<String>, String)>,
+    pub notifications: Vec<(PaneId, Option<String>, String)>,
 }
 
 impl Ctx {
@@ -181,7 +182,7 @@ struct Layout {
 }
 
 pub struct Pane {
-    pub id: u64,
+    pub id: PaneId,
     /// Its name in what's saved between launches (its place in the tabs
     /// file, its output, its history): the same for as long as the pane
     /// keeps coming back, where `id` starts over at each launch.
@@ -347,7 +348,7 @@ pub struct AgentInfo {
 }
 
 impl Pane {
-    pub fn new(id: u64, ctx: &mut Ctx, rect: Rect, cwd: Option<String>, welcome: bool) -> Result<Pane, String> {
+    pub fn new(id: PaneId, ctx: &mut Ctx, rect: Rect, cwd: Option<String>, welcome: bool) -> Result<Pane, String> {
         let mut session = Session::new(grid_size(rect, &ctx.text));
         if let Some(cwd) = cwd.filter(|dir| std::path::Path::new(dir).is_dir()) {
             session.branch = crate::session::git_branch(&cwd);

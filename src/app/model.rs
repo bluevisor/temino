@@ -14,10 +14,11 @@ use std::time::Instant;
 
 use super::Mark;
 use crate::scene::Rect;
+use crate::PaneId;
 
 /// The Settings tab's one "pane": no shell, the settings page instead.
 /// Shell panes and viewers count up from 1.
-pub(super) const SETTINGS: u64 = 0;
+pub(super) const SETTINGS: PaneId = PaneId(0);
 
 /// A tab's name for as long as it's open. Its place in the list changes
 /// under anything that outlives one pass of the loop (a press held, an
@@ -34,15 +35,21 @@ pub(super) enum Axis {
     Column,
 }
 
+/// A pane's place in a tree, by its number: what the tests build trees of.
+#[cfg(test)]
+pub(super) fn leaf(id: u64) -> Node {
+    Node::Leaf(PaneId(id))
+}
+
 pub(super) enum Node {
-    Leaf(u64),
+    Leaf(PaneId),
     Split { axis: Axis, ratio: f32, first: Box<Node>, second: Box<Node> },
 }
 
 pub(super) struct Tab {
     pub(super) id: TabId,
     pub(super) root: Node,
-    pub(super) focus: u64,
+    pub(super) focus: PaneId,
     /// The focused pane fills the tab (Command+Enter).
     pub(super) zoomed: bool,
     /// Set from the tab's menu; otherwise the tab shows its pane's title.
@@ -56,7 +63,7 @@ pub(super) struct Tab {
 
 impl Tab {
     /// The first pane of its tree, in reading order.
-    fn first_pane(&self) -> u64 {
+    fn first_pane(&self) -> PaneId {
         let mut leaves = Vec::new();
         self.root.leaves(&mut leaves);
         leaves[0]
@@ -65,7 +72,7 @@ impl Tab {
     /// Takes pane `id` out of the tree, focus going to the first pane left
     /// if it was there. False, and nothing changed, when `id` is the
     /// tab's only pane: the tab goes with it, which is the caller's to do.
-    fn take_pane(&mut self, id: u64) -> bool {
+    fn take_pane(&mut self, id: PaneId) -> bool {
         if !self.root.remove(id) {
             return false;
         }
@@ -107,15 +114,15 @@ pub(super) struct Tabs {
     active: usize,
     next_id: u64,
     /// The next pane's id: shells and viewers count up together.
-    next_pane: u64,
+    next_pane: PaneId,
     /// Which panes are built-in viewers (a file, a page, a picture), not
     /// shells.
-    viewers: Vec<u64>,
+    viewers: Vec<PaneId>,
     /// The pane focused before this one, for Command+` with nothing waiting.
-    last_focus: Option<u64>,
+    last_focus: Option<PaneId>,
     /// The pane focused when Settings was switched to, so closing it goes
     /// back there.
-    settings_from: Option<u64>,
+    settings_from: Option<PaneId>,
 }
 
 impl Deref for Tabs {
@@ -150,7 +157,7 @@ impl Tabs {
             list: Vec::new(),
             active: 0,
             next_id: 1,
-            next_pane: 1,
+            next_pane: PaneId(1),
             viewers: Vec::new(),
             last_focus: None,
             settings_from: None,
@@ -158,12 +165,12 @@ impl Tabs {
     }
 
     /// A tab of one pane, not yet in the list.
-    pub(super) fn tab(&mut self, pane: u64) -> Tab {
+    pub(super) fn tab(&mut self, pane: PaneId) -> Tab {
         self.tab_of_tree(Node::Leaf(pane), pane)
     }
 
     /// A tab of the panes in `root`, `focus` among them, not yet in the list.
-    pub(super) fn tab_of_tree(&mut self, root: Node, focus: u64) -> Tab {
+    pub(super) fn tab_of_tree(&mut self, root: Node, focus: PaneId) -> Tab {
         self.next_id += 1;
         Tab {
             id: TabId(self.next_id - 1),
@@ -204,33 +211,34 @@ impl Tabs {
     }
 
     /// The place of the tab pane `id` is in.
-    pub(super) fn holding(&self, pane: u64) -> Option<usize> {
+    pub(super) fn holding(&self, pane: PaneId) -> Option<usize> {
         self.list.iter().position(|tab| tab.root.contains(pane))
     }
 
     // ---- panes ---------------------------------------------------------
 
     /// An id for a new pane, shell or viewer.
-    pub(super) fn new_pane_id(&mut self) -> u64 {
-        self.next_pane += 1;
-        self.next_pane - 1
+    pub(super) fn new_pane_id(&mut self) -> PaneId {
+        let id = self.next_pane;
+        self.next_pane = PaneId(id.0 + 1);
+        id
     }
 
     /// The id the next new pane will get: any pane with this id or a
     /// higher one was opened after the asking.
-    pub(super) fn next_pane_id(&self) -> u64 {
+    pub(super) fn next_pane_id(&self) -> PaneId {
         self.next_pane
     }
 
     /// An id for a new viewer: a pane like any other in a tab's tree,
     /// known not to be a shell.
-    pub(super) fn new_viewer_id(&mut self) -> u64 {
+    pub(super) fn new_viewer_id(&mut self) -> PaneId {
         let id = self.new_pane_id();
         self.viewers.push(id);
         id
     }
 
-    pub(super) fn is_viewer(&self, pane: u64) -> bool {
+    pub(super) fn is_viewer(&self, pane: PaneId) -> bool {
         self.viewers.contains(&pane)
     }
 
@@ -249,7 +257,7 @@ impl Tabs {
 
     /// Every shell pane of the tabs that are saved, tab by tab in reading
     /// order: a pane's number here is its number in what's saved.
-    pub(super) fn saved_panes(&self) -> Vec<u64> {
+    pub(super) fn saved_panes(&self) -> Vec<PaneId> {
         let mut leaves = Vec::new();
         for index in (0..self.list.len()).filter(|&index| self.is_saved(index)) {
             self.list[index].root.leaves(&mut leaves);
@@ -261,13 +269,13 @@ impl Tabs {
     // ---- focus ---------------------------------------------------------
 
     /// The pane with focus: the current tab's.
-    pub(super) fn focused(&self) -> Option<u64> {
+    pub(super) fn focused(&self) -> Option<PaneId> {
         self.list.get(self.active).map(|tab| tab.focus)
     }
 
     /// Gives pane `id` of the current tab the focus. False, and nothing
     /// changed, when the current tab has no such pane.
-    pub(super) fn focus(&mut self, pane: u64) -> bool {
+    pub(super) fn focus(&mut self, pane: PaneId) -> bool {
         match self.list.get_mut(self.active) {
             Some(tab) if tab.root.contains(pane) => {
                 tab.focus = pane;
@@ -279,7 +287,7 @@ impl Tabs {
 
     /// The pane `delta` after the focused one in the current tab's reading
     /// order, going round at the ends.
-    pub(super) fn focus_step(&self, delta: i32) -> Option<u64> {
+    pub(super) fn focus_step(&self, delta: i32) -> Option<PaneId> {
         let tab = self.list.get(self.active)?;
         let mut leaves = Vec::new();
         tab.root.leaves(&mut leaves);
@@ -288,19 +296,19 @@ impl Tabs {
     }
 
     /// Notes that focus left pane `before`, for `focus_back`.
-    pub(super) fn focus_left(&mut self, before: u64) {
+    pub(super) fn focus_left(&mut self, before: PaneId) {
         self.last_focus = Some(before);
     }
 
     /// The shell pane focused before this one, if it's still open.
-    pub(super) fn focus_back(&self) -> Option<u64> {
+    pub(super) fn focus_back(&self) -> Option<PaneId> {
         let last = self.last_focus.filter(|&id| Some(id) != self.focused())?;
         (last != SETTINGS && !self.is_viewer(last) && self.holding(last).is_some()).then_some(last)
     }
 
     /// Splits the current tab at pane `at`: `new` goes after it along
     /// `axis` (right or below), or before it. False when `at` isn't there.
-    pub(super) fn split(&mut self, at: u64, new: u64, axis: Axis, before: bool) -> bool {
+    pub(super) fn split(&mut self, at: PaneId, new: PaneId, axis: Axis, before: bool) -> bool {
         let Some(tab) = self.list.get_mut(self.active) else { return false };
         if !tab.root.split(at, new, axis, before) {
             return false;
@@ -324,7 +332,7 @@ impl Tabs {
     /// Makes the tab at `index` current, as `select` does. `before` is
     /// the pane that had focus: going to Settings from anywhere else, it's
     /// remembered as where closing Settings goes back to.
-    pub(super) fn select_from(&mut self, index: usize, before: Option<u64>) -> bool {
+    pub(super) fn select_from(&mut self, index: usize, before: Option<PaneId>) -> bool {
         if self.list.get(index).is_some_and(|tab| tab.focus == SETTINGS) && before != Some(SETTINGS) {
             self.settings_from = before;
         }
@@ -366,7 +374,7 @@ impl Tabs {
     }
 
     /// Makes the tab pane `id` is in current, with that pane focused.
-    pub(super) fn reveal(&mut self, pane: u64) -> bool {
+    pub(super) fn reveal(&mut self, pane: PaneId) -> bool {
         let Some(index) = self.holding(pane) else { return false };
         self.active = index;
         self.list[index].focus = pane;
@@ -378,7 +386,7 @@ impl Tabs {
     /// before when it was last; a tab closed above the current one leaves
     /// the current one current. Settings closed while showing goes back
     /// to where it was opened from instead.
-    pub(super) fn close_pane(&mut self, pane: u64) -> Closed {
+    pub(super) fn close_pane(&mut self, pane: PaneId) -> Closed {
         self.viewers.retain(|&id| id != pane);
         let Some(index) = self.holding(pane) else { return Closed::Nothing };
         if self.list[index].take_pane(pane) {
@@ -410,7 +418,7 @@ impl Tabs {
     /// tab is then current. None, and nothing changed, when the pane isn't
     /// in the current tab, `to` is the current tab or no tab, or the pane
     /// is alone and would only get the tab it has.
-    pub(super) fn move_pane(&mut self, pane: u64, to: Option<usize>) -> Option<Moved> {
+    pub(super) fn move_pane(&mut self, pane: PaneId, to: Option<usize>) -> Option<Moved> {
         let from = self.active;
         let count = self.list.len();
         let source = self.list.get_mut(from)?;
@@ -456,7 +464,7 @@ impl Tabs {
 /// The pane nearest to `from` in direction (`dx`, `dy`), of the `panes`
 /// laid out at their rects: the one closest along the direction, a pane
 /// off to the side counting as twice as far. `focus` itself is not one.
-pub(super) fn nearest(panes: &[(u64, Rect)], focus: u64, from: Rect, dx: f32, dy: f32) -> Option<u64> {
+pub(super) fn nearest(panes: &[(PaneId, Rect)], focus: PaneId, from: Rect, dx: f32, dy: f32) -> Option<PaneId> {
     let (cx, cy) = (from.x + from.w / 2.0, from.y + from.h / 2.0);
     panes
         .iter()
@@ -492,7 +500,7 @@ mod tests {
     fn tabs(count: u64) -> Tabs {
         let mut tabs = Tabs::new();
         for pane in 1..=count {
-            let tab = tabs.tab(pane);
+            let tab = tabs.tab(PaneId(pane));
             tabs.add(tab);
         }
         tabs
@@ -506,7 +514,7 @@ mod tests {
             .map(|(index, tab)| {
                 let mut leaves = Vec::new();
                 tab.root.leaves(&mut leaves);
-                let panes = leaves.iter().map(u64::to_string).collect::<Vec<_>>().join(",");
+                let panes = leaves.iter().map(PaneId::to_string).collect::<Vec<_>>().join(",");
                 if index == tabs.active() {
                     format!("[{panes}]")
                 } else {
@@ -519,7 +527,7 @@ mod tests {
 
     fn split(tabs: &mut Tabs, index: usize, new: u64) {
         let focus = tabs[index].focus;
-        assert!(tabs[index].root.split(focus, new, Axis::Row, false));
+        assert!(tabs[index].root.split(focus, PaneId(new), Axis::Row, false));
     }
 
     #[test]
@@ -543,8 +551,8 @@ mod tests {
         assert_eq!(tabs.index_of(ids[0]), Some(3));
         assert_eq!(tabs.index_of(ids[3]), Some(2));
         // A tab opened after one closed doesn't take the closed one's id.
-        tabs.close_pane(2);
-        let tab = tabs.tab(9);
+        tabs.close_pane(PaneId(2));
+        let tab = tabs.tab(PaneId(9));
         let new = tab.id;
         tabs.add(tab);
         assert_eq!(tabs.index_of(ids[1]), None);
@@ -554,16 +562,16 @@ mod tests {
     #[test]
     fn a_new_tab_opens_after_the_current_one_which_stays_current() {
         let mut tabs = tabs(3);
-        let tab = tabs.tab(9);
+        let tab = tabs.tab(PaneId(9));
         assert_eq!(tabs.add_after_active(tab), 1);
         assert_eq!(shape(&tabs), "[1] 9 2 3");
         assert!(tabs.select(3));
-        let tab = tabs.tab(10);
+        let tab = tabs.tab(PaneId(10));
         assert_eq!(tabs.add_after_active(tab), 4);
         assert_eq!(shape(&tabs), "1 9 2 [3] 10");
         // The first tab of a window.
         let mut none = Tabs::new();
-        let tab = none.tab(1);
+        let tab = none.tab(PaneId(1));
         assert_eq!(none.add_after_active(tab), 0);
         assert_eq!(shape(&none), "[1]");
     }
@@ -597,7 +605,7 @@ mod tests {
         let held = tabs.active_id();
         let closing = tabs[0].id;
         // The first tab's shell exits under the press.
-        assert_eq!(tabs.close_pane(1), Closed::Tab { index: 0, active_was: 2, next: Some(1) });
+        assert_eq!(tabs.close_pane(PaneId(1)), Closed::Tab { index: 0, active_was: 2, next: Some(1) });
         assert_eq!(shape(&tabs), "2 [3]");
         // The held tab is at a new place: the drag moves it, not a tab
         // past the end of the list.
@@ -616,59 +624,59 @@ mod tests {
         // The current tab, in the middle: the one after takes its place.
         let mut middle = tabs(3);
         middle.select(1);
-        assert_eq!(middle.close_pane(2), Closed::Tab { index: 1, active_was: 1, next: Some(1) });
+        assert_eq!(middle.close_pane(PaneId(2)), Closed::Tab { index: 1, active_was: 1, next: Some(1) });
         assert_eq!(shape(&middle), "1 [3]");
         // The current tab, last: the one before.
         let mut last = tabs(3);
         last.select(2);
-        assert_eq!(last.close_pane(3), Closed::Tab { index: 2, active_was: 2, next: Some(1) });
+        assert_eq!(last.close_pane(PaneId(3)), Closed::Tab { index: 2, active_was: 2, next: Some(1) });
         assert_eq!(shape(&last), "1 [2]");
         // A tab above the current one: the current one stays current.
         let mut above = tabs(3);
         above.select(2);
-        assert_eq!(above.close_pane(1), Closed::Tab { index: 0, active_was: 2, next: Some(1) });
+        assert_eq!(above.close_pane(PaneId(1)), Closed::Tab { index: 0, active_was: 2, next: Some(1) });
         assert_eq!(shape(&above), "2 [3]");
         // A tab below it: nothing about the current one changes.
         let mut below = tabs(3);
-        assert_eq!(below.close_pane(3), Closed::Tab { index: 2, active_was: 0, next: Some(0) });
+        assert_eq!(below.close_pane(PaneId(3)), Closed::Tab { index: 2, active_was: 0, next: Some(0) });
         assert_eq!(shape(&below), "[1] 2");
     }
 
     #[test]
     fn closing_the_last_tab_leaves_none() {
         let mut tabs = tabs(1);
-        assert_eq!(tabs.close_pane(1), Closed::Tab { index: 0, active_was: 0, next: None });
+        assert_eq!(tabs.close_pane(PaneId(1)), Closed::Tab { index: 0, active_was: 0, next: None });
         assert!(tabs.is_empty());
         assert_eq!(tabs.index_of(tabs.active_id()), None);
-        assert_eq!(tabs.close_pane(1), Closed::Nothing);
+        assert_eq!(tabs.close_pane(PaneId(1)), Closed::Nothing);
     }
 
     #[test]
     fn closing_one_pane_of_a_split_tab_keeps_the_tab_and_moves_focus_off_it() {
         let mut tabs = tabs(2);
         split(&mut tabs, 1, 5);
-        tabs[1].focus = 5;
+        tabs[1].focus = PaneId(5);
         tabs[1].zoomed = true;
-        assert_eq!(tabs.close_pane(5), Closed::Pane { tab: 1 });
+        assert_eq!(tabs.close_pane(PaneId(5)), Closed::Pane { tab: 1 });
         assert_eq!(shape(&tabs), "[1] 2");
-        assert_eq!(tabs[1].focus, 2);
+        assert_eq!(tabs[1].focus, PaneId(2));
         assert!(!tabs[1].zoomed);
         // A pane that wasn't focused leaves the focus where it was.
         split(&mut tabs, 0, 6);
-        assert_eq!(tabs.close_pane(6), Closed::Pane { tab: 0 });
-        assert_eq!(tabs[0].focus, 1);
-        assert_eq!(tabs.close_pane(77), Closed::Nothing);
+        assert_eq!(tabs.close_pane(PaneId(6)), Closed::Pane { tab: 0 });
+        assert_eq!(tabs[0].focus, PaneId(1));
+        assert_eq!(tabs.close_pane(PaneId(77)), Closed::Nothing);
     }
 
     #[test]
     fn revealing_a_pane_brings_its_tab_up_with_it_focused() {
         let mut tabs = tabs(3);
         split(&mut tabs, 2, 7);
-        assert_eq!(tabs.holding(7), Some(2));
-        assert!(tabs.reveal(7));
+        assert_eq!(tabs.holding(PaneId(7)), Some(2));
+        assert!(tabs.reveal(PaneId(7)));
         assert_eq!(shape(&tabs), "1 2 [3,7]");
-        assert_eq!(tabs[2].focus, 7);
-        assert!(!tabs.reveal(99));
+        assert_eq!(tabs[2].focus, PaneId(7));
+        assert!(!tabs.reveal(PaneId(99)));
         assert_eq!(tabs.active(), 2);
     }
 
@@ -676,27 +684,27 @@ mod tests {
     fn a_pane_moved_to_another_tab_joins_it_on_the_right_focused() {
         let mut tabs = tabs(3);
         split(&mut tabs, 0, 4);
-        assert_eq!(tabs.move_pane(4, Some(2)), Some(Moved { target: 2, emptied: false }));
+        assert_eq!(tabs.move_pane(PaneId(4), Some(2)), Some(Moved { target: 2, emptied: false }));
         assert_eq!(shape(&tabs), "[1] 2 3,4");
-        assert_eq!(tabs[2].focus, 4);
+        assert_eq!(tabs[2].focus, PaneId(4));
         // Its own tab, just after the one it left.
         split(&mut tabs, 0, 5);
-        tabs[0].focus = 5;
-        assert_eq!(tabs.move_pane(5, None), Some(Moved { target: 1, emptied: false }));
+        tabs[0].focus = PaneId(5);
+        assert_eq!(tabs.move_pane(PaneId(5), None), Some(Moved { target: 1, emptied: false }));
         assert_eq!(shape(&tabs), "[1] 5 2 3,4");
-        assert_eq!(tabs[0].focus, 1);
+        assert_eq!(tabs[0].focus, PaneId(1));
     }
 
     #[test]
     fn a_tab_emptied_by_its_pane_moving_closes_and_the_panes_new_tab_is_current() {
         // To a tab below: the target's place is one less once the source is gone.
         let mut down = tabs(3);
-        assert_eq!(down.move_pane(1, Some(2)), Some(Moved { target: 1, emptied: true }));
+        assert_eq!(down.move_pane(PaneId(1), Some(2)), Some(Moved { target: 1, emptied: true }));
         assert_eq!(shape(&down), "2 [3,1]");
         // To a tab above.
         let mut up = tabs(3);
         up.select(2);
-        assert_eq!(up.move_pane(3, Some(0)), Some(Moved { target: 0, emptied: true }));
+        assert_eq!(up.move_pane(PaneId(3), Some(0)), Some(Moved { target: 0, emptied: true }));
         assert_eq!(shape(&up), "[1,3] 2");
     }
 
@@ -707,8 +715,8 @@ mod tests {
         let ids = [tabs.new_pane_id(), tabs.new_viewer_id(), tabs.new_pane_id()];
         assert_eq!(ids, [1, 2, 3]);
         assert_eq!(tabs.next_pane_id(), 4);
-        assert!(tabs.is_viewer(2));
-        assert!(!tabs.is_viewer(1) && !tabs.is_viewer(3) && !tabs.is_viewer(SETTINGS));
+        assert!(tabs.is_viewer(PaneId(2)));
+        assert!(!tabs.is_viewer(PaneId(1)) && !tabs.is_viewer(PaneId(3)) && !tabs.is_viewer(SETTINGS));
     }
 
     #[test]
@@ -729,7 +737,7 @@ mod tests {
         let ids =
             [tabs.new_pane_id(), tabs.new_viewer_id(), tabs.new_viewer_id(), tabs.new_pane_id(), tabs.new_pane_id()];
         assert_eq!(ids, [1, 2, 3, 4, 5]);
-        for pane in [1, 3, SETTINGS, 4] {
+        for pane in [PaneId(1), PaneId(3), SETTINGS, PaneId(4)] {
             let tab = tabs.tab(pane);
             tabs.add(tab);
         }
@@ -740,7 +748,7 @@ mod tests {
         assert!(tabs.has_shell(&tabs[0].root));
         assert!(!tabs.has_shell(&tabs[1].root));
         // The shell closed, its tab is a viewer alone and isn't saved.
-        assert_eq!(tabs.close_pane(1), Closed::Pane { tab: 0 });
+        assert_eq!(tabs.close_pane(PaneId(1)), Closed::Pane { tab: 0 });
         assert_eq!(tabs.saved_panes(), [4, 5]);
     }
 
@@ -748,31 +756,31 @@ mod tests {
     fn focus_goes_only_to_a_pane_of_the_current_tab() {
         let mut tabs = tabs(2);
         split(&mut tabs, 0, 3);
-        assert_eq!(tabs.focused(), Some(1));
-        assert!(tabs.focus(3));
-        assert_eq!(tabs.focused(), Some(3));
+        assert_eq!(tabs.focused(), Some(PaneId(1)));
+        assert!(tabs.focus(PaneId(3)));
+        assert_eq!(tabs.focused(), Some(PaneId(3)));
         // Another tab's pane, or no pane at all.
-        assert!(!tabs.focus(2));
-        assert!(!tabs.focus(99));
-        assert_eq!(tabs.focused(), Some(3));
+        assert!(!tabs.focus(PaneId(2)));
+        assert!(!tabs.focus(PaneId(99)));
+        assert_eq!(tabs.focused(), Some(PaneId(3)));
         assert_eq!(Tabs::new().focused(), None);
-        assert!(!Tabs::new().focus(1));
+        assert!(!Tabs::new().focus(PaneId(1)));
     }
 
     #[test]
     fn stepping_focus_goes_round_the_current_tabs_panes() {
         let mut tabs = tabs(1);
-        assert_eq!(tabs.focus_step(1), Some(1));
+        assert_eq!(tabs.focus_step(1), Some(PaneId(1)));
         split(&mut tabs, 0, 2);
-        tabs.focus(2);
+        tabs.focus(PaneId(2));
         split(&mut tabs, 0, 3);
         // Reading order 1, 2, 3; focus on 2.
-        assert_eq!(tabs.focus_step(1), Some(3));
-        assert_eq!(tabs.focus_step(-1), Some(1));
-        tabs.focus(3);
-        assert_eq!(tabs.focus_step(1), Some(1));
-        tabs.focus(1);
-        assert_eq!(tabs.focus_step(-1), Some(3));
+        assert_eq!(tabs.focus_step(1), Some(PaneId(3)));
+        assert_eq!(tabs.focus_step(-1), Some(PaneId(1)));
+        tabs.focus(PaneId(3));
+        assert_eq!(tabs.focus_step(1), Some(PaneId(1)));
+        tabs.focus(PaneId(1));
+        assert_eq!(tabs.focus_step(-1), Some(PaneId(3)));
         assert_eq!(Tabs::new().focus_step(1), None);
     }
 
@@ -805,12 +813,12 @@ mod tests {
     fn a_split_puts_the_new_pane_beside_the_one_named_and_ends_a_zoom() {
         let mut tabs = tabs(1);
         tabs[0].zoomed = true;
-        assert!(tabs.split(1, 2, Axis::Column, true));
+        assert!(tabs.split(PaneId(1), PaneId(2), Axis::Column, true));
         assert_eq!(shape(&tabs), "[2,1]");
         assert!(!tabs[0].zoomed);
         // Focus stays where it was: giving it to the new pane is the caller's.
-        assert_eq!(tabs.focused(), Some(1));
-        assert!(!tabs.split(9, 3, Axis::Row, false));
+        assert_eq!(tabs.focused(), Some(PaneId(1)));
+        assert!(!tabs.split(PaneId(9), PaneId(3), Axis::Row, false));
         assert_eq!(shape(&tabs), "[2,1]");
     }
 
@@ -854,7 +862,7 @@ mod tests {
         assert_eq!(shape(&away), "1 [2] 3");
         // The tab it was opened from closed meanwhile: the one before Settings.
         let mut gone = with_settings(0);
-        assert_eq!(gone.close_pane(1), Closed::Tab { index: 0, active_was: 3, next: Some(2) });
+        assert_eq!(gone.close_pane(PaneId(1)), Closed::Tab { index: 0, active_was: 3, next: Some(2) });
         assert_eq!(gone.close_pane(SETTINGS), Closed::Tab { index: 2, active_was: 2, next: Some(1) });
         assert_eq!(shape(&gone), "2 [3]");
         // Opened again from Settings itself, where it came from is kept.
@@ -875,27 +883,28 @@ mod tests {
             (4, rect(100.0, 100.0)),
             (5, rect(400.0, 0.0)),
         ];
+        let panes = panes.map(|(id, rect)| (PaneId(id), rect));
         let from = |id: u64| panes.iter().find(|(pane, _)| *pane == id).unwrap().1;
-        assert_eq!(nearest(&panes, 1, from(1), 1.0, 0.0), Some(2));
-        assert_eq!(nearest(&panes, 1, from(1), 0.0, 1.0), Some(3));
-        assert_eq!(nearest(&panes, 4, from(4), -1.0, 0.0), Some(3));
-        assert_eq!(nearest(&panes, 4, from(4), 0.0, -1.0), Some(2));
-        assert_eq!(nearest(&panes, 2, from(2), 1.0, 0.0), Some(5));
+        assert_eq!(nearest(&panes, PaneId(1), from(1), 1.0, 0.0), Some(PaneId(2)));
+        assert_eq!(nearest(&panes, PaneId(1), from(1), 0.0, 1.0), Some(PaneId(3)));
+        assert_eq!(nearest(&panes, PaneId(4), from(4), -1.0, 0.0), Some(PaneId(3)));
+        assert_eq!(nearest(&panes, PaneId(4), from(4), 0.0, -1.0), Some(PaneId(2)));
+        assert_eq!(nearest(&panes, PaneId(2), from(2), 1.0, 0.0), Some(PaneId(5)));
         // Nothing lies that way.
-        assert_eq!(nearest(&panes, 1, from(1), -1.0, 0.0), None);
-        assert_eq!(nearest(&panes, 1, from(1), 0.0, -1.0), None);
-        assert_eq!(nearest(&[], 1, from(1), 1.0, 0.0), None);
+        assert_eq!(nearest(&panes, PaneId(1), from(1), -1.0, 0.0), None);
+        assert_eq!(nearest(&panes, PaneId(1), from(1), 0.0, -1.0), None);
+        assert_eq!(nearest(&[], PaneId(1), from(1), 1.0, 0.0), None);
     }
 
     #[test]
     fn a_pane_that_cant_move_stays_where_it_is() {
         let mut tabs = tabs(2);
         // Alone, to a tab of its own: it has one.
-        assert_eq!(tabs.move_pane(1, None), None);
+        assert_eq!(tabs.move_pane(PaneId(1), None), None);
         // To its own tab, to no tab, or a pane of another tab.
-        assert_eq!(tabs.move_pane(1, Some(0)), None);
-        assert_eq!(tabs.move_pane(1, Some(2)), None);
-        assert_eq!(tabs.move_pane(2, Some(0)), None);
+        assert_eq!(tabs.move_pane(PaneId(1), Some(0)), None);
+        assert_eq!(tabs.move_pane(PaneId(1), Some(2)), None);
+        assert_eq!(tabs.move_pane(PaneId(2), Some(0)), None);
         assert_eq!(shape(&tabs), "[1] 2");
     }
 }
