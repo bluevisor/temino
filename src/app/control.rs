@@ -12,7 +12,7 @@ impl App {
         };
         let style = self.viewer_style();
         let mut leaves = Vec::new();
-        self.tabs[self.active].root.leaves(&mut leaves);
+        self.tabs[self.tabs.active()].root.leaves(&mut leaves);
         if let Some(viewer) = self.viewers.iter_mut().find(|v| v.kind == kind && !v.dirty && leaves.contains(&v.id)) {
             platform::viewer_open(viewer.id, kind, &target, style);
             viewer.retarget(target);
@@ -20,14 +20,11 @@ impl App {
             self.set_focus(id);
             return;
         }
-        let id = self.next_id;
-        self.next_id += 1;
+        let id = self.tabs.new_viewer_id();
         platform::viewer_open(id, kind, &target, style);
         self.viewers.push(Viewer::new(id, kind, target));
         crate::analytics::bump(crate::analytics::Counter::ViewerOpens);
-        let tab = &mut self.tabs[self.active];
-        tab.root.split(from, id, Axis::Row, false);
-        tab.zoomed = false;
+        self.tabs.split(from, id, Axis::Row, false);
         self.set_focus(id);
     }
     /// A browser with nothing in it yet, its address bar waiting: beside
@@ -39,30 +36,19 @@ impl App {
         }
         let from = self.focused_id().filter(|&id| id != SETTINGS);
         let style = self.viewer_style();
-        let id = self.next_id;
-        self.next_id += 1;
+        let id = self.tabs.new_viewer_id();
         platform::viewer_open(id, viewer::Kind::Web, viewer::BLANK, style);
         self.viewers.push(Viewer::new(id, viewer::Kind::Web, viewer::BLANK.to_owned()));
         crate::analytics::bump(crate::analytics::Counter::ViewerOpens);
         match from {
             Some(from) if !new_tab => {
-                let tab = &mut self.tabs[self.active];
+                let tab = self.tabs.active_mut();
                 tab.root.split(from, id, Axis::Row, false);
                 tab.zoomed = false;
             }
             _ => {
-                self.open_tab(Tab {
-                    root: Node::Leaf(id),
-                    focus: id,
-                    zoomed: false,
-                    name: None,
-                    color: None,
-                    shown: None,
-                    slide: None,
-                    mark: None,
-                    marked_at: None,
-                    ai_title: AiTitle::default(),
-                });
+                let tab = self.tabs.tab(id);
+                self.open_tab(tab);
             }
         }
         self.set_focus(id);
@@ -162,7 +148,7 @@ impl App {
         let state = format!(
             r#"{{"no":{no},"title":{},"active":{},"theme":{palette},"shells":[{}],"tabs":[{}]}}"#,
             remote::quote(&self.title),
-            self.active,
+            self.tabs.active(),
             shells.join(","),
             tabs.join(",")
         );
@@ -181,7 +167,7 @@ impl App {
             }) else {
                 return false;
             };
-            if index != app.active {
+            if index != app.tabs.active() {
                 app.switch_tab(index);
             }
             if app.focused_id() != Some(id) {
@@ -261,7 +247,7 @@ impl App {
         let Some(viewer) = self.viewers.iter_mut().find(|v| v.id == id) else { return };
         match event {
             ViewerEvent::Focused => {
-                let here = self.tabs.get(self.active).is_some_and(|tab| tab.root.contains(id));
+                let here = self.tabs.get(self.tabs.active()).is_some_and(|tab| tab.root.contains(id));
                 if here && self.focused_id() != Some(id) {
                     self.set_focus(id);
                 }

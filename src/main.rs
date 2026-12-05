@@ -76,6 +76,19 @@ pub enum Msg {
 /// on Haiku, ~/Library/Application Support/Temino on macOS, and
 /// $XDG_CONFIG_HOME/temino (~/.config/temino) on Linux.
 pub fn settings_dir() -> String {
+    // Under `cargo test`, a folder of the test run's own: no test reads or
+    // writes your settings, tabs or history.
+    #[cfg(test)]
+    {
+        let dir = std::env::temp_dir().join(format!("temino-test-settings-{}", std::process::id()));
+        dir.to_string_lossy().into_owned()
+    }
+    #[cfg(not(test))]
+    settings_dir_real()
+}
+
+#[cfg(not(test))]
+fn settings_dir_real() -> String {
     // A second Temino with its own settings and tabs, e.g. a test build.
     if let Some(dir) = std::env::var("TEMINO_SETTINGS").ok().filter(|d| !d.is_empty()) {
         return dir;

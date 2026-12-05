@@ -38,7 +38,7 @@ impl App {
                         format!(
                             r#"{{"index":{index},"title":{},"active":{},"panes":[{}]}}"#,
                             quote(&self.tab_title(index)),
-                            index == self.active,
+                            index == self.tabs.active(),
                             panes.join(",")
                         )
                     })
@@ -58,7 +58,7 @@ impl App {
                 if let Some(id) = params.num_at("pane") {
                     self.api_focus(id as u64)?;
                 }
-                let before = self.next_id;
+                let before = self.tabs.next_pane_id();
                 let axis = if params.str_at("direction") == Some("down") { Axis::Column } else { Axis::Row };
                 self.split(axis, false);
                 let id = self.focused_id().filter(|&id| id >= before).ok_or("couldn't split it")?;
@@ -185,7 +185,7 @@ impl App {
     /// Brings pane `id`'s tab forward and gives the pane the keyboard.
     fn api_focus(&mut self, id: u64) -> Result<(), String> {
         let tab = self.tab_index_of(id).ok_or_else(|| format!("there's no pane {id} in this window"))?;
-        if tab != self.active {
+        if tab != self.tabs.active() {
             self.switch_tab(tab);
         }
         if self.focused_id() != Some(id) {

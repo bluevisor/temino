@@ -248,19 +248,9 @@ impl App {
             self.switch_tab(index);
             return;
         }
-        self.tabs.push(Tab {
-            root: Node::Leaf(SETTINGS),
-            focus: SETTINGS,
-            zoomed: false,
-            name: None,
-            color: None,
-            shown: None,
-            slide: None,
-            mark: None,
-            marked_at: None,
-            ai_title: AiTitle::default(),
-        });
-        self.switch_tab(self.tabs.len() - 1);
+        let tab = self.tabs.tab(SETTINGS);
+        let index = self.tabs.add(tab);
+        self.switch_tab(index);
     }
     pub(super) fn settings_values(&self) -> settings::Values {
         settings::Values {

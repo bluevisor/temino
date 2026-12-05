@@ -36,6 +36,7 @@ mod draw;
 mod input;
 mod keys_edit;
 mod layout;
+mod model;
 mod overlays;
 mod pane_drag;
 mod persist;
@@ -43,10 +44,13 @@ mod prefs;
 mod preview;
 mod start;
 mod tabs;
+#[cfg(test)]
+mod tests;
 mod theme_edit;
 mod zen;
 use chrome::*;
 use layout::*;
+use model::*;
 pub use overlays::*;
 use pane_drag::HeaderDrag;
 use prefs::*;
@@ -134,22 +138,6 @@ const SWATCHES: usize = 6;
 
 /// Separates the panes of a tab in the saved tabs file.
 const LAYOUT_SEPARATOR: char = '\u{1f}';
-/// The Settings tab's one "pane": no shell, the settings page instead.
-/// Shell panes count up from 1.
-const SETTINGS: u64 = 0;
-
-#[derive(Clone, Copy, PartialEq, Eq, Debug)]
-enum Axis {
-    /// Side by side, divided by a vertical line.
-    Row,
-    /// Stacked, divided by a horizontal line.
-    Column,
-}
-
-enum Node {
-    Leaf(u64),
-    Split { axis: Axis, ratio: f32, first: Box<Node>, second: Box<Node> },
-}
 
 #[derive(Clone)]
 struct Divider {
@@ -184,23 +172,12 @@ struct AiTitle {
     recheck: bool,
 }
 
-struct Tab {
-    root: Node,
-    focus: u64,
-    /// The focused pane fills the tab (Command+Enter).
-    zoomed: bool,
-    /// Set from the tab's menu; otherwise the tab shows its pane's title.
-    name: Option<String>,
-    /// An entry of TAB_COLORS.
-    color: Option<usize>,
-    /// Where its row was last drawn, and where it slides from after the
-    /// tabs are reordered.
+/// Where a tab's row was last drawn, and where it slides from after the
+/// tabs are reordered: the tab list's own, not the tab's.
+#[derive(Default)]
+struct Slide {
     shown: Option<(f32, f32)>,
-    slide: Option<((f32, f32), Instant)>,
-    mark: Option<Mark>,
-    /// When the mark was set, this run; a restored mark doesn't know.
-    marked_at: Option<Instant>,
-    ai_title: AiTitle,
+    from: Option<((f32, f32), Instant)>,
 }
 
 /// What a row of the tab menu does.
@@ -239,7 +216,7 @@ enum MenuKind {
 
 /// A tab's menu, the focused pane's or the account's, open at a point.
 struct TabMenu {
-    tab: usize,
+    tab: TabId,
     x: f32,
     y: f32,
     kind: MenuKind,
@@ -267,7 +244,7 @@ enum UpdateAction {
 
 /// A tab being renamed in place.
 struct Rename {
-    tab: usize,
+    tab: TabId,
     name: String,
     /// The whole name is selected: typing replaces it.
     selected: bool,
@@ -275,6 +252,7 @@ struct Rename {
 
 /// How a tab is drawn in the tab list.
 struct TabView {
+    id: TabId,
     /// The number its row shows, from 0; a group's pane rows count on from it.
     number: usize,
     title: String,
@@ -330,15 +308,53 @@ enum Pointer {
     Header(HeaderDrag),
     /// Pressed on a tab: a click, or a drag that moves it in the list.
     Tab {
-        index: usize,
+        tab: TabId,
         x: f32,
         y: f32,
         dragging: bool,
     },
 }
 
+/// What a frame lays out for the pointer to land on: where each thing
+/// that takes a click or a hover was drawn, and what it stands for.
+/// Drawing writes these and input reads them, a frame later at most, so
+/// each names its tab or pane by id and is looked up again when used.
+#[derive(Default)]
+struct Hits {
+    /// The tab list's rows, and the × on each.
+    tab_hits: Vec<(Rect, TabId)>,
+    close_hits: Vec<(Rect, TabId)>,
+    /// The box a tab's new name is typed in, while renaming.
+    rename_field: Rect,
+    new_tab_hit: Rect,
+    collapse_hit: Rect,
+    /// The account button in the title bar.
+    account_hit: Rect,
+    /// The extended sidebar's pane lines and the agent headers, by pane.
+    pane_hits: Vec<(Rect, TabId, u64)>,
+    /// Each agent header, with its extension while open: a click there
+    /// opens or closes it.
+    header_hits: Vec<(Rect, u64)>,
+    /// Each link in a pane's header to the local server it runs: where,
+    /// which pane, the address.
+    server_hits: Vec<(Rect, u64, String)>,
+    /// The open menu's rows, and the menu itself.
+    menu_hits: Vec<(Rect, MenuAction)>,
+    menu_rect: Rect,
+    /// The current tab's dividers.
+    dividers: Vec<Divider>,
+    /// The update pill and card's buttons, and the card.
+    update_hits: Vec<(Rect, UpdateAction)>,
+    update_card: Rect,
+    /// The Allow and Deny buttons of each phone asking to connect.
+    ask_hits: Vec<(Rect, String, bool)>,
+}
+
 pub struct App {
-    gpu: Gpu,
+    /// What draws the frames. None runs the window with no picture: every
+    /// event is handled and every frame laid out, but nothing is shown
+    /// (the tests in app/tests.rs).
+    gpu: Option<Gpu>,
     scene: Scene,
     ctx: Ctx,
     panes: Vec<Pane>,
@@ -346,12 +362,11 @@ pub struct App {
     viewers: Vec<Viewer>,
     /// Where the viewers were last put.
     viewers_placed: Vec<(u64, [f32; 4], bool)>,
-    tabs: Vec<Tab>,
-    active: usize,
-    /// The pane focused before this one, for Command+` with nothing waiting.
-    last_focus: Option<u64>,
-    /// The pane focused when Settings was switched to, so closing it goes back there.
-    settings_from: Option<u64>,
+    /// The tabs and which is current (model.rs), then what the app keeps
+    /// by tab beside them: its AI title, and where its row is drawn.
+    tabs: Tabs,
+    titles: HashMap<TabId, AiTitle>,
+    slides: HashMap<TabId, Slide>,
     strip: TabStrip,
     /// The sidebar's width when not compact, and whether it is compact;
     /// or extended, its rows grown to say what each pane is doing.
@@ -369,7 +384,6 @@ pub struct App {
     /// Command+B's choice to show or hide the tab list; until then it shows
     /// once there is a second tab. Hidden, tabs still switch by key.
     tab_list: Option<bool>,
-    next_id: u64,
     /// The window's size in logical pixels, and physical pixels per logical one.
     window: (f32, f32),
     scale: f32,
@@ -390,28 +404,12 @@ pub struct App {
     /// When the frame on screen goes stale on its own (spinner, blink).
     animation_at: Option<Instant>,
     pointer: Pointer,
-    /// Per frame: the tab bar's hit areas and the active tab's dividers.
-    tab_hits: Vec<(Rect, usize)>,
-    close_hits: Vec<(Rect, usize)>,
-    /// The box a tab's new name is typed in, while renaming.
-    rename_field: Rect,
-    new_tab_hit: Rect,
-    collapse_hit: Rect,
-    /// The account button at the sidebar's foot.
-    account_hit: Rect,
-    /// The extended sidebar's pane lines and the agent headers, by pane.
-    pane_hits: Vec<(Rect, usize, u64)>,
-    /// Each agent header, with its extension while open: a click there
-    /// opens or closes it. And the one under the pointer.
-    header_hits: Vec<(Rect, u64)>,
+    /// What the last frame laid out for the pointer to land on.
+    hits: Hits,
+    /// The agent header under the pointer, and the pane whose server
+    /// link is.
     header_hover: Option<u64>,
-    /// Each link in a pane's header to the local server it runs: where,
-    /// which pane, the address. And the pane whose link is under the pointer.
-    server_hits: Vec<(Rect, u64, String)>,
     server_hover: Option<u64>,
-    menu_hits: Vec<(Rect, MenuAction)>,
-    menu_rect: Rect,
-    dividers: Vec<Divider>,
     tab_menu: Option<TabMenu>,
     /// The tab number a ⌘-digit just picked and when: a quick next digit
     /// extends it (⌘1 ⌘2 → tab 12).
@@ -420,7 +418,7 @@ pub struct App {
     /// The Settings text field being typed in, its text, and whether
     /// that's all selected.
     field: Option<(Field, String, bool)>,
-    hover_tab: Option<usize>,
+    hover_tab: Option<TabId>,
     /// When the pointer came onto the hovered tab, for its path's label.
     hover_at: Instant,
     mouse: (f32, f32),
@@ -464,9 +462,6 @@ pub struct App {
     /// Temino is the system's terminal, as of the Settings tab opening.
     default_terminal: Option<bool>,
     update: Option<UpdateOffer>,
-    /// Per frame: the update pill and card's hit areas, and the card.
-    update_hits: Vec<(Rect, UpdateAction)>,
-    update_card: Rect,
     /// When the current foreground minute began (analytics' gauge).
     active_at: Instant,
     /// When to see again whether the daily update check and usage ping
@@ -475,7 +470,6 @@ pub struct App {
     /// Phones asking to control this machine (device, name, code), and
     /// where their Allow and Deny buttons are.
     asks: Vec<(String, String, String)>,
-    ask_hits: Vec<(Rect, String, bool)>,
     /// The toast on screen and when it came up: it fades in from there.
     toast_shown: Option<(String, Instant)>,
     /// Quitting to start the installed update.
@@ -514,7 +508,19 @@ const QUICK_TERMINAL_KEY: &str = "ctrl+`";
 
 impl App {
     fn new(sender: Sender<Msg>, width: u32, height: u32, start: Start) -> Result<App, String> {
-        let gpu = Gpu::new()?;
+        App::build(Some(Gpu::new()?), shells::default_shell(), sender, width, height, start)
+    }
+
+    /// The window's state, drawn by `gpu` (or not at all), its new panes
+    /// running `shell`.
+    fn build(
+        gpu: Option<Gpu>,
+        shell: String,
+        sender: Sender<Msg>,
+        width: u32,
+        height: u32,
+        start: Start,
+    ) -> Result<App, String> {
         let mut text = TextSystem::new(BASE_FONT_SIZE);
         text.ligatures = crate::setting("ligatures").as_deref() != Some("off");
         text.set_leading(load_line_spacing());
@@ -535,7 +541,6 @@ impl App {
         platform::set_background(theme.background.to_rgb8());
         let names = backgrounds(shown_mode).map(|(name, _)| name);
         platform::set_background_menu(&names, background.unwrap_or(usize::MAX));
-        let shell = shells::default_shell();
         let (shell_names, selected) = shells::menu(&shell);
         platform::set_shell_menu(&shell_names, selected);
         let ctx = Ctx {
@@ -546,7 +551,7 @@ impl App {
             commands: Commands::new(),
             sender,
             user_host: user_host(),
-            device_name: gpu.device_name.clone(),
+            device_name: gpu.as_ref().map_or_else(|| "no GPU".to_owned(), |gpu| gpu.device_name.clone()),
             blink_epoch: Instant::now(),
             toast: None,
             notifications: Vec::new(),
@@ -560,10 +565,9 @@ impl App {
             panes: Vec::new(),
             viewers: Vec::new(),
             viewers_placed: Vec::new(),
-            tabs: Vec::new(),
-            active: 0,
-            last_focus: None,
-            settings_from: None,
+            tabs: Tabs::new(),
+            titles: HashMap::new(),
+            slides: HashMap::new(),
             strip: match std::env::var("TEMINO_TABS").ok().or_else(|| crate::setting("tabs")).as_deref() {
                 Some("top") => TabStrip::Top,
                 _ => TabStrip::Left,
@@ -579,7 +583,6 @@ impl App {
             sidebar_scroll_max: 0.0,
             sidebar_shown: (usize::MAX, 0),
             tab_list: None,
-            next_id: 1,
             window: (width as f32, height as f32),
             scale: 1.0,
             zoom: 1.0,
@@ -593,20 +596,9 @@ impl App {
             leave: None,
             animation_at: None,
             pointer: Pointer::Idle,
-            tab_hits: Vec::new(),
-            close_hits: Vec::new(),
-            rename_field: Rect::default(),
-            new_tab_hit: Rect::default(),
-            collapse_hit: Rect::default(),
-            account_hit: Rect::default(),
-            pane_hits: Vec::new(),
-            header_hits: Vec::new(),
+            hits: Hits::default(),
             header_hover: None,
-            server_hits: Vec::new(),
             server_hover: None,
-            menu_hits: Vec::new(),
-            menu_rect: Rect::default(),
-            dividers: Vec::new(),
             tab_menu: None,
             tab_digits: None,
             renaming: None,
@@ -635,12 +627,9 @@ impl App {
             fetches_installed: [false; FETCHES.len()],
             default_terminal: None,
             update: None,
-            update_hits: Vec::new(),
-            update_card: Rect::default(),
             active_at: Instant::now(),
             daily_at: Instant::now() + DAILY_CHECK_EVERY,
             asks: Vec::new(),
-            ask_hits: Vec::new(),
             toast_shown: None,
             remote_at: Instant::now(),
             open_test: std::env::var("TEMINO_OPEN_TEST")
@@ -686,14 +675,13 @@ impl App {
     }
 
     fn focused_id(&self) -> Option<u64> {
-        self.tabs.get(self.active).map(|tab| tab.focus)
+        self.tabs.focused()
     }
 
     /// A new pane, in the focused pane's directory.
     /// A new pane, in `cwd` or else the focused pane's directory.
     fn make_pane_in(&mut self, cwd: Option<String>) -> Result<u64, String> {
-        let id = self.next_id;
-        self.next_id += 1;
+        let id = self.tabs.new_pane_id();
         let cwd = cwd.or_else(|| {
             self.focused_id().and_then(|f| self.panes.iter().find(|p| p.id == f)).map(|p| p.session.cwd.clone())
         });
@@ -726,18 +714,8 @@ impl App {
                 pane.run_when_ready(command);
             }
         }
-        self.open_tab(Tab {
-            root: Node::Leaf(id),
-            focus: id,
-            zoomed: false,
-            name: None,
-            color: None,
-            shown: None,
-            slide: None,
-            mark: None,
-            marked_at: None,
-            ai_title: AiTitle::default(),
-        });
+        let tab = self.tabs.tab(id);
+        self.open_tab(tab);
         crate::analytics::bump(crate::analytics::Counter::TabsOpened);
         self.save_tabs();
         Ok(())
@@ -878,16 +856,16 @@ impl App {
             // tab or pane, that menu; with settings, the Settings tab.
             let menu = std::env::var("TEMINO_MENU_TEST").unwrap_or_default();
             let kind = match menu.as_str() {
-                "account" if self.account_hit.w > 0.0 => {
+                "account" if self.hits.account_hit.w > 0.0 => {
                     let (x, y) = self.account_menu_at();
                     Some((MenuKind::Account, x, y))
                 }
-                "tab" => self.tab_hits.first().map(|(row, _)| (MenuKind::Tab, row.x + 40.0, row.bottom() - 6.0)),
+                "tab" => self.hits.tab_hits.first().map(|(row, _)| (MenuKind::Tab, row.x + 40.0, row.bottom() - 6.0)),
                 "pane" => Some((MenuKind::Pane, self.width * 0.5, self.height * 0.3)),
                 _ => None,
             };
             if let Some((kind, x, y)) = kind {
-                self.tab_menu = Some(TabMenu { tab: self.active, x, y, kind, opened: now });
+                self.tab_menu = Some(TabMenu { tab: self.tabs.active_id(), x, y, kind, opened: now });
                 self.dirty = true;
                 return;
             }
