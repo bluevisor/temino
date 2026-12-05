@@ -254,7 +254,7 @@ impl App {
         // it shows now.
         let now = Instant::now();
         for tab in self.tabs.iter().take(from.max(to) + 1).skip(from.min(to)) {
-            let slide = self.slides.entry(tab.id).or_default();
+            let slide = self.view.slides.entry(tab.id).or_default();
             slide.from = slide.shown.map(|at| (at, now));
         }
     }
@@ -266,7 +266,7 @@ impl App {
         // one has been nowhere yet).
         let now = Instant::now();
         for tab in self.tabs.iter().skip(at) {
-            let slide = self.slides.entry(tab.id).or_default();
+            let slide = self.view.slides.entry(tab.id).or_default();
             slide.from = slide.shown.map(|at| (at, now));
         }
         self.switch_tab(at);

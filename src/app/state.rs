@@ -22,6 +22,8 @@ pub struct Size {
 /// The chrome's view state: none of it is saved, and all of it is
 /// worked out again from the model and the pointer.
 pub struct View {
+    /// Where each tab's row was last drawn, and where it slides from.
+    pub slides: HashMap<TabId, Slide>,
     /// How far the sidebar's list is scrolled down, and the most it can
     /// be (from the last frame).
     pub sidebar_scroll: f32,

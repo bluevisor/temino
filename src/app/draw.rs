@@ -260,7 +260,7 @@ impl App {
         self.view.hits.tab_hits.clear();
         self.view.hits.close_hits.clear();
         // A closed tab's row slides nowhere.
-        let Self { slides, tabs, .. } = self;
+        let Self { view: View { slides, .. }, tabs, .. } = self;
         slides.retain(|id, _| tabs.index_of(*id).is_some());
         self.view.hits.rename_field = Rect::default();
         self.view.hits.new_tab_hit = Rect::default();
@@ -506,7 +506,7 @@ impl App {
     pub(super) fn slid(&mut self, index: usize, rect: Rect) -> Rect {
         let now = Instant::now();
         let Some(tab) = self.tabs.get(index) else { return rect };
-        let slide = self.slides.entry(tab.id).or_default();
+        let slide = self.view.slides.entry(tab.id).or_default();
         let mut drawn = rect;
         if let Some(((x, y), at)) = slide.from {
             let t = now.duration_since(at).as_secs_f32() / TAB_SLIDE.as_secs_f32();

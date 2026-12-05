@@ -382,11 +382,10 @@ pub struct App {
     viewers: Vec<Viewer>,
     /// Where the viewers were last put.
     viewers_placed: Vec<(u64, [f32; 4], bool)>,
-    /// The tabs and which is current (model.rs), then what the app keeps
-    /// by tab beside them: its AI title, and where its row is drawn.
+    /// The tabs and which is current (model.rs), and the title the model
+    /// wrote for each.
     tabs: Tabs,
     titles: HashMap<TabId, AiTitle>,
-    slides: HashMap<TabId, Slide>,
     /// The choices you made for how windows look, saved in settings.
     prefs: Prefs,
     /// What the window's chrome shows beside the tabs: hovers, scroll,
@@ -512,7 +511,6 @@ impl App {
             viewers_placed: Vec::new(),
             tabs: Tabs::new(),
             titles: HashMap::new(),
-            slides: HashMap::new(),
             prefs: Prefs {
                 strip: match std::env::var("TEMINO_TABS").ok().or_else(|| crate::setting("tabs")).as_deref() {
                     Some("top") => TabStrip::Top,
@@ -534,6 +532,7 @@ impl App {
                 blur: crate::setting("blur").as_deref() == Some("on"),
             },
             view: View {
+                slides: HashMap::new(),
                 sidebar_scroll: 0.0,
                 sidebar_scroll_max: 0.0,
                 sidebar_shown: (usize::MAX, 0),
