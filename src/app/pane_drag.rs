@@ -26,7 +26,7 @@ pub(super) enum Landing {
     /// On a pane of the same tab.
     Pane(u64, Drop),
     /// On another tab in the list: the pane joins it, on its right.
-    Tab(usize),
+    Tab(TabId),
     /// On the new-tab button: the pane gets a tab of its own.
     NewTab,
 }
@@ -132,9 +132,10 @@ impl App {
                 .tab_hits
                 .iter()
                 .find(|(r, _)| r.contains(x, y))
-                .map(|&(_, index)| index)
-                .or_else(|| self.pane_hits.iter().find(|(r, _, _)| r.contains(x, y)).map(|&(_, index, _)| index))?;
-            let open = tab != self.active && self.tabs.get(tab).is_some_and(|t| !t.root.contains(SETTINGS));
+                .map(|&(_, tab)| tab)
+                .or_else(|| self.pane_hits.iter().find(|(r, _, _)| r.contains(x, y)).map(|&(_, tab, _)| tab))?;
+            let index = self.tab_index(tab)?;
+            let open = index != self.active && !self.tabs[index].root.contains(SETTINGS);
             return open.then_some(Landing::Tab(tab));
         }
         slots
@@ -184,7 +185,12 @@ impl App {
                     self.save_tabs();
                 }
             }
-            Some(Landing::Tab(to)) => self.move_pane_to_tab(drag.id, Some(to)),
+            // A tab that closed while the pane was held over it takes nothing.
+            Some(Landing::Tab(to)) => {
+                if let Some(to) = self.tab_index(to) {
+                    self.move_pane_to_tab(drag.id, Some(to));
+                }
+            }
             Some(Landing::NewTab) => self.move_pane_to_tab(drag.id, None),
             None => {}
         }
@@ -223,6 +229,7 @@ impl App {
             }
             None => {
                 let tab = Tab {
+                    id: self.new_tab_id(),
                     root: Node::Leaf(id),
                     focus: id,
                     zoomed: false,
@@ -264,7 +271,7 @@ impl App {
         let slot = |id: u64| slots.iter().find(|(pane, _)| *pane == id).map(|&(_, rect)| rect);
         let target = match drag.target {
             Some(Landing::Pane(id, drop)) => slot(id).map(|rect| drop.area(rect).inset(6.0, 6.0)),
-            Some(Landing::Tab(index)) => self.tab_hits.iter().find(|(_, tab)| *tab == index).map(|&(rect, _)| rect),
+            Some(Landing::Tab(to)) => self.tab_hits.iter().find(|(_, tab)| *tab == to).map(|&(rect, _)| rect),
             Some(Landing::NewTab) => Some(self.new_tab_hit),
             None => None,
         };

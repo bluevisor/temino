@@ -426,7 +426,8 @@ impl App {
         }
         if self.account_hit.contains(x, y) {
             let (x, y) = self.account_menu_at();
-            self.tab_menu = Some(TabMenu { tab: self.active, x, y, kind: MenuKind::Account, opened: Instant::now() });
+            self.tab_menu =
+                Some(TabMenu { tab: self.active_tab_id(), x, y, kind: MenuKind::Account, opened: Instant::now() });
             self.dirty = true;
             return;
         }
@@ -456,7 +457,11 @@ impl App {
         // Control+click is the secondary click on macOS.
         let secondary =
             pressed & buttons::SECONDARY != 0 || (cfg!(target_os = "macos") && mods & platform::mods::CONTROL != 0);
-        if let Some(&(_, tab, id)) = self.pane_hits.iter().find(|(r, _, _)| r.contains(x, y)) {
+        // Hit areas are last frame's: a tab closed since has none of its own
+        // any more, and a press on where it was does nothing.
+        let pane_hit = self.pane_hits.iter().find(|(r, _, _)| r.contains(x, y)).copied();
+        if let Some((_, tab_id, id)) = pane_hit {
+            let Some(tab) = self.tab_index(tab_id).filter(|&tab| self.tabs[tab].root.contains(id)) else { return };
             // A pane's line in the extended sidebar, or its agent header:
             // go to that pane. A right click on the line is the tab's, as
             // on the rest of its row: its menu.
@@ -471,14 +476,17 @@ impl App {
                 return;
             }
             if self.tab_area().contains(x, y) {
-                self.pointer = Pointer::Tab { index: tab, x, y, dragging: false };
+                self.pointer = Pointer::Tab { tab: tab_id, x, y, dragging: false };
             }
             return;
         }
         if self.tab_area().contains(x, y) {
-            if let Some(&(_, index)) = self.close_hits.iter().find(|(r, _)| r.contains(x, y)) {
-                self.close_tab(index);
-            } else if let Some(&(_, index)) = self.tab_hits.iter().find(|(r, _)| r.contains(x, y)) {
+            if let Some(&(_, tab)) = self.close_hits.iter().find(|(r, _)| r.contains(x, y)) {
+                if let Some(index) = self.tab_index(tab) {
+                    self.close_tab(index);
+                }
+            } else if let Some(&(_, tab)) = self.tab_hits.iter().find(|(r, _)| r.contains(x, y)) {
+                let Some(index) = self.tab_index(tab) else { return };
                 if secondary {
                     // The tab's menu opens at the pointer.
                     self.open_tab_menu(index, x, y + 2.0);
@@ -488,7 +496,7 @@ impl App {
                     self.start_rename(index);
                 } else if !on_rename {
                     self.switch_tab(index);
-                    self.pointer = Pointer::Tab { index, x, y, dragging: false };
+                    self.pointer = Pointer::Tab { tab, x, y, dragging: false };
                 }
             } else if self.new_tab_hit.contains(x, y) {
                 if let Err(error) = self.new_tab() {
@@ -526,7 +534,8 @@ impl App {
         let reports = self.panes.iter().find(|p| p.id == id).is_some_and(|p| p.reports_mouse());
         if secondary && !(reports && mods & platform::mods::SHIFT == 0) {
             self.finish_rename();
-            self.tab_menu = Some(TabMenu { tab: self.active, x, y, kind: MenuKind::Pane, opened: Instant::now() });
+            self.tab_menu =
+                Some(TabMenu { tab: self.active_tab_id(), x, y, kind: MenuKind::Pane, opened: Instant::now() });
             return;
         }
         self.pointer = Pointer::Pane(id);
@@ -586,20 +595,21 @@ impl App {
                 return;
             }
         }
-        if let Pointer::Tab { index, x: x0, y: y0, dragging } = self.pointer {
-            if pressed == 0 {
+        if let Pointer::Tab { tab, x: x0, y: y0, dragging } = self.pointer {
+            // The tab pressed on may have closed under the press (its shell
+            // exited, a phone closed it): then there's nothing to drag.
+            let index = self.tab_index(tab);
+            if pressed == 0 || index.is_none() {
                 self.pointer = Pointer::Idle;
-            } else {
+            } else if let Some(index) = index {
                 let dragging = dragging || (x - x0).abs().max((y - y0).abs()) > DRAG_SLOP;
-                let mut index = index;
                 if dragging {
                     if let Some(to) = self.tab_slot_at(x, y).filter(|&to| to != index) {
                         self.move_tab(index, to);
-                        index = to;
                     }
                     self.set_cursor(Cursor::Arrow);
                 }
-                self.pointer = Pointer::Tab { index, x: x0, y: y0, dragging };
+                self.pointer = Pointer::Tab { tab, x: x0, y: y0, dragging };
                 return;
             }
         }
@@ -610,7 +620,7 @@ impl App {
             }
             self.pointer = Pointer::Idle;
         }
-        let hover = self.tab_hits.iter().find(|(r, _)| r.contains(x, y)).map(|&(_, index)| index);
+        let hover = self.tab_hits.iter().find(|(r, _)| r.contains(x, y)).map(|&(_, tab)| tab);
         if hover != self.hover_tab {
             self.dirty = true;
             self.hover_at = Instant::now();

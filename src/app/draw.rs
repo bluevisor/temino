@@ -137,6 +137,7 @@ impl App {
             };
             let label = server.as_deref().map(crate::pane::server_label);
             let link = label.as_deref().map(|label| (label, self.server_hover == Some(id)));
+            let tab = self.active_tab_id();
             let Self { scene, ctx, pane_hits, header_hits, server_hits, panes, .. } = self;
             let Ctx { text, theme, .. } = ctx;
             let reach = match (info, program, shell) {
@@ -159,7 +160,7 @@ impl App {
                 }
                 (None, None, None) => 0.0,
             };
-            pane_hits.push((bar, self.active, id));
+            pane_hits.push((bar, tab, id));
             // The terminal makes room for what the header now takes.
             let pane = &mut panes[index];
             if (reach - pane.header_reach).abs() >= 1.0 {
@@ -269,6 +270,7 @@ impl App {
                     .reduce(f32::min)
                     .unwrap_or(f32::MAX);
                 TabView {
+                    id: self.tabs[index].id,
                     number: 0,
                     lines,
                     rows,
@@ -287,7 +289,7 @@ impl App {
                     editing: self
                         .renaming
                         .as_ref()
-                        .filter(|rename| rename.tab == index)
+                        .filter(|rename| rename.tab == self.tabs[index].id)
                         .map(|rename| (rename.name.clone(), rename.selected)),
                 }
             })
@@ -371,7 +373,7 @@ impl App {
     /// As a group's `header`, it's the name alone, small, over the card.
     pub(super) fn draw_tab(&mut self, index: usize, tab: &TabView, rect: Rect, badge: Option<String>, header: bool) {
         let current = index == self.active;
-        let hovered = self.hover_tab == Some(index);
+        let hovered = self.hover_tab == Some(tab.id);
         let left = self.strip == TabStrip::Left;
         let (font, number) = if header {
             (11.5, 0.0)
@@ -457,10 +459,10 @@ impl App {
             text.draw_text(scene, &shown, x, baseline, UI, font, color);
             scene.pop_clip();
         }
-        tab_hits.push((rect, index));
+        tab_hits.push((rect, tab.id));
         if closable {
             text.draw_text(scene, "×", close.x + 4.0, baseline, UI, font + 1.0, theme.text_faint);
-            close_hits.push((close, index));
+            close_hits.push((close, tab.id));
         }
     }
     /// Where tab `index` draws, given the `rect` it belongs at: on its way
@@ -497,7 +499,7 @@ impl App {
         for (index, tab) in tabs.iter().enumerate() {
             let place = Rect::new(6.0 + index as f32 * tab_width, top + 5.0, tab_width - 4.0, TAB_BAR_HEIGHT - 9.0);
             let rect = self.slid(index, place);
-            let hovered = self.hover_tab == Some(index);
+            let hovered = self.hover_tab == Some(tab.id);
             draw_tab_background(
                 &mut self.scene,
                 &self.ctx.theme,
@@ -573,7 +575,7 @@ impl App {
         let (tab_start, pane_start) = (self.tab_hits.len(), self.pane_hits.len());
         self.scene.push_clip(list);
         let dragged = match self.pointer {
-            Pointer::Tab { index, dragging: true, .. } => Some(index),
+            Pointer::Tab { tab, dragging: true, .. } => self.tab_index(tab),
             _ => None,
         };
         let mut y = area.y + 8.0 - self.sidebar_scroll;
@@ -590,7 +592,7 @@ impl App {
             }
             if !tab.rows.is_empty() {
                 let group = Rect::new(rect.x, rect.y, rect.w, group_height(tab));
-                let hovered = self.hover_tab == Some(index) && dragged.is_none();
+                let hovered = self.hover_tab == Some(tab.id) && dragged.is_none();
                 self.draw_tab_group(index, tab, group, dragged == Some(index), hovered);
                 if let Some(hit) = self.tab_hits.last_mut() {
                     hit.0 = Rect::new(place.x, place.y, group.w, group.h);
@@ -614,7 +616,7 @@ impl App {
                 tab.color,
                 index == self.active,
                 dragged == Some(index),
-                self.hover_tab == Some(index) && dragged.is_none(),
+                self.hover_tab == Some(tab.id) && dragged.is_none(),
             );
             self.draw_tab(index, tab, rect, None, false);
             if let Some(hit) = self.tab_hits.last_mut() {
@@ -756,7 +758,7 @@ impl App {
             let room = (rect.right() - 8.0 - x).max(0.0);
             let shown = text.elide(&line.text, UI, font, room);
             text.draw_text(scene, &shown, x, baseline, UI, font, ink);
-            pane_hits.push((rect, index, line.id));
+            pane_hits.push((rect, tab.id, line.id));
         }
     }
     /// A split tab in the sidebar: its name on a header line, then a card
@@ -808,7 +810,7 @@ impl App {
                 let shown = text.elide(&line.text, UI, font, room);
                 text.draw_text(scene, &shown, x, baseline, UI, font, ink);
             }
-            pane_hits.push((rect, index, row.id));
+            pane_hits.push((rect, tab.id, row.id));
         }
     }
     /// A compact sidebar row: the tab's number on its background.
@@ -816,7 +818,7 @@ impl App {
         let Self { scene, ctx, tab_hits, .. } = self;
         let Ctx { text, theme, blink_epoch, .. } = ctx;
         let current = index == self.active;
-        draw_tab_background(scene, theme, rect, tab.color, current, dragged, self.hover_tab == Some(index));
+        draw_tab_background(scene, theme, rect, tab.color, current, dragged, self.hover_tab == Some(tab.id));
         let center = (rect.x + rect.w / 2.0 + 1.0, rect.y + rect.h / 2.0);
         let t = blink_epoch.elapsed().as_secs_f32();
         draw_tab_number(scene, text, theme, tab.number, center, 24.0, tab.agent, tab.done_for, t);
@@ -824,7 +826,7 @@ impl App {
             let dot = Rect::new(rect.right() - 9.0, rect.y + 3.0, 6.0, 6.0);
             scene.quad(Quad::new(dot, mark.color(theme)).radius(3.0));
         }
-        tab_hits.push((rect, index));
+        tab_hits.push((rect, tab.id));
     }
     /// A label beside the hovered row: a compact row's title at once, a
     /// full row's folder after a moment, when its title doesn't show it.
@@ -834,8 +836,8 @@ impl App {
             return;
         }
         let (mx, my) = self.mouse;
-        let Some(&(row, index)) = self.tab_hits.iter().find(|(r, _)| r.contains(mx, my)) else { return };
-        let Some(tab) = tabs.get(index) else { return };
+        let Some(&(row, id)) = self.tab_hits.iter().find(|(r, _)| r.contains(mx, my)) else { return };
+        let Some(tab) = tabs.iter().find(|tab| tab.id == id) else { return };
         let title = if self.compact {
             match tab.agent {
                 Some(agent) => format!("{} · {}", agent.label(), tab.title),

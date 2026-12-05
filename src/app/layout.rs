@@ -480,7 +480,7 @@ impl App {
                 TabStrip::Left => y >= r.y && y < r.bottom() + 4.0,
                 TabStrip::Top => x >= r.x && x < r.right() + 4.0,
             })
-            .map(|&(_, index)| index)
+            .and_then(|&(_, tab)| self.tab_index(tab))
     }
     pub(super) fn pane_at(&self, x: f32, y: f32) -> Option<(u64, Rect)> {
         self.visible_panes().into_iter().find(|(_, rect)| rect.contains(x, y))

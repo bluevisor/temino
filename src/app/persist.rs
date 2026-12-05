@@ -19,7 +19,9 @@ impl App {
             let root = self.restore_node(&mut layout.split(LAYOUT_SEPARATOR), &mut focus)?;
             let mut leaves = Vec::new();
             root.leaves(&mut leaves);
+            let id = self.new_tab_id();
             self.tabs.push(Tab {
+                id,
                 focus: focus.unwrap_or(leaves[0]),
                 root,
                 zoomed: false,
