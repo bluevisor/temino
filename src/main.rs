@@ -85,6 +85,8 @@ pub enum Msg {
     /// A message for the user from another thread (the updater).
     Notice(String),
     Update(update::Event),
+    /// The models the AI provider lists, for Settings' model list.
+    Models(Result<Vec<String>, String>),
     /// How many files changed in a pane's repository: pane, folder, count.
     Git(PaneId, String, usize),
     /// News from the viewer with this id.

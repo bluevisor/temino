@@ -177,9 +177,33 @@ fn model(base: &str) -> Result<String, String> {
     if !provider.model.is_empty() && base == provider.url {
         return Ok(provider.model.to_owned());
     }
-    let list = json::parse(&listed).ok_or("unreadable model list")?;
-    let first = list.get("data").and_then(|data| data.array().first()).and_then(|model| model.str_at("id"));
-    Ok(first.ok_or("the server lists no models")?.to_owned())
+    Ok(model_ids(&listed)?.swap_remove(0))
+}
+
+/// Every model the provider lists, by name, for Settings to pick from:
+/// from the first configured server that answers. Blocks.
+pub fn models() -> Result<Vec<String>, String> {
+    let urls = configured().ok_or("no model server")?;
+    let mut error = String::new();
+    for base in urls {
+        match curl(&format!("{base}/models"), None, 5).and_then(|listed| model_ids(&listed)) {
+            Ok(ids) => return Ok(ids),
+            Err(e) => error = e,
+        }
+    }
+    Err(error)
+}
+
+/// The names in an OpenAI-style model list (`{"data":[{"id":…},…]}`), in
+/// its order; never empty.
+fn model_ids(listed: &str) -> Result<Vec<String>, String> {
+    let list = json::parse(listed).ok_or("unreadable model list")?;
+    let data = list.get("data").map(|data| data.array()).unwrap_or_default();
+    let ids: Vec<String> = data.iter().filter_map(|model| model.str_at("id")).map(str::to_owned).collect();
+    if ids.is_empty() {
+        return Err("the server lists no models".to_owned());
+    }
+    Ok(ids)
 }
 
 /// Models found to think before they answer: asked for a short reply, they
@@ -410,6 +434,16 @@ mod tests {
         for p in PROVIDERS.iter().filter(|p| p.takes_key() && !p.is("custom")) {
             assert!(p.url.starts_with("https://") && !p.model.is_empty(), "{}", p.id);
         }
+    }
+
+    #[test]
+    fn a_model_list_reads_as_its_names_in_order() {
+        let listed =
+            r#"{"object":"list","data":[{"id":"Qwen4-35B","object":"model"},{"object":"model"},{"id":"gemma"}]}"#;
+        assert_eq!(model_ids(listed), Ok(vec!["Qwen4-35B".to_owned(), "gemma".to_owned()]));
+        assert_eq!(model_ids(r#"{"data":[]}"#), Err("the server lists no models".to_owned()));
+        assert_eq!(model_ids(r#"{"error":"nope"}"#), Err("the server lists no models".to_owned()));
+        assert_eq!(model_ids("<html>"), Err("unreadable model list".to_owned()));
     }
 
     #[test]

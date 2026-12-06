@@ -571,6 +571,7 @@ impl App {
                 preview_failed: false,
                 theme_edit: None,
                 font_choices: Vec::new(),
+                model_choices: None,
                 installed: [false; KINDS.len()],
                 fetches_installed: [false; FETCHES.len()],
                 default_terminal: None,
@@ -799,6 +800,7 @@ impl App {
                 self.ctx.toast = Some((message, Instant::now() + Duration::from_secs(6)));
                 self.dirty = true;
             }
+            Msg::Models(listed) => self.models_listed(listed),
             Msg::Update(event) => {
                 match event {
                     update::Event::Available(release) => {

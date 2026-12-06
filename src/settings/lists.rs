@@ -1,5 +1,6 @@
 //! The lists that drop from a name in Settings: every theme (each with a
-//! chip of its colors, and Customize… at the foot), and every font.
+//! chip of its colors, and Customize… at the foot), every font, and every
+//! model the AI provider lists.
 
 use super::*;
 
@@ -8,6 +9,7 @@ use super::*;
 pub enum List {
     Themes,
     Fonts,
+    Models,
 }
 
 /// One line of a list: its name, and for a theme its background and four
@@ -45,6 +47,10 @@ impl Ui<'_> {
             List::Fonts => {
                 let items: Vec<Item> = values.fonts.iter().map(|name| Item { name, chip: None }).collect();
                 self.dropdown(anchor, &items, values.font_index, scroll, Action::PickFont, None)
+            }
+            List::Models => {
+                let items: Vec<Item> = values.models.iter().map(|name| Item { name, chip: None }).collect();
+                self.dropdown(anchor, &items, values.model_index, scroll, Action::PickModel, None)
             }
         }
     }
