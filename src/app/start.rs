@@ -26,6 +26,7 @@ pub fn run(receiver: Receiver<Msg>, sender: Sender<Msg>, width: u32, height: u32
                     Msg::ShellExited(..) => "loop: shell exited",
                     Msg::Notice(..) => "loop: notice",
                     Msg::Update(..) => "loop: update",
+                    Msg::Models(..) => "loop: models",
                     Msg::Git(..) => "loop: git",
                     Msg::Viewer(..) => "loop: viewer",
                     Msg::Remote(..) => "loop: remote",

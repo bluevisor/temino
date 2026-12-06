@@ -384,7 +384,13 @@ impl App {
         if self.settings.page.open.is_some() {
             let on_list = matches!(
                 action,
-                Some(Action::PickTheme(_) | Action::PickFont(_) | Action::List(_) | Action::Customize)
+                Some(
+                    Action::PickTheme(_)
+                        | Action::PickFont(_)
+                        | Action::PickModel(_)
+                        | Action::List(_)
+                        | Action::Customize
+                )
             );
             if !on_list {
                 self.settings.page.open = None;

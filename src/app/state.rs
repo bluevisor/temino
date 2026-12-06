@@ -89,6 +89,9 @@ pub struct SettingsState {
     /// The fonts Settings' font list offers (None: the bundled one), as of
     /// it opening.
     pub font_choices: Vec<Option<String>>,
+    /// The models Settings' model list offers (None: the provider's
+    /// default), as the server last listed them; None while it's asked.
+    pub model_choices: Option<Vec<Option<String>>>,
     /// Which of KINDS are installed, as of the Settings tab opening.
     pub installed: [bool; KINDS.len()],
     /// Which of fetch::FETCHES are installed, as of opening Settings.

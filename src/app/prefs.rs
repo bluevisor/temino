@@ -53,6 +53,62 @@ impl App {
             self.ctx.show_toast(&format!("{} won't load", choice.as_deref().unwrap_or("JetBrains Mono")));
         }
     }
+    /// Settings ▸ AI ▸ Model name's list: asks the provider for its models
+    /// off the UI thread (a server can take seconds); the list says so
+    /// until they come (Msg::Models).
+    fn list_models(&mut self) {
+        self.settings.model_choices = None;
+        let sender = self.ctx.sender.clone();
+        let _ = std::thread::Builder::new().name("models".into()).spawn(move || {
+            let _ = sender.send(Msg::Models(crate::llm::models()));
+        });
+    }
+    /// The provider's models came, or couldn't be had: the list offers
+    /// them, the default first; a model typed in that the server doesn't
+    /// list stays on it, after the default.
+    pub(super) fn models_listed(&mut self, listed: Result<Vec<String>, String>) {
+        self.dirty = true;
+        let ids = match listed {
+            Ok(ids) => ids,
+            Err(error) => {
+                if self.settings.page.open == Some(List::Models) {
+                    self.settings.page.open = None;
+                    self.ctx.show_toast(&format!("Couldn't list the models: {error}"));
+                }
+                return;
+            }
+        };
+        let mut choices: Vec<Option<String>> = vec![None];
+        if let Some(typed) = App::model_setting().filter(|typed| !ids.contains(typed)) {
+            choices.push(Some(typed));
+        }
+        choices.extend(ids.into_iter().map(Some));
+        self.settings.model_choices = Some(choices);
+        // Scrolled to the one in use, now that it's there.
+        if self.settings.page.open == Some(List::Models) {
+            self.settings.page.open = None;
+            self.settings.page.toggle(List::Models);
+        }
+    }
+    /// The provider's model setting, if one is set.
+    fn model_setting() -> Option<String> {
+        crate::setting(&crate::llm::chosen().model_setting()).filter(|model| !model.is_empty())
+    }
+    /// Where the model in use is in `choices`.
+    fn model_at(choices: &[Option<String>]) -> usize {
+        let current = App::model_setting();
+        choices.iter().position(|c| *c == current).unwrap_or(0)
+    }
+    /// The model at `index` in the model list, picked; none while the list
+    /// is still being asked for.
+    fn pick_model(&mut self, index: usize) {
+        let Some(choice) = self.settings.model_choices.as_ref().and_then(|choices| choices.get(index)).cloned() else {
+            return;
+        };
+        self.settings.page.open = None;
+        crate::save_setting(&crate::llm::chosen().model_setting(), choice.as_deref().unwrap_or(""));
+        crate::llm::forget_model();
+    }
     /// The terminal's font, if it loads; false if it doesn't.
     fn use_font(&mut self, family: Option<&str>) -> bool {
         match self.ctx.text.set_mono(family) {
@@ -312,6 +368,18 @@ impl App {
             analytics: crate::analytics::enabled(),
             see_through: cfg!(target_os = "macos"),
             provider: crate::llm::PROVIDERS.iter().position(|&p| p == crate::llm::chosen()).unwrap_or(0),
+            models: match (self.settings.page.open, &self.settings.model_choices) {
+                (Some(List::Models), Some(choices)) => {
+                    let default = match crate::llm::chosen().model {
+                        "" => "The first it lists".to_owned(),
+                        model => format!("{model} (default)"),
+                    };
+                    choices.iter().map(|c| c.clone().unwrap_or_else(|| default.clone())).collect()
+                }
+                (Some(List::Models), None) => vec!["Asking the server…".to_owned()],
+                _ => Vec::new(),
+            },
+            model_index: self.settings.model_choices.as_deref().map_or(0, App::model_at),
             fields: Field::ALL.map(|field| crate::setting(&field.key()).unwrap_or_default()),
             editing: match &self.modal {
                 Modal::Field(field, text, selected) => Some((*field, text.clone(), *selected)),
@@ -352,6 +420,11 @@ impl App {
                         }
                     }
                     List::Fonts => self.settings.font_choices = App::font_choices(),
+                    List::Models if self.settings.page.open != Some(List::Models) => {
+                        self.finish_field();
+                        self.list_models();
+                    }
+                    List::Models => {}
                 }
                 self.settings.page.toggle(list);
             }
@@ -367,6 +440,7 @@ impl App {
                 self.settings.page.open = None;
                 self.commit_font(index);
             }
+            Action::PickModel(index) => self.pick_model(index),
             Action::Customize => {
                 self.settings.page.open = None;
                 self.settings.previewing = None;

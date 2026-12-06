@@ -42,6 +42,8 @@ fn sample() -> Values {
         remote_url: String::new(),
         remote_phones: Vec::new(),
         provider: PROVIDERS.len() - 1,
+        models: Vec::new(),
+        model_index: 0,
         fields: Default::default(),
         editing: None,
         previewing: false,
@@ -103,7 +105,14 @@ fn every_control_can_be_clicked() {
         Action::ResumeServers(true),
     ]);
     expected.extend((0..PROVIDERS.len()).map(Action::Provider));
-    expected.extend(Field::ALL.map(Action::Edit));
+    expected.extend([
+        Action::Edit(Field::LlmUrl),
+        Action::Edit(Field::LlmKey),
+        // The model list's button, then the field beside it.
+        Action::List(List::Models),
+        Action::Edit(Field::LlmModel),
+        Action::Edit(Field::TypesafeKey),
+    ]);
     // Keys: nothing changed, so no Reset All; a shortcut per action.
     expected.extend([Action::EditKeys, Action::QuickTerminal(true)]);
     for (_, group) in crate::bindings::GROUPS {
@@ -311,6 +320,21 @@ fn the_font_name_drops_a_list_of_every_font() {
     let at = actions.iter().position(|&a| a == Action::PickFont(0)).unwrap();
     assert_eq!(actions[at - 1..at + 3], [1, 0, 1, 2].map(Action::PickFont));
     assert!(!actions.contains(&Action::Customize));
+}
+
+#[test]
+fn the_model_button_drops_a_list_of_every_model() {
+    let models: Vec<String> = ["The first it lists", "Qwen4-35B-A3B", "gemma"].map(String::from).to_vec();
+    let values = Values { models, model_index: 2, ..sample() };
+    let mut page = Page { section: Section::Ai, open: Some(List::Models), ..Page::default() };
+    let actions = draw_once(&mut page, &values);
+    assert_eq!(page.open, Some(List::Models));
+    let at = actions.iter().position(|&a| a == Action::PickModel(0)).unwrap();
+    // The list's padding first (the one in use), then every model.
+    assert_eq!(actions[at - 1..at + 3], [2, 0, 1, 2].map(Action::PickModel));
+    assert!(!actions.contains(&Action::Customize));
+    // The field beside the button still takes a typed name.
+    assert!(actions.contains(&Action::Edit(Field::LlmModel)));
 }
 
 #[test]

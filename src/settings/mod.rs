@@ -113,6 +113,11 @@ pub struct Values {
     pub remote_phones: Vec<String>,
     /// Where the model comes from: an index into llm::PROVIDERS.
     pub provider: usize,
+    /// Every model to pick from (while the model list is open: the
+    /// provider's default first, or a line saying they're on their way),
+    /// and which of them is in use.
+    pub models: Vec<String>,
+    pub model_index: usize,
     /// What each text field holds now, in `Field::ALL` order.
     pub fields: [String; Field::ALL.len()],
     /// The field being typed in, its text, and whether that's all selected.
@@ -168,12 +173,14 @@ pub enum Action {
     Theme(i32),
     /// The monospaced family this many places along the installed ones.
     Font(i32),
-    /// Open or close a list: every theme, or every font.
+    /// Open or close a list: every theme, every font, or every model.
     List(List),
     /// The theme at this place in the library, picked from the list.
     PickTheme(usize),
     /// The font at this place in the font list.
     PickFont(usize),
+    /// The model at this place in the model list.
+    PickModel(usize),
     /// The theme list's last line: edit the theme in use, or a copy of a preset.
     Customize,
     Mode(Mode),
@@ -587,7 +594,7 @@ impl Ui<'_> {
                     if provider.is("custom") { "If the server asks for one" } else { "Kept for this provider only" };
                 ("API key", detail.to_owned())
             }
-            Row::Field(Field::LlmModel) => ("Model name", "As the provider names it".to_owned()),
+            Row::Field(Field::LlmModel) => ("Model name", "As the provider names it, or pick from its list".to_owned()),
             Row::Field(Field::TypesafeKey) => ("TypeSafe key", "Lets Jev decide: command or answer".to_owned()),
             Row::Field(Field::ThemeName | Field::ThemeHex) | Row::Colors(_) => return,
             Row::ThemeName | Row::SlotHex | Row::Nudge | Row::EditorActions => self.editor_label(row, values),
@@ -719,6 +726,12 @@ impl Ui<'_> {
             Row::Provider => {
                 let labels = PROVIDERS.map(|p| p.name.to_owned());
                 self.segments(right, control_y, &labels, Some(values.provider), Action::Provider);
+            }
+            Row::Field(Field::LlmModel) => {
+                // A name can still be typed; the button beside it drops the
+                // list of every model the provider has.
+                let left = self.placed_button(right, control_y, "▾", Action::List(List::Models));
+                self.field(left - 6.0, control_y, FIELD_WIDTH - (right - left) - 6.0, Field::LlmModel, values);
             }
             Row::Field(field) => self.field(right, control_y, FIELD_WIDTH, field, values),
             Row::Connected(index) => self.button(right, control_y, "Disconnect", Action::Disconnect(index)),
