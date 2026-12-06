@@ -600,13 +600,13 @@ impl Session {
                     self.finish_running(None, &mut notices);
                     self.phase = Phase::Prompt;
                 }
-                Segment::PromptEnd => {
-                    if matches!(self.phase, Phase::Submitted | Phase::Continuation) {
-                        // An empty or comment-only line never ran.
-                        self.finish_running(Some(0), &mut notices);
-                    }
-                    self.phase = Phase::Ready;
-                }
+                // bash and zsh carry the end mark in PS1, so readline or
+                // ZLE redrawing the prompt (on a resize) sends it again. A
+                // real next prompt comes with a start mark first (and the
+                // last line's status), so one now, while a line is on its
+                // way, is the old prompt redrawn: the line hasn't run yet.
+                Segment::PromptEnd if matches!(self.phase, Phase::Submitted | Phase::Continuation) => {}
+                Segment::PromptEnd => self.phase = Phase::Ready,
                 // fish 4 marks commands itself as well as through the
                 // integration: the second mark changes nothing.
                 Segment::OutputStart if self.phase == Phase::Running => {}

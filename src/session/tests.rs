@@ -180,3 +180,20 @@ fn stale_timers_never_wake() {
     session.phase = Phase::Prompt;
     assert_eq!(session.deadline(), None);
 }
+
+/// A resize can make bash redraw its prompt, end mark and all, after a line
+/// is sent but before bash reads it: the line still runs, and its block
+/// ends with its own status.
+#[test]
+fn a_prompt_redrawn_after_a_line_is_sent_does_not_end_it() {
+    let theme = Theme::dark();
+    let mut session = Session::new(GridSize { columns: 40, lines: 10 });
+    session.feed(b"\x1b]133;A\x07$ \x1b]133;B\x07", &theme);
+    session.submit("false");
+    session.feed(b"\r$ \x1b]133;B\x07", &theme);
+    assert!(session.blocks.last().unwrap().running());
+    session.feed(b"\x1b]133;C\x07\x1b]133;D;3\x07\x1b]133;A\x07$ \x1b]133;B\x07", &theme);
+    let block = session.blocks.last().unwrap();
+    assert_eq!((block.command.as_str(), block.exit), ("false", Some(3)));
+    assert_eq!(session.phase, Phase::Ready);
+}
