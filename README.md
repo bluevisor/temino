@@ -197,13 +197,25 @@ click on Linux and Haiku. Folders and binaries always go to the system.
 
 ```
  BWindow / BView  ──events──▶  core thread  ◀──bytes──  pty reader ◀── bash
- (src/haiku/shim.cpp)          (src/app.rs)                 │
+ (src/haiku/shim.cpp)          (src/app/)                   │
         ▲                          │                        │ OSC 133 / 7 markers
         │ BBitmap copy             ▼                        ▼
         └──────────────  Vulkan offscreen frame  ◀──  blocks (one alacritty Term each)
                          (src/gpu.rs, Venus)            (src/session.rs)
 ```
 
+- **Model, view, controller.** Each window's core thread keeps a model,
+  draws views from it, and changes it only from controllers. The model is
+  the tabs (`src/app/model.rs`, tested without a window), the panes'
+  sessions and editors, and each pane's agent tracking
+  (`src/pane/track.rs`). View state that can be thrown away and worked out
+  again is kept apart: the window's `View`, `Size`, `Prefs` and
+  `SettingsState` (`src/app/state.rs`), and each pane's `View`. The input
+  handlers (`src/app/input.rs`, `src/pane/typing.rs`, `src/pane/mouse.rs`),
+  the API and the phone remote are the controllers. A frame runs
+  `App::update`, which brings up to date what changed on its own (agents'
+  states, AI titles), and then `App::draw`, which changes nothing but view
+  state. The window tests (`src/app/tests.rs`) run all of it with no GPU.
 - **Shell integration.** bash starts with `--rcfile` pointing at
   [`src/shell/temino.bash`](src/shell/temino.bash). It sources the usual login
   files, then reduces the prompt to invisible OSC 133 markers (prompt start,

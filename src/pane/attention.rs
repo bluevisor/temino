@@ -33,119 +33,31 @@ impl Pane {
     /// What the coding agent running here is doing, if one is.
     pub fn agent(&mut self, now: Instant) -> Option<AgentState> {
         let running = self.session.active().filter(|block| block.kind == BlockKind::Command);
-        // What hooks said about an earlier program is no news of this one.
-        if self.hooked.as_ref().is_some_and(|hooked| running.is_none_or(|block| block.id != hooked.block)) {
-            self.hooked = None;
-        }
-        let is_agent = running.is_some_and(|block| {
-            self.agent_block == Some(block.id)
-                || self.hooked.is_some()
-                || agent::is_agent_command(&block.command)
-                || agent::is_agent_title(&self.program_title)
-        });
-        let block = running.filter(|_| is_agent).map(|block| block.id);
-        if block != self.agent_block {
-            self.agent_program = None;
-        }
-        self.agent_block = block;
-        if !is_agent {
-            self.agent_was = None;
-            self.agent_unseen = false;
-            self.header_open = false;
-            self.screen = None;
-            self.watcher = None;
-            self.typed.clear();
-            self.typed_prompt = None;
-            self.turn = None;
-            self.last_turn = None;
-            return None;
-        }
-        if self.agent_program.is_none() {
-            self.agent_program = running
-                .and_then(|block| agent::agent_program(&block.command))
-                .or_else(|| agent::title_program(&self.program_title))
-                .or(self.hooked.as_ref().and_then(|hooked| hooked.program));
-        }
-        if let Some(group) = self.session.foreground_group() {
-            self.watcher.get_or_insert_with(agent::Watcher::new).set_group(group);
-        }
-        if self.screen.is_none_or(|(at, _)| now.duration_since(at) >= AGENT_SCAN) {
-            self.screen = Some((now, self.screen_tail().as_deref().and_then(agent::screen_state)));
-        }
-        let screen = self.screen.and_then(|(_, state)| state);
-        let title = agent::title_state(&self.program_title);
+        let running =
+            running.map(|block| track::Running { block: block.id, program: agent::agent_program(&block.command) });
         // Claude Code's own record of whether it's mid-turn, for when a
         // long tool call leaves the screen and title quiet.
         let busy = self.watcher.as_ref().and_then(agent::Watcher::report).is_some_and(|report| report.busy);
-        let input = self.session.input_at();
-        let notified = self.notified_at.is_some_and(|at| input.is_none_or(|input| at > input));
-        // Output that isn't just the echo of your typing. On its own it only
-        // keeps a turn going or starts one you just asked for (with Enter):
-        // an agent at rest repaints too (status line, a resize, your typing,
-        // a scroll or click in it), and that isn't a turn to pop green for.
-        let in_turn = matches!(self.agent_was, Some(AgentState::Running | AgentState::Waiting));
-        let asked = self.session.submitted_at().is_some_and(|at| now.duration_since(at) < AGENT_ASKED);
-        let printing = (in_turn || asked)
-            && self.session.output_at.is_some_and(|at| {
-                now.duration_since(at) < AGENT_QUIET && input.is_none_or(|input| at.duration_since(input) > AGENT_ECHO)
-            });
-        let guess = if notified
-            || title == Some(AgentState::Waiting)
-            || (screen == Some(AgentState::Waiting) && title != Some(AgentState::Running))
-        {
-            AgentState::Waiting
-        } else if title == Some(AgentState::Running)
-            || self.progress
-            || screen == Some(AgentState::Running)
-            || printing
-            || busy
-        {
-            AgentState::Running
-        } else {
-            AgentState::Idle
-        };
-        // The agent's own word, when its hooks report to us, over the guess.
-        let clues = agent::Clues {
-            title,
-            screen_waiting: screen == Some(AgentState::Waiting),
-            busy,
-            input,
+        let seen = track::Seen {
+            running,
+            input: self.session.input_at(),
             submitted: self.session.submitted_at(),
-            interrupted: self.interrupted_at,
-            notified: self.notified_at,
+            output: self.session.output_at,
+            busy,
         };
-        let hooked =
-            self.hooked.as_ref().and_then(|hooked| Some((hooked.said, agent::hooked_state(hooked, clues, now)?)));
-        let state = hooked.map_or(guess, |(_, state)| state);
-        // Stopped by you: you saw it end.
-        if hooked.is_some_and(|(said, state)| said == agent::Said::Stopped && state == AgentState::Idle) {
-            self.agent_unseen = false;
-            self.agent_was = Some(AgentState::Idle);
+        let session = &mut self.session;
+        let state = self.track.read(seen, now, || screen_tail(session).as_deref().and_then(agent::screen_state));
+        if state.is_none() {
+            self.view.header_open = false;
+            self.watcher = None;
+        } else if let Some(group) = self.session.foreground_group() {
+            self.watcher.get_or_insert_with(agent::Watcher::new).set_group(group);
         }
-        match state {
-            AgentState::Idle
-                if self.agent_was == Some(AgentState::Running)
-                    && self.turn.is_some_and(|start| now.duration_since(start) >= AGENT_MIN_TURN) =>
-            {
-                self.agent_unseen = true
-            }
-            AgentState::Idle => {}
-            _ => self.agent_unseen = false,
-        }
-        if input.is_some_and(|input| now.duration_since(input) < AGENT_ECHO) {
-            self.agent_unseen = false;
-        }
-        // A turn runs from when it starts working until it's back at rest;
-        // stopping to ask you something is part of it.
-        if state == AgentState::Idle {
-            if let Some(start) = self.turn.take() {
-                self.last_turn = Some(now.duration_since(start));
-            }
-        } else if self.turn.is_none() {
-            self.turn = Some(now);
-        }
-        self.agent_was = Some(state);
-        Some(if state == AgentState::Idle && self.agent_unseen { AgentState::Done } else { state })
+        state
+    }
+    /// The agent's finished turn is in sight: it's no longer news.
+    pub fn agent_seen(&mut self) {
+        self.track.unseen = false;
     }
     /// What the agent's hooks say (`temino hook`): `said` of the program
     /// running here now. An error when nothing runs.
@@ -153,7 +65,7 @@ impl Pane {
         let block = self.session.active().filter(|block| block.kind == BlockKind::Command);
         let block = block.ok_or("nothing runs in that pane")?.id;
         let message = hooked.message.map(|message| agent::one_line(&message)).filter(|message| !message.is_empty());
-        self.hooked = Some(agent::Hooked {
+        self.track.hooked = Some(agent::Hooked {
             said: hooked.said,
             at: Instant::now(),
             block,
@@ -165,15 +77,15 @@ impl Pane {
     }
     /// What the agent asks, in its own words, while it waits on you.
     pub fn agent_note(&self) -> Option<&str> {
-        let hooked = self.hooked.as_ref().filter(|hooked| hooked.said == agent::Said::Waiting)?;
+        let hooked = self.track.hooked.as_ref().filter(|hooked| hooked.said == agent::Said::Waiting)?;
         hooked.message.as_deref()
     }
     /// Whether the agent here runs the hooks' `program` in `cwd`, and how
     /// long ago you last pressed Enter in it: to match a hook that can't
     /// say which pane it's from to the pane.
     pub fn runs_agent(&self, program: &str) -> Option<(&str, Option<Duration>)> {
-        self.agent_block?;
-        let runs = self.agent_program.is_some_and(|name| agent::same_agent(name, program));
+        self.track.block?;
+        let runs = self.track.program.is_some_and(|name| agent::same_agent(name, program));
         let ago = self.session.submitted_at().map(|at| at.elapsed());
         runs.then_some((self.session.cwd.as_str(), ago))
     }
@@ -183,20 +95,20 @@ impl Pane {
         let report = self.watcher.as_ref().and_then(agent::Watcher::report).unwrap_or_default();
         let started = self.session.active().map_or(now, |block| block.started);
         Some(AgentInfo {
-            program: self.agent_program,
+            program: self.track.program,
             state,
-            prompt: report.prompt.or_else(|| self.typed_prompt.clone()),
+            prompt: report.prompt.or_else(|| self.track.typed_prompt.clone()),
             subagents: report.subagents,
             subagent_tasks: report.subagent_tasks,
             queued: report.queued,
             queue: report.queue,
             name: report.name,
-            turn: self.turn.map(|start| now.duration_since(start)).or(self.last_turn),
+            turn: self.track.turn.map(|start| now.duration_since(start)).or(self.track.last_turn),
             uptime: now.duration_since(started),
             recap: self.recap.as_ref().map(Recap::line),
             cwd: self.session.cwd.clone(),
             branch: self.session.branch.clone(),
-            open: self.header_open,
+            open: self.view.header_open,
         })
     }
     pub fn focus_lost(&mut self, now: Instant) {
@@ -310,7 +222,7 @@ impl Pane {
     /// (its title without the state mark), a running program's own title,
     /// or the folder and its recent commands.
     pub fn row_title(&self) -> String {
-        let title = agent::one_line(&self.program_title);
+        let title = agent::one_line(&self.track.title);
         if self.session.active().is_some() && !title.is_empty() {
             if agent::title_state(&title).is_some() {
                 let topic = title.chars().skip(1).collect::<String>().trim().to_owned();
@@ -328,7 +240,7 @@ impl Pane {
         let running = self.session.active().map(|block| agent::one_line(&block.command));
         match running {
             Some(command) if !command.is_empty() => (true, command),
-            Some(_) if !self.program_title.is_empty() => (true, agent::one_line(&self.program_title)),
+            Some(_) if !self.track.title.is_empty() => (true, agent::one_line(&self.track.title)),
             running => (running.is_some(), ui::short_path(&self.session.cwd)),
         }
     }
@@ -400,47 +312,8 @@ impl Pane {
             }
         });
     }
-    /// Follows what's typed to an agent, to know its prompt when it keeps
-    /// no records we read. Answers to its questions aren't prompts.
     pub(super) fn track_typing(&mut self, text: &str) {
-        // Escape alone (not the start of an arrow key's sequence) or
-        // Control+C: you stopped the agent, maybe with no hook to say so.
-        if text == "\u{1b}" || text.contains('\u{3}') {
-            self.interrupted_at = Some(Instant::now());
-        }
-        if self.agent_block.is_none() || self.agent_was == Some(AgentState::Waiting) {
-            self.typed.clear();
-            return;
-        }
-        for c in text.chars() {
-            match c {
-                '\r' => {
-                    let line = agent::one_line(&self.typed);
-                    if !line.is_empty() {
-                        self.typed_prompt = Some(line);
-                    }
-                    self.typed.clear();
-                }
-                '\u{7f}' | '\u{8}' => {
-                    crate::editor::pop_grapheme(&mut self.typed);
-                }
-                // Control+C or Control+U: the line is gone.
-                '\u{3}' | '\u{15}' => self.typed.clear(),
-                // Arrows and the like: we can't follow the line any more.
-                '\u{1b}' => return,
-                c if c.is_control() => {}
-                c => self.typed.push(c),
-            }
-        }
-    }
-    /// The last few lines the running program left on screen.
-    pub(super) fn screen_tail(&mut self) -> Option<String> {
-        let block = self.session.active_mut()?;
-        let lines = block.output_lines();
-        if lines == 0 {
-            return None;
-        }
-        Some(block.text_between((lines.saturating_sub(AGENT_SCAN_LINES), 0), (lines - 1, usize::MAX)))
+        self.track.typing(text, Instant::now());
     }
     /// What a remote shows of the pane, a screenful of lines: a full-screen
     /// program's screen as it is, or else the last commands with their
@@ -544,7 +417,7 @@ impl Pane {
         }
         let editor = if self.session.editor_active() {
             let cursor = self.editor.text[..self.editor.cursor.min(self.editor.text.len())].chars().count();
-            let menu = self.completion.as_ref().map_or("null".to_owned(), |c| {
+            let menu = self.view.completion.as_ref().map_or("null".to_owned(), |c| {
                 let items: Vec<String> = c
                     .candidates
                     .iter()
@@ -574,4 +447,14 @@ impl Pane {
         };
         format!(r#"{{"mode":"blocks","columns":{columns},"blocks":[{}],"editor":{editor}}}"#, blocks.join(","))
     }
+}
+
+/// The last few lines the running program left on screen.
+fn screen_tail(session: &mut Session) -> Option<String> {
+    let block = session.active_mut()?;
+    let lines = block.output_lines();
+    if lines == 0 {
+        return None;
+    }
+    Some(block.text_between((lines.saturating_sub(AGENT_SCAN_LINES), 0), (lines - 1, usize::MAX)))
 }

@@ -461,7 +461,9 @@ function strip(w) {
     + (choosing ? (w.shells || []).map((name, i) => `<div class="tab shell" data-shell="${esc(name)}">${esc(name)}${i === 0 ? ` <span class="n">usual</span>` : ""}</div>`).join("") : "");
   el.onclick = (e) => {
     const close = e.target.closest("[data-close]");
-    if (close) return send({ type: "close_tab", window: w.no, index: +close.dataset.close });
+    // By the tab's own id too: the desktop goes by that, since the tab at
+    // this place there may be another by the time it hears.
+    if (close) return send({ type: "close_tab", window: w.no, index: +close.dataset.close, tab: tabOf(w, +close.dataset.close)?.id });
     const shell = e.target.closest("[data-shell]");
     if (shell) { choosing = false; return newTab(w, shell.dataset.shell); }
     if (e.target.closest("#addtab")) {
@@ -499,7 +501,7 @@ function newTab(w, shell) {
 function switchTab(w, index, pane) {
   const u = tabOf(w, index);
   if (!u) return;
-  if (pane === undefined) send({ type: "tab", window: w.no, index });
+  if (pane === undefined) send({ type: "tab", window: w.no, index, tab: u.id });
   go(pane === undefined && level === "tab" ? "tab" : "pane", { tab: u.index, pane: pane ?? u.focus });
 }
 

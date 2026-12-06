@@ -41,6 +41,9 @@ public struct Pane: Equatable, Sendable, Decodable, Identifiable {
 
 public struct Tab: Equatable, Sendable, Decodable, Identifiable {
     public var index: Int
+    /// The tab's own id on the desktop, the same wherever the tab moves to
+    /// (nil from a desktop that doesn't send one).
+    public var stable: Int?
     public var number: Int?
     /// A split tab the Mac's sidebar shows as a group, a row per pane.
     public var group: Bool?
@@ -52,11 +55,15 @@ public struct Tab: Equatable, Sendable, Decodable, Identifiable {
     public var panes: [Pane]
     public var id: Int { index }
 
-    private enum Keys: String, CodingKey { case index, number, group, title, color, agent, focus, panes }
+    private enum Keys: String, CodingKey {
+        case index, number, group, title, color, agent, focus, panes
+        case stable = "id"
+    }
 
     public init(from decoder: Decoder) throws {
         let c = try decoder.container(keyedBy: Keys.self)
         index = try c.decode(Int.self, forKey: .index)
+        stable = try c.decodeIfPresent(Int.self, forKey: .stable)
         number = try c.decodeIfPresent(Int.self, forKey: .number)
         group = try c.decodeIfPresent(Bool.self, forKey: .group)
         title = try c.decodeIfPresent(String.self, forKey: .title) ?? ""

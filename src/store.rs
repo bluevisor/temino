@@ -58,6 +58,19 @@ fn try_write(path: &str, contents: &[u8], private: bool) -> std::io::Result<()> 
     result
 }
 
+/// A number no other call will give, to all intents: a name for something
+/// saved (a pane's files) that has to stay its own across launches.
+pub fn random_key() -> u64 {
+    let mut bytes = [0u8; 8];
+    if getrandom::getrandom(&mut bytes).is_ok() {
+        return u64::from_le_bytes(bytes);
+    }
+    // No randomness to be had: the clock and a count still tell panes apart.
+    static NEXT: AtomicU64 = AtomicU64::new(0);
+    let nanos = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_or(0, |d| d.as_nanos() as u64);
+    nanos ^ NEXT.fetch_add(1, Ordering::Relaxed).rotate_left(48) ^ u64::from(std::process::id()).rotate_left(32)
+}
+
 /// Appends a timestamped line to temino.log in the settings directory. Unlike
 /// trace.log (TEMINO_TRACE), it's always on, for failures worth knowing about
 /// afterwards: a file that couldn't be saved, a helper thread that crashed.

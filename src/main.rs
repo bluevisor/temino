@@ -42,6 +42,7 @@ mod resume;
 mod scene;
 mod session;
 mod settings;
+mod settings_file;
 mod shells;
 mod store;
 mod text;
@@ -54,16 +55,38 @@ use std::sync::mpsc;
 use std::thread;
 pub use store::Locked;
 
+/// A pane's number in this window: a shell, a viewer or Settings. Its
+/// own type, so it can't be passed where a tab's place, a pane's saved
+/// key or a process id is meant; `.0` is the number, for the command
+/// line, remotes and the environment (`TEMINO_PANE`).
+#[derive(Clone, Copy, PartialEq, Eq, Hash, PartialOrd, Ord, Debug)]
+pub struct PaneId(pub u64);
+
+/// In tests a pane's number can be compared with a plain one, so what a
+/// test expects reads `[3, 1, 2]`.
+#[cfg(test)]
+impl PartialEq<u64> for PaneId {
+    fn eq(&self, other: &u64) -> bool {
+        self.0 == *other
+    }
+}
+
+impl std::fmt::Display for PaneId {
+    fn fmt(&self, f: &mut std::fmt::Formatter) -> std::fmt::Result {
+        self.0.fmt(f)
+    }
+}
+
 pub enum Msg {
     Ui(platform::UiEvent),
     /// Output from the shell of the pane with this id.
-    Pty(u64, Vec<u8>),
-    ShellExited(u64, i32),
+    Pty(PaneId, Vec<u8>),
+    ShellExited(PaneId, i32),
     /// A message for the user from another thread (the updater).
     Notice(String),
     Update(update::Event),
     /// How many files changed in a pane's repository: pane, folder, count.
-    Git(u64, String, usize),
+    Git(PaneId, String, usize),
     /// News from the viewer with this id.
     Viewer(u64, platform::ViewerEvent),
     /// What a remote (the phone) asks this window to do.
@@ -76,6 +99,19 @@ pub enum Msg {
 /// on Haiku, ~/Library/Application Support/Temino on macOS, and
 /// $XDG_CONFIG_HOME/temino (~/.config/temino) on Linux.
 pub fn settings_dir() -> String {
+    // Under `cargo test`, a folder of the test run's own: no test reads or
+    // writes your settings, tabs or history.
+    #[cfg(test)]
+    {
+        let dir = std::env::temp_dir().join(format!("temino-test-settings-{}", std::process::id()));
+        dir.to_string_lossy().into_owned()
+    }
+    #[cfg(not(test))]
+    settings_dir_real()
+}
+
+#[cfg(not(test))]
+fn settings_dir_real() -> String {
     // A second Temino with its own settings and tabs, e.g. a test build.
     if let Some(dir) = std::env::var("TEMINO_SETTINGS").ok().filter(|d| !d.is_empty()) {
         return dir;
@@ -91,25 +127,14 @@ pub fn settings_dir() -> String {
     }
 }
 
-/// `key=value` lines in the settings file: the value of `key`, if set.
+/// `key=value` lines in the settings file: the value of `key`, if set
+/// (see settings_file.rs, which every read and save goes through).
 pub fn setting(key: &str) -> Option<String> {
-    let settings = std::fs::read_to_string(format!("{}/settings", settings_dir())).ok()?;
-    let prefix = format!("{key}=");
-    settings.lines().find_map(|line| line.strip_prefix(&prefix)).map(|value| value.trim().to_owned())
+    settings_file::get(key)
 }
 
 pub fn save_setting(key: &str, value: &str) {
-    let path = format!("{}/settings", settings_dir());
-    let prefix = format!("{key}=");
-    let mut lines: Vec<String> = std::fs::read_to_string(&path)
-        .unwrap_or_default()
-        .lines()
-        .filter(|line| !line.starts_with(&prefix))
-        .map(str::to_owned)
-        .collect();
-    lines.push(format!("{prefix}{value}"));
-    create_private_dir(&settings_dir());
-    store::write_atomic(&path, (lines.join("\n") + "\n").as_bytes(), false);
+    settings_file::set(key, value);
 }
 
 /// Makes `dir` (and its parents) and leaves it readable only by you, as

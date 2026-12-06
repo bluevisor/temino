@@ -9,12 +9,12 @@ impl App {
                 self.key(key);
             }
             UiEvent::Resize { width, height, scale } => {
-                if (width as f32, height as f32) != self.window || scale != self.scale {
+                if (width as f32, height as f32) != self.size.window || scale != self.size.scale {
                     crate::debug_log!("window: {width}x{height} at {scale}x");
                 }
-                self.window = (width as f32, height as f32);
-                self.scale = scale;
-                self.set_zoom(self.zoom, false);
+                self.size.window = (width as f32, height as f32);
+                self.size.scale = scale;
+                self.set_zoom(self.size.zoom, false);
             }
             UiEvent::Modifiers(mods) => self.modifiers_changed(mods),
             // Every event draws a frame; this one asks for nothing else.
@@ -56,9 +56,9 @@ impl App {
                 }
             }
             UiEvent::Text(text) => {
-                self.preedit.clear();
+                self.view.preedit.clear();
                 self.ctx.blink_epoch = Instant::now();
-                if let Some((_, field, selected)) = self.field.as_mut() {
+                if let Some((field, selected)) = self.field_mut() {
                     if std::mem::take(selected) {
                         field.clear();
                     }
@@ -72,15 +72,15 @@ impl App {
                     }
                 }
             }
-            UiEvent::Preedit(text) => self.preedit = text,
+            UiEvent::Preedit(text) => self.view.preedit = text,
             UiEvent::Background(index) => self.set_background(index),
             UiEvent::Shell(index) => self.set_shell(index),
             UiEvent::Wheel { dy, x, y, precise, .. } => {
-                let (x, y) = (x / self.zoom, y / self.zoom);
-                if self.strip == TabStrip::Left && self.tab_area().contains(x, y) {
+                let (x, y) = (x / self.size.zoom, y / self.size.zoom);
+                if self.prefs.strip == TabStrip::Left && self.tab_area().contains(x, y) {
                     self.scroll_sidebar(dy * if precise { 48.0 } else { SIDEBAR_ROW });
                 } else if let Some((SETTINGS, _)) = self.pane_at(x, y) {
-                    self.settings.wheel(dy, x, y);
+                    self.settings.page.wheel(dy, x, y);
                 } else if let Some((id, rect)) = self.pane_at(x, y) {
                     let Self { panes, ctx, .. } = self;
                     if let Some(pane) = panes.iter_mut().find(|p| p.id == id) {
@@ -89,10 +89,10 @@ impl App {
                 }
             }
             UiEvent::MouseDown { x, y, buttons, clicks, mods } => {
-                self.mouse_down(x / self.zoom, y / self.zoom, buttons, clicks, mods)
+                self.mouse_down(x / self.size.zoom, y / self.size.zoom, buttons, clicks, mods)
             }
-            UiEvent::MouseMoved { x, y, buttons } => self.mouse_moved(x / self.zoom, y / self.zoom, buttons),
-            UiEvent::MouseUp { x, y } => self.mouse_up(x / self.zoom, y / self.zoom),
+            UiEvent::MouseMoved { x, y, buttons } => self.mouse_moved(x / self.size.zoom, y / self.size.zoom, buttons),
+            UiEvent::MouseUp { x, y } => self.mouse_up(x / self.size.zoom, y / self.size.zoom),
         }
     }
     /// A key: the keys file's binding for it, else the default.
@@ -101,12 +101,12 @@ impl App {
         if self.record_key(&key) {
             return;
         }
-        if self.renaming.is_none() && self.field.is_none() {
-            if self.bindings.refresh() && !self.bindings.errors.is_empty() {
-                let errors = &self.bindings.errors;
+        if !self.is_renaming() && !self.is_editing_field() {
+            if self.prefs.bindings.refresh() && !self.prefs.bindings.errors.is_empty() {
+                let errors = &self.prefs.bindings.errors;
                 self.ctx.show_toast(&format!("Keys file: {} not understood ({})", errors.len(), errors[0]));
             }
-            if let Some(bind) = self.bindings.find(&key).cloned() {
+            if let Some(bind) = self.prefs.bindings.find(&key).cloned() {
                 self.dirty = true;
                 match bind {
                     Bind::Ignore => {}
@@ -154,11 +154,11 @@ impl App {
     }
     /// Window shortcuts (tabs, splits, font size); the rest go to the pane.
     pub(super) fn default_key(&mut self, key: KeyEvent) {
-        if self.tab_menu.take().is_some() && key.named == Some(Named::Escape) {
+        if self.take_menu().is_some() && key.named == Some(Named::Escape) {
             return;
         }
         if key.named == Some(Named::Escape) {
-            if self.settings.open.take().is_some() {
+            if self.settings.page.open.take().is_some() {
                 self.dirty = true;
                 return;
             }
@@ -247,15 +247,15 @@ impl App {
                     true
                 }
                 (_, Some('i')) if key.shift() => {
-                    self.toggle_mark(self.active, Mark::Important);
+                    self.toggle_mark(self.tabs.active(), Mark::Important);
                     true
                 }
                 (_, Some('l')) if key.shift() => {
-                    self.toggle_mark(self.active, Mark::Later);
+                    self.toggle_mark(self.tabs.active(), Mark::Later);
                     true
                 }
                 (_, Some('l')) => {
-                    self.toggle_mark(self.active, Mark::Waiting);
+                    self.toggle_mark(self.tabs.active(), Mark::Waiting);
                     true
                 }
                 (_, Some('i')) => {
@@ -270,7 +270,7 @@ impl App {
                     true
                 }
                 (_, Some('b')) if key.shift() => {
-                    self.set_extended(!self.extended);
+                    self.set_extended(!self.prefs.extended);
                     true
                 }
                 (_, Some('b')) => {
@@ -351,7 +351,7 @@ impl App {
         }
         let Some(id) = self.focused_id() else { return };
         // Typing in a tab set aside means it's being dealt with.
-        if let Some(tab) = self.tabs.get_mut(self.active).filter(|tab| tab.mark.is_some_and(Mark::aside)) {
+        if let Some(tab) = self.tabs.current_mut().filter(|tab| tab.mark.is_some_and(Mark::aside)) {
             tab.mark = None;
             self.save_tabs();
         }
@@ -363,55 +363,55 @@ impl App {
     pub(super) fn mouse_down(&mut self, x: f32, y: f32, pressed: i32, clicks: i32, mods: u32) {
         // A click off the field being typed in ends it.
         let on_field = matches!(self.pane_at(x, y), Some((SETTINGS, _)))
-            && matches!(self.settings.action_at(x, y), Some(Action::Edit(_)));
+            && matches!(self.settings.page.action_at(x, y), Some(Action::Edit(_)));
         if !on_field {
             self.finish_field();
         }
         // So does a click off the box a tab's name is typed in, keeping
         // the name, whatever else the click then does.
-        let on_rename = self.renaming.is_some() && self.rename_field.contains(x, y);
+        let on_rename = self.is_renaming() && self.view.hits.rename_field.contains(x, y);
         if !on_rename {
             self.finish_rename();
         }
         let in_settings = matches!(self.pane_at(x, y), Some((SETTINGS, _)));
-        let action = if in_settings { self.settings.action_at(x, y) } else { None };
+        let action = if in_settings { self.settings.page.action_at(x, y) } else { None };
         // A click anywhere but a shortcut stops waiting for keys.
-        if self.recording.is_some() && !matches!(action, Some(Action::RecordKey(_))) {
-            self.recording = None;
+        if self.recording_action().is_some() && !matches!(action, Some(Action::RecordKey(_))) {
+            self.modal = Modal::None;
             self.dirty = true;
         }
         // A click off the open list closes it, and does nothing else.
-        if self.settings.open.is_some() {
+        if self.settings.page.open.is_some() {
             let on_list = matches!(
                 action,
                 Some(Action::PickTheme(_) | Action::PickFont(_) | Action::List(_) | Action::Customize)
             );
             if !on_list {
-                self.settings.open = None;
+                self.settings.page.open = None;
                 self.dirty = true;
                 return;
             }
         }
-        if let Some(menu) = self.tab_menu.take() {
+        if let Some(menu) = self.take_menu() {
             // A click anywhere else only closes the menu.
-            if let Some(&(_, action)) = self.menu_hits.iter().find(|(r, _)| r.contains(x, y)) {
+            if let Some(&(_, action)) = self.view.hits.menu_hits.iter().find(|(r, _)| r.contains(x, y)) {
                 self.menu_action(menu.tab, action);
-            } else if self.menu_rect.contains(x, y) {
-                self.tab_menu = Some(menu);
+            } else if self.view.hits.menu_rect.contains(x, y) {
+                self.modal = Modal::Menu(menu);
             }
             return;
         }
-        if let Some((_, device, allow)) = self.ask_hits.iter().find(|(r, _, _)| r.contains(x, y)).cloned() {
+        if let Some((_, device, allow)) = self.view.hits.ask_hits.iter().find(|(r, _, _)| r.contains(x, y)).cloned() {
             crate::relay::decide(&device, allow);
             self.asks.retain(|(d, _, _)| *d != device);
             self.dirty = true;
             return;
         }
-        if let Some(&(_, action)) = self.update_hits.iter().find(|(r, _)| r.contains(x, y)) {
+        if let Some(&(_, action)) = self.view.hits.update_hits.iter().find(|(r, _)| r.contains(x, y)) {
             self.update_action(action);
             return;
         }
-        if self.update_card.contains(x, y) {
+        if self.view.hits.update_card.contains(x, y) {
             return;
         }
         // A click elsewhere puts the card away, and goes on to what it hit.
@@ -420,13 +420,14 @@ impl App {
         }
         // The sidebar's collapse button and the account button: in the
         // title bar on macOS, else at the sidebar's foot.
-        if self.collapse_hit.contains(x, y) {
-            self.set_compact(!self.compact);
+        if self.view.hits.collapse_hit.contains(x, y) {
+            self.set_compact(!self.prefs.compact);
             return;
         }
-        if self.account_hit.contains(x, y) {
+        if self.view.hits.account_hit.contains(x, y) {
             let (x, y) = self.account_menu_at();
-            self.tab_menu = Some(TabMenu { tab: self.active, x, y, kind: MenuKind::Account, opened: Instant::now() });
+            let menu = TabMenu { tab: self.tabs.active_id(), x, y, kind: MenuKind::Account, opened: Instant::now() };
+            self.open_modal(Modal::Menu(menu));
             self.dirty = true;
             return;
         }
@@ -434,7 +435,7 @@ impl App {
             self.pointer = Pointer::Sidebar;
             return;
         }
-        if let Some((_, id, url)) = self.server_hits.iter().find(|(r, _, _)| r.contains(x, y)).cloned() {
+        if let Some((_, id, url)) = self.view.hits.server_hits.iter().find(|(r, _, _)| r.contains(x, y)).cloned() {
             // The link to a local server a pane runs: open it beside it.
             self.open_link(id, url);
             self.dirty = true;
@@ -443,7 +444,7 @@ impl App {
         // A pane's header goes to that pane; dragged, it moves the pane
         // (see pane_drag). An agent's header, or its extension, clicked,
         // opens or closes.
-        let agent = self.header_hits.iter().find(|(r, _)| r.contains(x, y)).map(|&(_, id)| id);
+        let agent = self.view.hits.header_hits.iter().find(|(r, _)| r.contains(x, y)).map(|&(_, id)| id);
         if let Some(id) = agent.or_else(|| self.header_bar_at(x, y)) {
             if self.focused_id() != Some(id) {
                 self.set_focus(id);
@@ -456,11 +457,15 @@ impl App {
         // Control+click is the secondary click on macOS.
         let secondary =
             pressed & buttons::SECONDARY != 0 || (cfg!(target_os = "macos") && mods & platform::mods::CONTROL != 0);
-        if let Some(&(_, tab, id)) = self.pane_hits.iter().find(|(r, _, _)| r.contains(x, y)) {
+        // Hit areas are last frame's: a tab closed since has none of its own
+        // any more, and a press on where it was does nothing.
+        let pane_hit = self.view.hits.pane_hits.iter().find(|(r, _, _)| r.contains(x, y)).copied();
+        if let Some((_, tab_id, id)) = pane_hit {
+            let Some(tab) = self.tabs.index_of(tab_id).filter(|&tab| self.tabs[tab].root.contains(id)) else { return };
             // A pane's line in the extended sidebar, or its agent header:
             // go to that pane. A right click on the line is the tab's, as
             // on the rest of its row: its menu.
-            if tab != self.active {
+            if tab != self.tabs.active() {
                 self.switch_tab(tab);
             }
             if self.focused_id() != Some(id) {
@@ -471,14 +476,17 @@ impl App {
                 return;
             }
             if self.tab_area().contains(x, y) {
-                self.pointer = Pointer::Tab { index: tab, x, y, dragging: false };
+                self.pointer = Pointer::Tab { tab: tab_id, x, y, dragging: false };
             }
             return;
         }
         if self.tab_area().contains(x, y) {
-            if let Some(&(_, index)) = self.close_hits.iter().find(|(r, _)| r.contains(x, y)) {
-                self.close_tab(index);
-            } else if let Some(&(_, index)) = self.tab_hits.iter().find(|(r, _)| r.contains(x, y)) {
+            if let Some(&(_, tab)) = self.view.hits.close_hits.iter().find(|(r, _)| r.contains(x, y)) {
+                if let Some(index) = self.tabs.index_of(tab) {
+                    self.close_tab(index);
+                }
+            } else if let Some(&(_, tab)) = self.view.hits.tab_hits.iter().find(|(r, _)| r.contains(x, y)) {
+                let Some(index) = self.tabs.index_of(tab) else { return };
                 if secondary {
                     // The tab's menu opens at the pointer.
                     self.open_tab_menu(index, x, y + 2.0);
@@ -488,21 +496,21 @@ impl App {
                     self.start_rename(index);
                 } else if !on_rename {
                     self.switch_tab(index);
-                    self.pointer = Pointer::Tab { index, x, y, dragging: false };
+                    self.pointer = Pointer::Tab { tab, x, y, dragging: false };
                 }
-            } else if self.new_tab_hit.contains(x, y) {
+            } else if self.view.hits.new_tab_hit.contains(x, y) {
                 if let Err(error) = self.new_tab() {
                     self.ctx.show_toast(&error);
                 }
             }
             return;
         }
-        if let Some(divider) = self.dividers.iter().find(|d| d.grab_area().contains(x, y)) {
+        if let Some(divider) = self.view.hits.dividers.iter().find(|d| d.grab_area().contains(x, y)) {
             // A double click gives the panes it sits between the same room:
             // two panes meet in the middle, three in a row get a third each.
             if clicks >= 2 {
                 let path = divider.path.clone();
-                self.tabs[self.active].root.even_out(&path);
+                self.tabs.active_mut().root.even_out(&path);
                 self.relayout();
                 return;
             }
@@ -511,7 +519,7 @@ impl App {
         }
         let Some((id, rect)) = self.pane_at(x, y) else { return };
         if id == SETTINGS {
-            if let Some(action) = self.settings.action_at(x, y) {
+            if let Some(action) = self.settings.page.action_at(x, y) {
                 self.settings_action(action);
             }
             return;
@@ -526,7 +534,8 @@ impl App {
         let reports = self.panes.iter().find(|p| p.id == id).is_some_and(|p| p.reports_mouse());
         if secondary && !(reports && mods & platform::mods::SHIFT == 0) {
             self.finish_rename();
-            self.tab_menu = Some(TabMenu { tab: self.active, x, y, kind: MenuKind::Pane, opened: Instant::now() });
+            let menu = TabMenu { tab: self.tabs.active_id(), x, y, kind: MenuKind::Pane, opened: Instant::now() };
+            self.open_modal(Modal::Menu(menu));
             return;
         }
         self.pointer = Pointer::Pane(id);
@@ -540,7 +549,7 @@ impl App {
     /// Photoshop; the divider then follows the pointer the new way.
     pub(super) fn modifiers_changed(&mut self, mods: u32) {
         let pressed = mods & platform::mods::OPTION != 0 && self.held & platform::mods::OPTION == 0;
-        if self.tab_menu.is_some() && (mods ^ self.held) & platform::mods::OPTION != 0 {
+        if self.open_menu().is_some() && (mods ^ self.held) & platform::mods::OPTION != 0 {
             // The menu's colors swap to their alternates while Option is held.
             self.dirty = true;
         }
@@ -552,7 +561,7 @@ impl App {
         let axis = if divider.axis == Axis::Row { Axis::Column } else { Axis::Row };
         divider.axis = axis;
         let path = divider.path.clone();
-        if let Some(Node::Split { axis: a, .. }) = self.tabs[self.active].root.at_path(&path) {
+        if let Some(Node::Split { axis: a, .. }) = self.tabs.active_mut().root.at_path(&path) {
             *a = axis;
         }
         self.set_cursor(if axis == Axis::Row { Cursor::ResizeColumn } else { Cursor::ResizeRow });
@@ -564,9 +573,9 @@ impl App {
     pub(super) fn mouse_moved(&mut self, x: f32, y: f32, pressed: i32) {
         let edge_hover = |px, py| {
             self.sidebar_edge().contains(px, py)
-                || self.dividers.iter().any(|d| d.grab_area().contains(px, py))
-                || self.collapse_hit.contains(px, py)
-                || self.account_hit.contains(px, py)
+                || self.view.hits.dividers.iter().any(|d| d.grab_area().contains(px, py))
+                || self.view.hits.collapse_hit.contains(px, py)
+                || self.view.hits.account_hit.contains(px, py)
         };
         if edge_hover(self.mouse.0, self.mouse.1) || edge_hover(x, y) {
             self.dirty = true;
@@ -574,32 +583,40 @@ impl App {
         self.mouse = (x, y);
         // A choice under the pointer previews, and one left stops (see `preview`).
         let previewable = matches!(self.pane_at(x, y), Some((SETTINGS, _)))
-            && self.settings.action_at(x, y).and_then(|a| settings::Preview::of(a, self.settings.open)).is_some();
-        if previewable || self.previewing.is_some() || self.settings.open.is_some() {
+            && self
+                .settings
+                .page
+                .action_at(x, y)
+                .and_then(|a| settings::Preview::of(a, self.settings.page.open))
+                .is_some();
+        if previewable || self.settings.previewing.is_some() || self.settings.page.open.is_some() {
             self.dirty = true;
         }
-        if !self.update_hits.is_empty() {
+        if !self.view.hits.update_hits.is_empty() {
             // The pill and the card's buttons light up under the pointer.
             self.dirty = true;
-            if self.update_card.contains(x, y) || self.update_hits.iter().any(|(r, _)| r.contains(x, y)) {
+            if self.view.hits.update_card.contains(x, y)
+                || self.view.hits.update_hits.iter().any(|(r, _)| r.contains(x, y))
+            {
                 self.set_cursor(Cursor::Arrow);
                 return;
             }
         }
-        if let Pointer::Tab { index, x: x0, y: y0, dragging } = self.pointer {
-            if pressed == 0 {
+        if let Pointer::Tab { tab, x: x0, y: y0, dragging } = self.pointer {
+            // The tab pressed on may have closed under the press (its shell
+            // exited, a phone closed it): then there's nothing to drag.
+            let index = self.tabs.index_of(tab);
+            if pressed == 0 || index.is_none() {
                 self.pointer = Pointer::Idle;
-            } else {
+            } else if let Some(index) = index {
                 let dragging = dragging || (x - x0).abs().max((y - y0).abs()) > DRAG_SLOP;
-                let mut index = index;
                 if dragging {
                     if let Some(to) = self.tab_slot_at(x, y).filter(|&to| to != index) {
                         self.move_tab(index, to);
-                        index = to;
                     }
                     self.set_cursor(Cursor::Arrow);
                 }
-                self.pointer = Pointer::Tab { index, x: x0, y: y0, dragging };
+                self.pointer = Pointer::Tab { tab, x: x0, y: y0, dragging };
                 return;
             }
         }
@@ -610,12 +627,12 @@ impl App {
             }
             self.pointer = Pointer::Idle;
         }
-        let hover = self.tab_hits.iter().find(|(r, _)| r.contains(x, y)).map(|&(_, index)| index);
-        if hover != self.hover_tab {
+        let hover = self.view.hits.tab_hits.iter().find(|(r, _)| r.contains(x, y)).map(|&(_, tab)| tab);
+        if hover != self.view.hover_tab {
             self.dirty = true;
-            self.hover_at = Instant::now();
+            self.view.hover_at = Instant::now();
         }
-        self.hover_tab = hover;
+        self.view.hover_tab = hover;
         match &self.pointer {
             Pointer::Divider(divider) if pressed != 0 => {
                 let divider = divider.clone();
@@ -628,7 +645,7 @@ impl App {
                 let low = (MIN_PANE / extent).min(0.5);
                 let ratio = ratio.clamp(low, 1.0 - low);
                 let ratio = if ((ratio - 0.5) * extent).abs() < MIDDLE_SNAP { 0.5 } else { ratio };
-                let tab = &mut self.tabs[self.active];
+                let tab = self.tabs.active_mut();
                 if let Some(Node::Split { ratio: r, .. }) = tab.root.at_path(&divider.path) {
                     *r = ratio;
                 }
@@ -636,9 +653,9 @@ impl App {
                 return;
             }
             Pointer::Sidebar if pressed != 0 => {
-                self.compact = x < SIDEBAR_SNAP;
-                if !self.compact {
-                    self.sidebar_width = sidebar_drag_width(x, self.width);
+                self.prefs.compact = x < SIDEBAR_SNAP;
+                if !self.prefs.compact {
+                    self.prefs.sidebar_width = sidebar_drag_width(x, self.size.width);
                 }
                 self.set_cursor(Cursor::ResizeColumn);
                 self.relayout();
@@ -658,7 +675,7 @@ impl App {
         // Only the pane under the pointer underlines a link.
         let over_chrome = self.sidebar_edge().contains(x, y)
             || self.tab_area().contains(x, y)
-            || self.dividers.iter().any(|d| d.grab_area().contains(x, y));
+            || self.view.hits.dividers.iter().any(|d| d.grab_area().contains(x, y));
         let hovered = self.pane_at(x, y).map(|(id, _)| id).filter(|_| !over_chrome);
         for pane in self.panes.iter_mut().filter(|pane| Some(pane.id) != hovered) {
             pane.pointer_left();
@@ -673,24 +690,24 @@ impl App {
             self.dirty = true;
             return;
         }
-        if let Some(divider) = self.dividers.iter().find(|d| d.grab_area().contains(x, y)) {
+        if let Some(divider) = self.view.hits.dividers.iter().find(|d| d.grab_area().contains(x, y)) {
             let cursor = if divider.axis == Axis::Row { Cursor::ResizeColumn } else { Cursor::ResizeRow };
             self.set_cursor(cursor);
             return;
         }
-        let server = self.server_hits.iter().find(|(r, _, _)| r.contains(x, y)).map(|&(_, id, _)| id);
-        if server != self.server_hover {
-            self.server_hover = server;
+        let server = self.view.hits.server_hits.iter().find(|(r, _, _)| r.contains(x, y)).map(|&(_, id, _)| id);
+        if server != self.view.server_hover {
+            self.view.server_hover = server;
             self.dirty = true;
         }
         if server.is_some() {
             self.set_cursor(Cursor::Link);
             return;
         }
-        let header = self.header_hits.iter().find(|(r, _)| r.contains(x, y)).map(|&(_, id)| id);
-        if header != self.header_hover {
+        let header = self.view.hits.header_hits.iter().find(|(r, _)| r.contains(x, y)).map(|&(_, id)| id);
+        if header != self.view.header_hover {
             // The header's toggle lights up under the pointer.
-            self.header_hover = header;
+            self.view.header_hover = header;
             self.dirty = true;
         }
         if header.is_some() {
@@ -712,11 +729,11 @@ impl App {
     }
     /// Scrolls the sidebar's list `dy` points down (up when negative).
     fn scroll_sidebar(&mut self, dy: f32) {
-        let scroll = (self.sidebar_scroll + dy).clamp(0.0, self.sidebar_scroll_max);
-        if scroll != self.sidebar_scroll {
-            self.sidebar_scroll = scroll;
+        let scroll = (self.view.sidebar_scroll + dy).clamp(0.0, self.view.sidebar_scroll_max);
+        if scroll != self.view.sidebar_scroll {
+            self.view.sidebar_scroll = scroll;
             // The row under the pointer is a different one now.
-            self.hover_tab = None;
+            self.view.hover_tab = None;
             self.dirty = true;
         }
     }
@@ -748,10 +765,10 @@ impl App {
     /// The input method's composition, over the text at the cursor, underlined.
     pub(super) fn draw_preedit(&mut self) {
         let Some(caret) = self.scene.caret else { return };
-        if self.preedit.is_empty() {
+        if self.view.preedit.is_empty() {
             return;
         }
-        let Self { scene, ctx, preedit, .. } = self;
+        let Self { scene, ctx, view: View { preedit, .. }, .. } = self;
         let cell = ctx.text.cell;
         let width = crate::editor::columns(preedit) as f32 * cell.width;
         scene.set_origin(0.0, 0.0);
@@ -770,10 +787,10 @@ impl App {
     /// candidate window opens beside it.
     pub(super) fn report_caret(&mut self) {
         let Some(caret) = self.scene.caret else { return };
-        let zoom = self.zoom;
+        let zoom = self.size.zoom;
         let at = [(caret.x * zoom) as i32, (caret.y * zoom) as i32, (caret.h * zoom) as i32];
-        if self.caret_sent != Some(at) {
-            self.caret_sent = Some(at);
+        if self.view.caret_sent != Some(at) {
+            self.view.caret_sent = Some(at);
             platform::set_text_caret(at[0], at[1], at[2]);
         }
     }

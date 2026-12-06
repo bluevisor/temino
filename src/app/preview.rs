@@ -10,19 +10,21 @@ impl App {
     pub(super) fn preview(&mut self) {
         let (x, y) = self.mouse;
         let hovered = match self.pane_at(x, y) {
-            Some((SETTINGS, _)) => self.settings.action_at(x, y).and_then(|a| Preview::of(a, self.settings.open)),
+            Some((SETTINGS, _)) => {
+                self.settings.page.action_at(x, y).and_then(|a| Preview::of(a, self.settings.page.open))
+            }
             _ => None,
         };
-        if hovered == self.previewing {
+        if hovered == self.settings.previewing {
             return;
         }
-        if let Some(old) = self.previewing.take() {
+        if let Some(old) = self.settings.previewing.take() {
             // Another value of the same setting replaces it outright.
             if !hovered.is_some_and(|new| new.same_setting(old)) {
                 self.end_preview(old);
             }
         }
-        self.previewing = hovered;
+        self.settings.previewing = hovered;
         if let Some(new) = hovered {
             self.show_preview(new);
         }
@@ -30,12 +32,12 @@ impl App {
     }
 
     fn show_preview(&mut self, preview: Preview) {
-        self.preview_failed = false;
+        self.settings.preview_failed = false;
         match preview {
             Preview::Theme(index) => {
-                let Some(palette) = self.themes.get(index) else { return };
+                let Some(palette) = self.prefs.themes.all().get(index) else { return };
                 // Picked, a theme drops the background preset.
-                let mode = self.mode.unwrap_or_else(|| palette.mode());
+                let mode = self.prefs.mode.unwrap_or_else(|| palette.mode());
                 self.ctx.theme = build_theme(palette, None, self.ctx.theme.opacity, mode);
                 platform::set_background(self.ctx.theme.background.to_rgb8());
             }
@@ -44,7 +46,7 @@ impl App {
                 if index >= backgrounds(mode).len() {
                     return;
                 }
-                let palette = self.themes.get(self.palette).unwrap_or(&self.themes[0]);
+                let palette = self.prefs.themes.current();
                 self.ctx.theme = build_theme(palette, Some(index), self.ctx.theme.opacity, mode);
                 platform::set_background(self.ctx.theme.background.to_rgb8());
             }
@@ -54,13 +56,13 @@ impl App {
                 self.apply_blur();
             }
             Preview::Font(index) => {
-                let Some(choice) = self.font_choices.get(index).cloned() else { return };
+                let Some(choice) = self.settings.font_choices.get(index).cloned() else { return };
                 // One that won't load just doesn't show; picking it says so.
                 match self.ctx.text.set_mono(choice.as_deref()) {
                     Ok(()) => self.reflow(),
                     Err(error) => {
                         crate::trace(&format!("font preview {choice:?}: {error}"));
-                        self.preview_failed = true;
+                        self.settings.preview_failed = true;
                     }
                 }
             }
@@ -80,11 +82,11 @@ impl App {
         match preview {
             Preview::Theme(_) | Preview::Background(_) => self.apply_theme(),
             Preview::Opacity(_) => {
-                self.ctx.theme.opacity = OPACITIES[self.opacity.min(OPACITIES.len() - 1)] as f32 / 100.0;
+                self.ctx.theme.opacity = OPACITIES[self.prefs.opacity.min(OPACITIES.len() - 1)] as f32 / 100.0;
                 self.apply_blur();
             }
             Preview::Font(_) => {
-                if std::mem::take(&mut self.preview_failed) {
+                if std::mem::take(&mut self.settings.preview_failed) {
                     return; // the font in use never left
                 }
                 let saved = crate::setting("font").filter(|f| !f.is_empty());
@@ -101,10 +103,10 @@ impl App {
     /// Settings ▸ Font list: the font at `index` picked. Already showing
     /// as a preview, it's only saved, not loaded a second time.
     pub(super) fn commit_font(&mut self, index: usize) {
-        let shown = self.previewing == Some(Preview::Font(index)) && !self.preview_failed;
-        self.previewing = None;
-        self.preview_failed = false;
-        match self.font_choices.get(index) {
+        let shown = self.settings.previewing == Some(Preview::Font(index)) && !self.settings.preview_failed;
+        self.settings.previewing = None;
+        self.settings.preview_failed = false;
+        match self.settings.font_choices.get(index) {
             Some(choice) if shown => crate::save_setting("font", choice.as_deref().unwrap_or("")),
             _ => self.pick_font(index),
         }

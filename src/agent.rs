@@ -210,12 +210,6 @@ pub fn program_name(command: &str) -> Option<&str> {
     Some(name.split('@').find(|part| !part.is_empty()).unwrap_or(name))
 }
 
-/// Whether `command` runs an agent: `claude`, `npx @openai/codex`,
-/// `FOO=1 gemini -p ...`.
-pub fn is_agent_command(command: &str) -> bool {
-    agent_program(command).is_some()
-}
-
 /// The agent `command` runs, as its entry in AGENTS (`kiro-cli` for both of
 /// Kiro's names).
 pub fn agent_program(command: &str) -> Option<&'static str> {
@@ -624,18 +618,18 @@ mod tests {
 
     #[test]
     fn agent_commands_are_recognized_through_launchers() {
-        assert!(is_agent_command("claude"));
-        assert!(is_agent_command("haikucode"));
-        assert!(is_agent_command("agent -p \"fix the build\""));
-        assert!(is_agent_command("claude --resume"));
-        assert!(is_agent_command("/opt/homebrew/bin/codex"));
-        assert!(is_agent_command("npx @anthropic-ai/claude-code@latest"));
-        assert!(is_agent_command("ANTHROPIC_MODEL=x claude -p hi"));
-        assert!(is_agent_command("pnpm dlx @google/gemini-cli"));
-        assert!(is_agent_command("bunx opencode"));
-        assert!(!is_agent_command("ls -la"));
-        assert!(!is_agent_command("vim claude.md"));
-        assert!(!is_agent_command(""));
+        assert!(agent_program("claude").is_some());
+        assert!(agent_program("haikucode").is_some());
+        assert!(agent_program("agent -p \"fix the build\"").is_some());
+        assert!(agent_program("claude --resume").is_some());
+        assert!(agent_program("/opt/homebrew/bin/codex").is_some());
+        assert!(agent_program("npx @anthropic-ai/claude-code@latest").is_some());
+        assert!(agent_program("ANTHROPIC_MODEL=x claude -p hi").is_some());
+        assert!(agent_program("pnpm dlx @google/gemini-cli").is_some());
+        assert!(agent_program("bunx opencode").is_some());
+        assert!(agent_program("ls -la").is_none());
+        assert!(agent_program("vim claude.md").is_none());
+        assert!(agent_program("").is_none());
         assert_eq!(agent_program("npx @anthropic-ai/claude-code@latest"), Some("claude-code"));
         assert_eq!(agent_program("kiro-cli chat"), Some("kiro-cli"));
         assert_eq!(title_program("✳ Fixing the build"), Some("claude"));

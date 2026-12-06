@@ -4,8 +4,10 @@ use alacritty_terminal::term::color::Colors;
 use alacritty_terminal::vte::ansi::{Color as TermColor, NamedColor, Rgb};
 
 mod custom;
+mod library;
 mod mode;
 pub use custom::*;
+pub use library::Themes;
 pub use mode::*;
 
 #[derive(Clone, Copy, Debug, PartialEq)]

@@ -125,7 +125,7 @@ extension Remote {
     /// to the front on the Mac too.
     public func switchTab(_ index: Int, pane: Int? = nil) {
         guard let w = window, let u = w.tab(index) else { return }
-        if pane == nil { send(.tab(window: w.no, index: index)) }
+        if pane == nil { send(.tab(window: w.no, index: index, tab: u.stable)) }
         go(pane == nil && level == .tab ? .tab : .pane, tab: u.index, pane: pane ?? u.focus)
     }
 
@@ -156,7 +156,7 @@ extension Remote {
 
     public func closeTab(_ index: Int) {
         guard let w = window else { return }
-        send(.closeTab(window: w.no, index: index))
+        send(.closeTab(window: w.no, index: index, tab: w.tab(index)?.stable))
     }
 
     public func newWindow() {

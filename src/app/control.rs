@@ -5,29 +5,26 @@ impl App {
     /// from the right, or in the system's app for what no viewer shows.
     /// The tab's viewer of the same kind shows it instead, if nothing in
     /// it is unsaved.
-    pub(super) fn open_link(&mut self, from: u64, url: String) {
+    pub(super) fn open_link(&mut self, from: PaneId, url: String) {
         let Some((kind, target)) = viewer::classify(&url).filter(|_| platform::VIEWERS) else {
             platform::open_url(&url);
             return;
         };
         let style = self.viewer_style();
         let mut leaves = Vec::new();
-        self.tabs[self.active].root.leaves(&mut leaves);
+        self.tabs[self.tabs.active()].root.leaves(&mut leaves);
         if let Some(viewer) = self.viewers.iter_mut().find(|v| v.kind == kind && !v.dirty && leaves.contains(&v.id)) {
-            platform::viewer_open(viewer.id, kind, &target, style);
+            platform::viewer_open(viewer.id.0, kind, &target, style);
             viewer.retarget(target);
             let id = viewer.id;
             self.set_focus(id);
             return;
         }
-        let id = self.next_id;
-        self.next_id += 1;
-        platform::viewer_open(id, kind, &target, style);
+        let id = self.tabs.new_viewer_id();
+        platform::viewer_open(id.0, kind, &target, style);
         self.viewers.push(Viewer::new(id, kind, target));
         crate::analytics::bump(crate::analytics::Counter::ViewerOpens);
-        let tab = &mut self.tabs[self.active];
-        tab.root.split(from, id, Axis::Row, false);
-        tab.zoomed = false;
+        self.tabs.split(from, id, Axis::Row, false);
         self.set_focus(id);
     }
     /// A browser with nothing in it yet, its address bar waiting: beside
@@ -39,30 +36,19 @@ impl App {
         }
         let from = self.focused_id().filter(|&id| id != SETTINGS);
         let style = self.viewer_style();
-        let id = self.next_id;
-        self.next_id += 1;
-        platform::viewer_open(id, viewer::Kind::Web, viewer::BLANK, style);
+        let id = self.tabs.new_viewer_id();
+        platform::viewer_open(id.0, viewer::Kind::Web, viewer::BLANK, style);
         self.viewers.push(Viewer::new(id, viewer::Kind::Web, viewer::BLANK.to_owned()));
         crate::analytics::bump(crate::analytics::Counter::ViewerOpens);
         match from {
             Some(from) if !new_tab => {
-                let tab = &mut self.tabs[self.active];
+                let tab = self.tabs.active_mut();
                 tab.root.split(from, id, Axis::Row, false);
                 tab.zoomed = false;
             }
             _ => {
-                self.open_tab(Tab {
-                    root: Node::Leaf(id),
-                    focus: id,
-                    zoomed: false,
-                    name: None,
-                    color: None,
-                    shown: None,
-                    slide: None,
-                    mark: None,
-                    marked_at: None,
-                    ai_title: AiTitle::default(),
-                });
+                let tab = self.tabs.tab(id);
+                self.open_tab(tab);
             }
         }
         self.set_focus(id);
@@ -85,7 +71,7 @@ impl App {
         // commands) the outline below doesn't.
         let mut screens = std::collections::HashMap::new();
         let mut lines = std::collections::HashMap::new();
-        for pane in self.panes.iter_mut().filter(|pane| remote::watching(no, pane.id)) {
+        for pane in self.panes.iter_mut().filter(|pane| remote::watching(no, pane.id.0)) {
             let prefix = format!("{no}:{}:", pane.id);
             screens.insert(pane.id, pane.remote_screen(&mut self.ctx, &prefix, &mut lines));
         }
@@ -94,7 +80,7 @@ impl App {
         // number per row. Settings keeps its number, though phones don't
         // see it: it has no terminal to drive.
         let rows = self.tab_rows();
-        let number = |row: (usize, Option<u64>)| rows.iter().position(|&r| r == row).map_or(0, |at| at + 1);
+        let number = |row: (usize, Option<PaneId>)| rows.iter().position(|&r| r == row).map_or(0, |at| at + 1);
         let shown: Vec<usize> = (0..self.tabs.len()).filter(|&index| self.tabs[index].focus != SETTINGS).collect();
         let tabs: Vec<String> = shown
             .into_iter()
@@ -120,7 +106,8 @@ impl App {
                     })
                     .collect();
                 format!(
-                    r#"{{"index":{index},"number":{first},"group":{group},"title":{},"color":{},"agent":{},"focus":{},"panes":[{}]}}"#,
+                    r#"{{"index":{index},"id":{},"number":{first},"group":{group},"title":{},"color":{},"agent":{},"focus":{},"panes":[{}]}}"#,
+                    tab.id.number(),
                     remote::quote(&self.tab_title(index)),
                     tab.color.map_or("null".to_owned(), |c| format!("\"#{:06x}\"", TAB_COLORS[c])),
                     agent_name(agents[index]),
@@ -162,7 +149,7 @@ impl App {
         let state = format!(
             r#"{{"no":{no},"title":{},"active":{},"theme":{palette},"shells":[{}],"tabs":[{}]}}"#,
             remote::quote(&self.title),
-            self.active,
+            self.tabs.active(),
             shells.join(","),
             tabs.join(",")
         );
@@ -170,10 +157,18 @@ impl App {
     }
     /// Carries out what a remote asked, as this window's own keyboard
     /// would have.
+    /// Where the tab a remote means is now, if it's still open.
+    fn remote_tab(&self, tab: remote::TabRef) -> Option<usize> {
+        match tab {
+            remote::TabRef::Id(number) => self.tabs.numbered(number),
+            remote::TabRef::Index(index) => (index < self.tabs.len()).then_some(index),
+        }
+    }
+
     pub(super) fn remote_command(&mut self, command: remote::Command) {
         self.dirty = true;
         // The pane's tab comes forward and the pane takes the keyboard.
-        let focus = |app: &mut App, id: u64| -> bool {
+        let focus = |app: &mut App, id: PaneId| -> bool {
             let Some(index) = app.tabs.iter().position(|tab| {
                 let mut leaves = Vec::new();
                 tab.root.leaves(&mut leaves);
@@ -181,7 +176,7 @@ impl App {
             }) else {
                 return false;
             };
-            if index != app.active {
+            if index != app.tabs.active() {
                 app.switch_tab(index);
             }
             if app.focused_id() != Some(id) {
@@ -190,17 +185,21 @@ impl App {
             true
         };
         match command {
-            remote::Command::Tab(index) => self.switch_tab(index),
+            remote::Command::Tab(tab) => {
+                if let Some(index) = self.remote_tab(tab) {
+                    self.switch_tab(index);
+                }
+            }
             remote::Command::Focus(id) => {
-                focus(self, id);
+                focus(self, PaneId(id));
             }
             remote::Command::Text(id, text) => {
-                if focus(self, id) {
+                if focus(self, PaneId(id)) {
                     self.ui_event(UiEvent::Text(text));
                 }
             }
             remote::Command::Key(id, key) => {
-                if focus(self, id) {
+                if focus(self, PaneId(id)) {
                     self.ui_event(UiEvent::Key(key));
                 }
             }
@@ -215,8 +214,8 @@ impl App {
                     self.ctx.shell = usual;
                 }
             }
-            remote::Command::CloseTab(index) => {
-                if index < self.tabs.len() {
+            remote::Command::CloseTab(tab) => {
+                if let Some(index) = self.remote_tab(tab) {
                     self.close_tab(index);
                 }
             }
@@ -252,16 +251,16 @@ impl App {
             divider: rgb(theme.divider),
             dim: rgb(theme.text_dim),
             faint: rgb(theme.text_faint),
-            font_size: self.ctx.text.cell.size * self.zoom,
+            font_size: self.ctx.text.cell.size * self.size.zoom,
             dark: luma < 0.5,
         }
     }
-    pub(super) fn viewer_event(&mut self, id: u64, event: platform::ViewerEvent) {
+    pub(super) fn viewer_event(&mut self, id: PaneId, event: platform::ViewerEvent) {
         use platform::ViewerEvent;
         let Some(viewer) = self.viewers.iter_mut().find(|v| v.id == id) else { return };
         match event {
             ViewerEvent::Focused => {
-                let here = self.tabs.get(self.active).is_some_and(|tab| tab.root.contains(id));
+                let here = self.tabs.get(self.tabs.active()).is_some_and(|tab| tab.root.contains(id));
                 if here && self.focused_id() != Some(id) {
                     self.set_focus(id);
                 }
@@ -276,17 +275,17 @@ impl App {
                 self.ctx.toast = Some((error, Instant::now() + Duration::from_secs(4)));
             }
             ViewerEvent::Close => self.close_pane(id),
-            ViewerEvent::Address(typed) => platform::viewer_go(id, &viewer::address(&typed)),
+            ViewerEvent::Address(typed) => platform::viewer_go(id.0, &viewer::address(&typed)),
         }
         self.dirty = true;
     }
     /// A pane someone is in from a phone: an outline in the accent color,
     /// and at its top right who it is, with their photo.
-    pub(super) fn draw_remote_marks(&mut self, visible: &[(u64, Rect)]) {
+    pub(super) fn draw_remote_marks(&mut self, visible: &[(PaneId, Rect)]) {
         let no = platform::window_no();
         let Self { scene, ctx, .. } = self;
         for &(id, rect) in visible {
-            let people = remote::in_control(no, id);
+            let people = remote::in_control(no, id.0);
             if !people.is_empty() {
                 draw_people(scene, &mut ctx.text, &ctx.theme, rect, &people);
             }
@@ -294,8 +293,8 @@ impl App {
     }
     /// Where each viewer's native view goes (hidden when its tab isn't
     /// showing). It slides itself in, header and all.
-    pub(super) fn draw_viewers(&mut self, visible: &[(u64, Rect)]) {
-        let zoom = self.zoom;
+    pub(super) fn draw_viewers(&mut self, visible: &[(PaneId, Rect)]) {
+        let zoom = self.size.zoom;
         let placed: Vec<_> = self
             .viewers
             .iter()
@@ -303,9 +302,9 @@ impl App {
                 Some(&(_, r)) => {
                     // What shows around it while it slides in.
                     self.scene.fill(r, self.ctx.theme.background);
-                    (viewer.id, [r.x * zoom, r.y * zoom, r.w * zoom, r.h * zoom], true)
+                    (viewer.id.0, [r.x * zoom, r.y * zoom, r.w * zoom, r.h * zoom], true)
                 }
-                None => (viewer.id, [0.0; 4], false),
+                None => (viewer.id.0, [0.0; 4], false),
             })
             .collect();
         if placed != self.viewers_placed {

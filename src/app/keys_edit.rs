@@ -9,16 +9,16 @@ impl App {
     /// A key while Settings ▸ Keys waits for one: it becomes the action's
     /// shortcut. False when nothing is waiting.
     pub(super) fn record_key(&mut self, key: &KeyEvent) -> bool {
-        let Some(action) = self.recording else { return false };
+        let Some(action) = self.recording_action() else { return false };
         self.dirty = true;
         let held = key.mods & (mods::COMMAND | mods::CONTROL | mods::OPTION | mods::SHIFT);
         match key.named {
             Some(Named::Escape) if held == 0 => {
-                self.recording = None;
+                self.modal = Modal::None;
                 return true;
             }
             Some(Named::Backspace | Named::Delete) if held == 0 => {
-                self.recording = None;
+                self.modal = Modal::None;
                 self.rebind(action, None);
                 return true;
             }
@@ -26,7 +26,7 @@ impl App {
         }
         match bindings::from_event(key) {
             Ok(combo) => {
-                self.recording = None;
+                self.modal = Modal::None;
                 self.rebind(action, Some(combo));
             }
             // Still waiting: the toast says what would do.
@@ -45,15 +45,15 @@ impl App {
         if !crate::store::write_atomic(&bindings::path(), text.as_bytes(), true) {
             self.ctx.show_toast("Couldn't save the keys file");
         }
-        self.bindings.refresh();
+        self.prefs.bindings.refresh();
         self.dirty = true;
     }
 
     /// `action` on `combo` alone (None: on no key), said in a toast when
     /// the key was another action's.
     pub(super) fn rebind(&mut self, action: &'static str, combo: Option<Combo>) {
-        self.bindings.refresh();
-        let taken = combo.and_then(|c| bindings::owner(&self.bindings.list, &c)).filter(|&other| other != action);
+        self.prefs.bindings.refresh();
+        let taken = combo.and_then(|c| bindings::owner(&self.prefs.bindings.list, &c)).filter(|&other| other != action);
         self.write_keys(&bindings::set(&App::keys_text(), action, combo));
         let name = bindings::label(action);
         match (combo, taken) {

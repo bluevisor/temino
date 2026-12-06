@@ -25,11 +25,13 @@ use crate::text::{Style, TextSystem, UI, UI_BOLD};
 use crate::theme::{Color, Theme, SURFACE_LIFT};
 use crate::ui::{self, GridView, Span};
 use crate::Msg;
+use crate::PaneId;
 
 mod attention;
 mod draw;
 mod mouse;
 mod server;
+mod track;
 mod typing;
 
 use draw::*;
@@ -116,7 +118,7 @@ pub struct Ctx {
     pub composing: bool,
     /// Desktop notifications programs asked for, by pane: title, body. The
     /// window shows those for panes you can't see.
-    pub notifications: Vec<(u64, Option<String>, String)>,
+    pub notifications: Vec<(PaneId, Option<String>, String)>,
 }
 
 impl Ctx {
@@ -181,81 +183,30 @@ struct Layout {
 }
 
 pub struct Pane {
-    pub id: u64,
+    /// What only drawing it and pointing at it need.
+    pub view: View,
+    pub id: PaneId,
+    /// Its name in what's saved between launches (its place in the tabs
+    /// file, its output, its history): the same for as long as the pane
+    /// keeps coming back, where `id` starts over at each launch.
+    pub key: u64,
     pub session: Session,
     editor: Editor,
     /// Commands run and requests asked in this pane: what its Up and Down
     /// recall, so one pane's history doesn't mix into another's.
     ran: History,
     asked_here: History,
-    completion: Option<Completion>,
-    /// The last completion hint worked out, keyed by cwd and editor text.
-    hint: Option<(String, Option<String>)>,
-    /// The history suggestion, by the folder, text and history it's for.
-    history_hint: Option<(String, Option<String>)>,
-    /// Where the pointer is over this pane, for underlining the link under it.
-    pointer: Option<(f32, f32)>,
-    /// A link pressed with a plain click: it opens if the button comes up
-    /// without a drag.
-    link_click: Option<String>,
     /// A link a plain click let go of, for the app to open in a viewer.
     pub clicked_link: Option<String>,
-    /// While dragging the scroll bar: where in the thumb it was grabbed.
-    bar_grab: Option<f32>,
     credits: Arc<Credits>,
     /// Where the pane sits in the window, in logical pixels.
     pub rect: Rect,
-    /// Whether the launch banner shows while there are no blocks.
-    welcome: bool,
-    /// Distance of the viewport's bottom above the content's bottom.
-    scroll: f32,
-    scroll_target: f32,
-    selected: Option<u64>,
-    selection: Option<Selection>,
-    dragging: bool,
-    /// A press in the command input is dragging its selection.
-    editor_dragging: bool,
-    layout: Layout,
     pub bell: Option<Instant>,
     reflow_at: Option<Instant>,
-    /// Content height of the previous frame, to keep a scrolled-up view
-    /// still while output grows below it.
-    content_height: f32,
-    /// Fractions of a wheel line not yet sent to a full-screen program.
-    wheel_rest: f32,
-    /// A command to run once the shell is at its prompt, then its block.
-    queued: Option<String>,
-    queued_block: Option<u64>,
-    /// When the prompt will have been quiet long enough for `queued`.
-    settle_at: Option<Instant>,
-    /// What the running program last titled itself, whether it asked for
-    /// you (a notification or bell) and when, and whether it reports
-    /// progress: the clues to an agent's state.
-    program_title: String,
-    notified_at: Option<Instant>,
-    progress: bool,
-    /// What the agent's own hooks last said (`temino hook`), and when
-    /// Escape or Control+C last went to the running program.
-    hooked: Option<agent::Hooked>,
-    interrupted_at: Option<Instant>,
-    /// The agent's state as last read, the bottom of its screen as last
-    /// read and when, and whether it finished a turn you haven't seen.
-    agent_was: Option<AgentState>,
-    /// The block an agent was last seen running in: it stays an agent
-    /// whatever it titles itself next.
-    agent_block: Option<u64>,
-    /// Which agent that is, once known: Claude Code run under an alias is
-    /// only named by its resting `✳` title, which its spinner replaces
-    /// while it works.
-    agent_program: Option<&'static str>,
-    screen: Option<(Instant, Option<AgentState>)>,
-    pub agent_unseen: bool,
-    /// Whether the agent's header is extended to show what it only has room
-    /// to hint at: the whole prompt, the subagents' tasks, the queue.
-    pub header_open: bool,
-    /// How far the opened header reaches below its bar, pushing the
-    /// terminal down by as much.
-    pub header_reach: f32,
+    /// A command to run as if typed once the shell is at its prompt.
+    queued: Queued,
+    /// What it knows of the coding agent running here, if one is.
+    track: track::AgentTrack,
     /// The agent's state this frame, read once by the window.
     pub agent_now: Option<AgentState>,
     /// Since when the agent has been waiting on you or done unseen, and which.
@@ -266,13 +217,6 @@ pub struct Pane {
     server: Option<server::ServerScan>,
     /// Claude Code's own account of the agent, read in the background.
     watcher: Option<agent::Watcher>,
-    /// What's been typed to the agent since the last Enter, and the last
-    /// line sent: its prompt, for agents with no records we can read.
-    typed: String,
-    typed_prompt: Option<String>,
-    /// When the agent's current turn began, and how long the last one took.
-    turn: Option<Instant>,
-    last_turn: Option<Duration>,
     /// When focus last left the pane (or the window), and the recap shown
     /// on coming back to it after a while.
     left_at: Option<Instant>,
@@ -289,6 +233,71 @@ pub struct Pane {
     /// it was last asked for (folder and last command), and when.
     pub git_changes: Option<(String, usize)>,
     git_asked: Option<(String, Option<u64>, Instant)>,
+}
+
+/// A command run as if typed, from waiting for the shell's prompt to the
+/// block it ran in.
+#[derive(Default)]
+enum Queued {
+    #[default]
+    Nothing,
+    /// The shell isn't at its prompt yet.
+    Waiting(String),
+    /// At its prompt: it goes once the prompt has been still until then.
+    Settling(String, Instant),
+    /// Sent, and ran in this block: what its exit status was is wanted.
+    Sent(u64),
+}
+
+impl Queued {
+    fn settles_at(&self) -> Option<Instant> {
+        match self {
+            Queued::Settling(_, at) => Some(*at),
+            _ => None,
+        }
+    }
+}
+
+/// A pane's view state: where it is scrolled, what is selected, what
+/// the last frame laid out, and the bars over it. None of it is what the
+/// shell or the agent did; all of it can go and the pane is the same.
+#[derive(Default)]
+pub struct View {
+    /// The Tab completion menu, while it's open.
+    completion: Option<Completion>,
+    /// The last completion hint worked out, keyed by cwd and editor text.
+    hint: Option<(String, Option<String>)>,
+    /// The history suggestion, by the folder, text and history it's for.
+    history_hint: Option<(String, Option<String>)>,
+    /// Where the pointer is over this pane, for underlining the link under it.
+    pointer: Option<(f32, f32)>,
+    /// A link pressed with a plain click: it opens if the button comes up
+    /// without a drag.
+    link_click: Option<String>,
+    /// While dragging the scroll bar: where in the thumb it was grabbed.
+    bar_grab: Option<f32>,
+    /// Whether the launch banner shows while there are no blocks.
+    welcome: bool,
+    /// Distance of the viewport's bottom above the content's bottom.
+    scroll: f32,
+    scroll_target: f32,
+    selected: Option<u64>,
+    selection: Option<Selection>,
+    dragging: bool,
+    /// A press in the command input is dragging its selection.
+    editor_dragging: bool,
+    layout: Layout,
+    /// Content height of the previous frame, to keep a scrolled-up view
+    /// still while output grows below it.
+    content_height: f32,
+    /// Fractions of a wheel line not yet sent to a full-screen program.
+    wheel_rest: f32,
+    /// Whether the agent's header is extended to show what it only has room
+    /// to hint at: the whole prompt, the subagents' tasks, the queue.
+    pub header_open: bool,
+    /// How far the opened header reaches below its bar, pushing the
+    /// terminal down by as much.
+    pub header_reach: f32,
     /// Command+F: the search bar and its matches, and the last query.
     find: Option<Find>,
     last_query: String,
@@ -343,7 +352,7 @@ pub struct AgentInfo {
 }
 
 impl Pane {
-    pub fn new(id: u64, ctx: &mut Ctx, rect: Rect, cwd: Option<String>, welcome: bool) -> Result<Pane, String> {
+    pub fn new(id: PaneId, ctx: &mut Ctx, rect: Rect, cwd: Option<String>, welcome: bool) -> Result<Pane, String> {
         let mut session = Session::new(grid_size(rect, &ctx.text));
         if let Some(cwd) = cwd.filter(|dir| std::path::Path::new(dir).is_dir()) {
             session.branch = crate::session::git_branch(&cwd);
@@ -356,44 +365,17 @@ impl Pane {
             .map_err(|e| format!("starting the shell: {e}"))?;
         Ok(Pane {
             id,
+            key: crate::store::random_key(),
             session,
             editor: Editor::new(),
-            completion: None,
-            hint: None,
-            history_hint: None,
-            pointer: None,
-            link_click: None,
             clicked_link: None,
-            bar_grab: None,
             credits,
+            view: View { welcome, ..View::default() },
             rect,
-            welcome,
-            scroll: 0.0,
-            scroll_target: 0.0,
-            selected: None,
-            selection: None,
-            dragging: false,
-            editor_dragging: false,
-            layout: Layout::default(),
             bell: None,
             reflow_at: None,
-            content_height: 0.0,
-            wheel_rest: 0.0,
-            queued: None,
-            queued_block: None,
-            settle_at: None,
-            program_title: String::new(),
-            notified_at: None,
-            progress: false,
-            hooked: None,
-            interrupted_at: None,
-            agent_was: None,
-            agent_block: None,
-            agent_program: None,
-            screen: None,
-            agent_unseen: false,
-            header_open: false,
-            header_reach: 0.0,
+            queued: Queued::Nothing,
+            track: track::AgentTrack::default(),
             program_now: None,
             server: None,
             agent_now: None,
@@ -403,17 +385,11 @@ impl Pane {
             ran: History::local(),
             asked_here: History::local(),
             watcher: None,
-            typed: String::new(),
-            typed_prompt: None,
-            turn: None,
-            last_turn: None,
             left_at: None,
             recap: None,
             ai: false,
             asking: None,
             chat: Vec::new(),
-            find: None,
-            last_query: String::new(),
         })
     }
 
@@ -426,23 +402,30 @@ impl Pane {
         // A new shell can draw its prompt again (a resize as the window
         // lays out): a line sent before that closes its block at once and
         // runs in another. Wait until the prompt has been still a moment.
-        let waiting = self.queued.is_some() && self.session.phase == Phase::Ready;
-        self.settle_at = waiting.then(|| Instant::now() + PROMPT_SETTLE);
+        let ready = self.session.phase == Phase::Ready;
+        self.queued = match std::mem::take(&mut self.queued) {
+            Queued::Waiting(command) | Queued::Settling(command, _) if ready => {
+                Queued::Settling(command, Instant::now() + PROMPT_SETTLE)
+            }
+            Queued::Waiting(command) | Queued::Settling(command, _) => Queued::Waiting(command),
+            other => other,
+        };
     }
 
     /// The queued command runs once the prompt has settled; true when it
     /// did.
     fn release_queued(&mut self, now: Instant) -> bool {
-        if self.settle_at.is_none_or(|at| now < at) {
+        let Queued::Settling(_, at) = self.queued else { return false };
+        if now < at {
             return false;
         }
-        self.settle_at = None;
+        let Queued::Settling(command, _) = std::mem::take(&mut self.queued) else { return false };
         if self.session.phase != Phase::Ready {
+            self.queued = Queued::Waiting(command);
             return false;
         }
-        let Some(command) = self.queued.take() else { return false };
         self.session.submit(&command);
-        self.queued_block = self.session.blocks.last().map(|block| block.id);
+        self.queued = self.session.blocks.last().map_or(Queued::Nothing, |block| Queued::Sent(block.id));
         self.pin_to_bottom();
         true
     }
@@ -455,30 +438,34 @@ impl Pane {
         let claude = self.session.foreground_group().and_then(agent::claude_session_id);
         let program = match claude {
             Some(_) => Some("claude"),
-            None => agent::agent_program(&block.command).or_else(|| agent::title_program(&self.program_title)),
+            None => agent::agent_program(&block.command).or_else(|| agent::title_program(&self.track.title)),
         };
         crate::resume::line(&block.command, program, claude.as_deref())
     }
 
-    /// Runs `command` as if typed, as soon as the shell is at its prompt.
     /// The listed program running here that gets a header, and since when.
     pub fn header_program(&self) -> Option<(String, Instant)> {
         let block = self.session.active().filter(|block| block.kind == BlockKind::Command)?;
         agent::header_program(&block.command).map(|name| (name.to_owned(), block.started))
     }
 
+    /// Runs `command` as if typed, as soon as the shell is at its prompt.
     pub fn run_when_ready(&mut self, command: String) {
-        self.queued = Some(command);
+        self.queued = match std::mem::take(&mut self.queued) {
+            // The prompt's wait carries on for the new command.
+            Queued::Settling(_, at) => Queued::Settling(command, at),
+            _ => Queued::Waiting(command),
+        };
     }
 
     /// The exit status of the `run_when_ready` command, once it finished.
     pub fn take_queued_exit(&mut self) -> Option<i32> {
-        let id = self.queued_block?;
+        let Queued::Sent(id) = self.queued else { return None };
         let block = self.session.blocks.iter().find(|block| block.id == id);
         if block.is_some_and(|block| block.running()) {
             return None;
         }
-        self.queued_block = None;
+        self.queued = Queued::Nothing;
         // Cleared away before we looked: its status is gone.
         Some(block.map_or(-1, |block| block.exit.unwrap_or(0)))
     }
@@ -491,7 +478,7 @@ impl Pane {
                         block.command = title.clone();
                     }
                 }
-                self.program_title = title;
+                self.track.title = title;
             }
             Notice::Clipboard(text) => {
                 platform::clipboard_set(&text);
@@ -499,25 +486,19 @@ impl Pane {
             }
             Notice::Bell => {
                 self.bell = Some(Instant::now());
-                self.notified_at = self.bell;
+                self.track.notified_at = self.bell;
             }
             Notice::Notify(title, body) => {
-                self.notified_at = Some(Instant::now());
+                self.track.notified_at = Some(Instant::now());
                 ctx.notifications.push((self.id, title, body));
             }
-            Notice::Progress(busy) => self.progress = busy,
+            Notice::Progress(busy) => self.track.progress = busy,
             Notice::Clear => {
-                self.forget_program();
+                self.track.forget_program();
                 self.clear_blocks();
             }
-            Notice::Finished => self.forget_program(),
+            Notice::Finished => self.track.forget_program(),
         }
-    }
-
-    fn forget_program(&mut self) {
-        self.program_title.clear();
-        self.notified_at = None;
-        self.progress = false;
     }
 
     /// Advances animations; true when the pane needs a new frame.
@@ -542,11 +523,11 @@ impl Pane {
             self.bell = None;
             dirty = true;
         }
-        if (self.scroll - self.scroll_target).abs() > 0.5 {
-            self.scroll += (self.scroll_target - self.scroll) * 0.35;
+        if (self.view.scroll - self.view.scroll_target).abs() > 0.5 {
+            self.view.scroll += (self.view.scroll_target - self.view.scroll) * 0.35;
             dirty = true;
-        } else if self.scroll != self.scroll_target {
-            self.scroll = self.scroll_target;
+        } else if self.view.scroll != self.view.scroll_target {
+            self.view.scroll = self.view.scroll_target;
             dirty = true;
         }
         dirty
@@ -573,7 +554,7 @@ impl Pane {
     }
 
     pub fn next_wakeup(&self) -> Option<Instant> {
-        let mut times = vec![self.session.deadline(), self.reflow_at, self.settle_at];
+        let mut times = vec![self.session.deadline(), self.reflow_at, self.queued.settles_at()];
         times.push(self.bell.map(|at| at + Duration::from_millis(200)));
         if self.asking.is_some() {
             times.push(Some(Instant::now() + Duration::from_millis(100)));
@@ -586,7 +567,7 @@ impl Pane {
                 Some(_) => until,
             });
         }
-        if (self.scroll - self.scroll_target).abs() > 0.0 {
+        if (self.view.scroll - self.view.scroll_target).abs() > 0.0 {
             times.push(Some(Instant::now() + Duration::from_millis(16)));
         }
         times.into_iter().flatten().min()
@@ -636,6 +617,12 @@ impl Pane {
         self.asked_here.save_to(&format!("{path}.ai"));
     }
 
+    /// What Up recalls here, oldest first.
+    #[cfg(test)]
+    pub fn ran(&mut self) -> &mut History {
+        &mut self.ran
+    }
+
     /// Reads what `save_history` wrote. With no file yet (saved by a build
     /// that kept one history for every pane), the commands of the pane's
     /// restored blocks stand in.
@@ -681,15 +668,15 @@ impl Pane {
     }
 
     fn pin_to_bottom(&mut self) {
-        self.scroll_target = 0.0;
+        self.view.scroll_target = 0.0;
     }
 
     fn max_scroll(&self) -> f32 {
-        (self.layout.content_height - self.layout.list.h).max(0.0)
+        (self.view.layout.content_height - self.view.layout.list.h).max(0.0)
     }
 
     fn scroll_by(&mut self, delta: f32) {
-        self.scroll_target = (self.scroll_target + delta).clamp(0.0, self.max_scroll());
+        self.view.scroll_target = (self.view.scroll_target + delta).clamp(0.0, self.max_scroll());
     }
 
     // ---- keys ---------------------------------------------------------

@@ -11,7 +11,7 @@ pub use crate::platform::ViewerKind as Kind;
 const MAX_TEXT: u64 = 16 << 20;
 
 pub struct Viewer {
-    pub id: u64,
+    pub id: crate::PaneId,
     pub kind: Kind,
     /// The file's path, or the page's address as last navigated.
     pub target: String,
@@ -22,7 +22,7 @@ pub struct Viewer {
 }
 
 impl Viewer {
-    pub fn new(id: u64, kind: Kind, target: String) -> Viewer {
+    pub fn new(id: crate::PaneId, kind: Kind, target: String) -> Viewer {
         let title = title_of(&target);
         Viewer { id, kind, target, title, dirty: false, close_armed: false }
     }
@@ -169,8 +169,8 @@ mod tests {
 
     #[test]
     fn a_blank_page_has_a_name() {
-        assert_eq!(Viewer::new(1, Kind::Web, BLANK.into()).title, "New Page");
-        assert_eq!(Viewer::new(1, Kind::Web, "https://example.com/x".into()).title, "example.com");
+        assert_eq!(Viewer::new(crate::PaneId(1), Kind::Web, BLANK.into()).title, "New Page");
+        assert_eq!(Viewer::new(crate::PaneId(1), Kind::Web, "https://example.com/x".into()).title, "example.com");
     }
 
     #[test]

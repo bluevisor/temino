@@ -44,7 +44,7 @@ impl Pane {
                 (_, Some('g')) => {
                     // Find Next with the bar closed: the last search again.
                     self.open_find();
-                    if let Some(find) = self.find.as_mut() {
+                    if let Some(find) = self.view.find.as_mut() {
                         find.selected = false;
                     }
                     true
@@ -69,7 +69,7 @@ impl Pane {
             let alt = block.alt_screen();
             let mode = *block.term.mode();
             if !alt && key.shift() && matches!(named, Some(Named::PageUp | Named::PageDown)) {
-                let page = self.layout.list.h * 0.8;
+                let page = self.view.layout.list.h * 0.8;
                 self.scroll_by(if named == Some(Named::PageUp) { page } else { -page });
                 return;
             }
@@ -77,7 +77,7 @@ impl Pane {
             if !bytes.is_empty() {
                 self.track_typing(&String::from_utf8_lossy(&bytes));
                 self.session.write(&bytes);
-                self.selection = None;
+                self.view.selection = None;
                 self.pin_to_bottom();
             }
             return;
@@ -99,10 +99,10 @@ impl Pane {
     }
     /// Command+F: the search bar, or its query selected if it's open.
     pub fn open_find(&mut self) {
-        match &mut self.find {
+        match &mut self.view.find {
             Some(find) => find.selected = !find.query.is_empty(),
             None => {
-                self.find = Some(Find::new(self.last_query.clone()));
+                self.view.find = Some(Find::new(self.view.last_query.clone()));
                 crate::analytics::bump(crate::analytics::Counter::FindUses);
             }
         }
@@ -111,7 +111,7 @@ impl Pane {
     pub fn find_test(&mut self, query: &str) {
         let mut find = Find::new(query.to_owned());
         find.selected = false;
-        self.find = Some(find);
+        self.view.find = Some(find);
     }
     /// TEMINO_ASK_TEST: `request` asked in AI mode, for screenshots.
     pub fn ask_test(&mut self, ctx: &mut Ctx, request: &str) {
@@ -120,13 +120,13 @@ impl Pane {
         self.ask(ctx);
     }
     pub fn close_find(&mut self) {
-        if let Some(find) = self.find.take() {
-            self.last_query = find.query;
+        if let Some(find) = self.view.find.take() {
+            self.view.last_query = find.query;
         }
     }
     /// A key while the search bar is open; false lets it through.
     pub(super) fn find_key(&mut self, key: &KeyEvent, named: Option<Named>) -> bool {
-        let Some(find) = self.find.as_mut() else { return false };
+        let Some(find) = self.view.find.as_mut() else { return false };
         if key.cmd() && !key.ctrl() {
             match key.base_char() {
                 Some('g') => find.step(!key.shift()),
@@ -178,7 +178,7 @@ impl Pane {
     }
     /// The search bar, over the pane's top-right corner.
     pub(super) fn draw_find(&mut self, scene: &mut Scene, ctx: &mut Ctx) {
-        let Some(find) = &self.find else { return };
+        let Some(find) = &self.view.find else { return };
         let Ctx { text, theme, .. } = ctx;
         let font = 12.5;
         let width = (self.rect.w - 16.0).min(340.0);
@@ -219,27 +219,28 @@ impl Pane {
         if let Err(error) = self.session.start(self.id, &ctx.shell, ctx.sender.clone(), self.credits.clone()) {
             ctx.show_toast(&format!("Couldn't start the shell: {error}"));
         }
-        self.selection = None;
-        self.selected = None;
+        self.view.selection = None;
+        self.view.selected = None;
     }
     pub(super) fn editor_key(&mut self, ctx: &mut Ctx, key: KeyEvent, named: Option<Named>) {
         let shift = key.shift();
-        if self.completion.is_some() {
+        if self.view.completion.is_some() {
             match named {
                 Some(Named::Up) => return self.move_menu(-1),
                 Some(Named::Down) => return self.move_menu(1),
                 Some(Named::Tab) => return self.move_menu(if shift { -1 } else { 1 }),
                 Some(Named::Enter) => return self.accept_completion(),
                 Some(Named::Escape) => {
-                    self.completion = None;
+                    self.view.completion = None;
                     return;
                 }
-                Some(Named::Left | Named::Right | Named::Home | Named::End) => self.completion = None,
+                Some(Named::Left | Named::Right | Named::Home | Named::End) => self.view.completion = None,
                 _ => {}
             }
         }
         // Which menu was open before this key, so typing can refilter it.
-        let open_menu = self.completion.as_ref().and_then(|c| c.candidates.first()).map(|f| f.kind == Kind::History);
+        let open_menu =
+            self.view.completion.as_ref().and_then(|c| c.candidates.first()).map(|f| f.kind == Kind::History);
         let suggestion = self.suggestion(ctx);
         let word = key.ctrl() || key.word_mod();
         let line = key.line_mod();
@@ -299,7 +300,7 @@ impl Pane {
             // (see `tab_over_suggestion`).
             Some(Named::Tab) if self.editor.text.is_empty() && self.session.phase == Phase::Ready => {
                 self.ai = !self.ai;
-                self.hint = None;
+                self.view.hint = None;
                 self.editor.stop_browsing();
             }
             Some(Named::Tab) if self.ai => {}
@@ -312,12 +313,12 @@ impl Pane {
                 self.editor.stop_browsing();
             }
             Some(Named::Escape) => {
-                self.selected = None;
-                self.selection = None;
+                self.view.selected = None;
+                self.view.selection = None;
                 self.editor.anchor = None;
             }
-            Some(Named::PageUp) => self.scroll_by(self.layout.list.h * 0.8),
-            Some(Named::PageDown) => self.scroll_by(-self.layout.list.h * 0.8),
+            Some(Named::PageUp) => self.scroll_by(self.view.layout.list.h * 0.8),
+            Some(Named::PageDown) => self.scroll_by(-self.view.layout.list.h * 0.8),
             Some(Named::Insert | Named::F(_)) => {}
             None => {
                 if key.ctrl() {
@@ -327,7 +328,7 @@ impl Pane {
                                 self.session.interrupt();
                             }
                             self.editor.clear();
-                            self.completion = None;
+                            self.view.completion = None;
                         }
                         Some('a') => self.editor.home(shift),
                         Some('e') => match suggestion {
@@ -357,19 +358,19 @@ impl Pane {
                 } else if let Ok(text) = std::str::from_utf8(&key.bytes) {
                     if !text.is_empty() && !text.chars().any(char::is_control) {
                         self.editor.insert(text);
-                        self.selected = None;
+                        self.view.selected = None;
                     }
                 }
             }
         }
         // Keep an open menu in step with what was typed.
         let edited = matches!(named, None | Some(Named::Backspace | Named::Delete)) && !key.ctrl();
-        if let (Some(history), true) = (open_menu, edited && self.completion.is_some()) {
+        if let (Some(history), true) = (open_menu, edited && self.view.completion.is_some()) {
             if history {
                 self.open_history_menu(ctx);
             } else {
                 ctx.commands.use_path(self.session.path.as_deref());
-                self.completion =
+                self.view.completion =
                     complete::complete(&self.editor.text, self.editor.cursor, &self.session.cwd, &mut ctx.commands)
                         .filter(|c| c.candidates.len() > 1);
             }
@@ -394,14 +395,14 @@ impl Pane {
             return None;
         }
         let key = format!("{}\0{text}", self.session.cwd);
-        if let Some((cached, hint)) = &self.hint {
+        if let Some((cached, hint)) = &self.view.hint {
             if *cached == key {
                 return hint.clone();
             }
         }
         ctx.commands.use_path(self.session.path.as_deref());
         let hint = complete::hint(text, &self.session.cwd, &mut ctx.commands);
-        self.hint = Some((key, hint.clone()));
+        self.view.hint = Some((key, hint.clone()));
         hint
     }
     /// The rest of the newest fitting history entry (see `suggestion`).
@@ -416,7 +417,7 @@ impl Pane {
             ctx.history.entries.len(),
             ctx.history.entries.last().map_or("", String::as_str)
         );
-        if let Some((cached, rest)) = &self.history_hint {
+        if let Some((cached, rest)) = &self.view.history_hint {
             if *cached == key {
                 return rest.clone();
             }
@@ -424,19 +425,19 @@ impl Pane {
         let (cwd, typed) = (&self.session.cwd, self.editor.text.len());
         let rest =
             self.editor.suggestion(&ctx.history, |entry| complete::paths_exist(entry, typed, cwd)).map(str::to_owned);
-        self.history_hint = Some((key, rest.clone()));
+        self.view.history_hint = Some((key, rest.clone()));
         rest
     }
     pub(super) fn submit(&mut self, ctx: &mut Ctx) {
         let command = self.editor.text.trim_end().to_owned();
-        self.completion = None;
+        self.view.completion = None;
         if command.trim().is_empty() {
             return;
         }
         ctx.history.push(&command);
         self.ran.push(&command);
-        self.hint = None;
-        self.history_hint = None;
+        self.view.hint = None;
+        self.view.history_hint = None;
         self.editor.take();
         match self.shell_swap(&command) {
             Some((name, line)) => {
@@ -445,8 +446,8 @@ impl Pane {
             }
             None => self.session.submit(&command),
         }
-        self.selected = None;
-        self.selection = None;
+        self.view.selected = None;
+        self.view.selection = None;
         self.pin_to_bottom();
     }
     /// Typing just a shell's name (`fish`, or `exec fish`) at the prompt
@@ -470,7 +471,7 @@ impl Pane {
     /// AI mode's Enter: the request goes to the model in a block of its own.
     pub(super) fn ask(&mut self, ctx: &mut Ctx) {
         let request = self.editor.text.trim().to_owned();
-        self.completion = None;
+        self.view.completion = None;
         if request.is_empty() || self.asking.is_some() {
             return;
         }
@@ -479,8 +480,8 @@ impl Pane {
         self.editor.take();
         let id = self.session.ask(&request);
         crate::analytics::bump(crate::analytics::Counter::AiQueries);
-        self.selected = None;
-        self.selection = None;
+        self.view.selected = None;
+        self.view.selection = None;
         self.pin_to_bottom();
         if !llm::enabled() {
             self.session.answer(id, "AI mode needs a model server: set llm_url in the settings file.", false);
@@ -537,7 +538,7 @@ impl Pane {
                 if placed {
                     self.editor.insert(&command);
                     self.ai = false;
-                    self.hint = None;
+                    self.view.hint = None;
                 }
             }
             Ok(Reply::Answer(answer)) if !answer.is_empty() => self.session.answer(id, &answer, true),
@@ -584,7 +585,7 @@ impl Pane {
             self.replace_word(completion.start, completion.end, &prefix);
             completion.end = completion.start + prefix.len();
         }
-        self.completion = Some(completion);
+        self.view.completion = Some(completion);
     }
     pub(super) fn open_history_menu(&mut self, ctx: &Ctx) {
         let query = self.editor.text.to_lowercase();
@@ -602,7 +603,7 @@ impl Pane {
                 kind: Kind::History,
             })
             .collect();
-        self.completion = (!candidates.is_empty()).then_some(Completion {
+        self.view.completion = (!candidates.is_empty()).then_some(Completion {
             start: 0,
             end: self.editor.text.len(),
             candidates,
@@ -615,13 +616,13 @@ impl Pane {
         self.editor.insert(with);
     }
     pub(super) fn move_menu(&mut self, delta: i32) {
-        if let Some(completion) = &mut self.completion {
+        if let Some(completion) = &mut self.view.completion {
             let n = completion.candidates.len() as i32;
             completion.selected = ((completion.selected as i32 + delta).rem_euclid(n)) as usize;
         }
     }
     pub(super) fn accept_completion(&mut self) {
-        if let Some(completion) = self.completion.take() {
+        if let Some(completion) = self.view.completion.take() {
             let candidate = &completion.candidates[completion.selected];
             if candidate.kind == Kind::History {
                 self.editor.set(&candidate.replacement);
@@ -635,10 +636,10 @@ impl Pane {
         self.session.clear();
         // A clean pane starts a new conversation.
         self.chat.clear();
-        self.selected = None;
-        self.selection = None;
-        self.scroll = 0.0;
-        self.scroll_target = 0.0;
-        self.welcome = false;
+        self.view.selected = None;
+        self.view.selection = None;
+        self.view.scroll = 0.0;
+        self.view.scroll_target = 0.0;
+        self.view.welcome = false;
     }
 }

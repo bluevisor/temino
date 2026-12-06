@@ -1,0 +1,568 @@
+//! The whole window, run with no GPU: real panes with real shells, the
+//! same event handlers and the same frames laid out, nothing on screen.
+//! What a press, a drag or a shell exiting does to the window is checked
+//! here, where before it took a hand on the mouse.
+//!
+//! Settings, tabs and history go to the test run's own folder (see
+//! `settings_dir`), and these windows are never the one that keeps the
+//! tabs, so nothing is saved, checked for updates or sent anywhere.
+
+use super::persist::{key_name, pane_history_dir, resume_path, sessions_dir, tabs_path};
+use super::timers::Timer;
+use super::*;
+use std::sync::mpsc;
+
+/// A window with no picture. Its shells are hung up when it goes.
+struct Window {
+    app: App,
+    /// Kept so the panes' reader threads have somewhere to send.
+    _events: Receiver<Msg>,
+}
+
+impl std::ops::Deref for Window {
+    type Target = App;
+    fn deref(&self) -> &App {
+        &self.app
+    }
+}
+
+impl std::ops::DerefMut for Window {
+    fn deref_mut(&mut self) -> &mut App {
+        &mut self.app
+    }
+}
+
+impl Drop for Window {
+    fn drop(&mut self) {
+        for pane in &mut self.app.panes {
+            pane.hangup();
+        }
+    }
+}
+
+/// A window of `tabs` tabs, one shell pane each, the last one current.
+fn window(tabs: usize) -> Window {
+    window_of("/bin/sh", tabs)
+}
+
+/// The same, its panes running `shell`.
+fn window_of(shell: &str, tabs: usize) -> Window {
+    let (sender, events) = mpsc::channel();
+    let app = App::build(None, shell.to_owned(), sender, 980, 640, Start::Fresh(None)).expect("a window");
+    let mut window = Window { app, _events: events };
+    for _ in 1..tabs {
+        window.new_tab().expect("a tab");
+    }
+    window.render();
+    window
+}
+
+impl Window {
+    fn ui(&mut self, event: UiEvent) {
+        self.app.handle(Msg::Ui(event));
+    }
+
+    /// The pane ids of each tab, in order: `[[1], [2, 4], [3]]`.
+    fn shape(&self) -> Vec<Vec<u64>> {
+        self.tabs
+            .iter()
+            .map(|tab| {
+                let mut leaves = Vec::new();
+                tab.root.leaves(&mut leaves);
+                leaves.into_iter().map(|id| id.0).collect()
+            })
+            .collect()
+    }
+
+    /// The middle of tab `id`'s row in the tab list, as last drawn.
+    fn row(&self, id: TabId) -> (f32, f32) {
+        let (rect, _) = self.view.hits.tab_hits.iter().find(|(_, tab)| *tab == id).expect("the tab's row");
+        (rect.x + rect.w / 2.0, rect.y + rect.h / 2.0)
+    }
+
+    fn press(&mut self, (x, y): (f32, f32), buttons: i32) {
+        self.ui(UiEvent::MouseDown { x, y, buttons, clicks: 1, mods: 0 });
+    }
+
+    fn drag_to(&mut self, (x, y): (f32, f32)) {
+        self.ui(UiEvent::MouseMoved { x, y, buttons: buttons::PRIMARY });
+    }
+}
+
+#[test]
+fn a_window_opens_draws_and_takes_new_tabs_with_no_gpu() {
+    let mut window = window(1);
+    assert_eq!(window.shape(), [[1]]);
+    assert_eq!(window.focused_id(), Some(PaneId(1)));
+    window.new_tab().unwrap();
+    window.render();
+    assert_eq!(window.shape(), [[1], [2]]);
+    assert_eq!(window.tabs.active(), 1);
+    // Both tabs have a row to click.
+    assert_eq!(window.view.hits.tab_hits.len(), 2);
+}
+
+/// #189: a press held on the last tab while another tab's shell exits,
+/// then a drag. The held place pointed past the end of the list and the
+/// window went down.
+#[test]
+fn a_tab_dragged_after_another_closed_under_the_press_moves_and_nothing_crashes() {
+    let mut window = window(3);
+    let (first, held) = (window.tabs[0].id, window.tabs[2].id);
+    let (top, bottom) = (window.row(first), window.row(held));
+    window.press(bottom, buttons::PRIMARY);
+    assert!(matches!(window.pointer, Pointer::Tab { tab, .. } if tab == held));
+    // The first tab's shell exits while the button is down.
+    window.handle(Msg::ShellExited(PaneId(1), 0));
+    assert_eq!(window.shape(), [[2], [3]]);
+    // Dragged before the next frame, over rows that are last frame's: the
+    // top one is the closed tab's, and nothing moves.
+    window.drag_to(top);
+    assert_eq!(window.shape(), [[2], [3]]);
+    // And after it: the held tab goes where it's dragged.
+    window.render();
+    let top = window.row(window.tabs[0].id);
+    window.drag_to(top);
+    assert_eq!(window.shape(), [[3], [2]]);
+    assert_eq!(window.tabs.index_of(held), Some(0));
+    assert_eq!(window.tabs.active(), 0);
+    window.ui(UiEvent::MouseUp { x: top.0, y: top.1 });
+    assert!(matches!(window.pointer, Pointer::Idle));
+}
+
+#[test]
+fn a_tab_that_closed_under_the_press_is_let_go_of() {
+    let mut window = window(3);
+    let (first, held) = (window.tabs[0].id, window.tabs[2].id);
+    let (top, bottom) = (window.row(first), window.row(held));
+    window.press(bottom, buttons::PRIMARY);
+    window.handle(Msg::ShellExited(PaneId(3), 0));
+    assert_eq!(window.shape(), [[1], [2]]);
+    window.drag_to(top);
+    assert!(matches!(window.pointer, Pointer::Idle));
+    assert_eq!(window.shape(), [[1], [2]]);
+}
+
+/// A click that lands between a tab closing and the next frame is tested
+/// against rows drawn before: the closed tab's row closes nothing.
+#[test]
+fn a_middle_click_on_a_row_whose_tab_just_closed_closes_nothing() {
+    let mut window = window(3);
+    let last = window.row(window.tabs[2].id);
+    window.handle(Msg::ShellExited(PaneId(3), 0));
+    window.press(last, buttons::TERTIARY);
+    assert_eq!(window.shape(), [[1], [2]]);
+    // On a row whose tab is still there, it closes that tab.
+    let first = window.row(window.tabs[0].id);
+    window.press(first, buttons::TERTIARY);
+    assert_eq!(window.shape(), [[2]]);
+}
+
+#[test]
+fn a_right_click_opens_the_tabs_menu_and_its_close_closes_that_tab() {
+    let mut window = window(3);
+    let middle = window.tabs[1].id;
+    let at = window.row(middle);
+    window.press(at, buttons::SECONDARY);
+    assert!(window.open_menu().is_some_and(|menu| menu.tab == middle && menu.kind == MenuKind::Tab));
+    // Another tab opens under the open menu: the menu is still its tab's.
+    window.new_tab().unwrap();
+    assert_eq!(window.tabs.index_of(middle), Some(1));
+    window.menu_action(middle, MenuAction::Close);
+    assert_eq!(window.shape(), [[1], [4], [3]]);
+    assert!(window.open_menu().is_none());
+    // A menu's action for a tab that has gone does nothing.
+    window.menu_action(middle, MenuAction::Close);
+    assert_eq!(window.shape(), [[1], [4], [3]]);
+}
+
+#[test]
+fn a_split_pane_takes_focus_and_gives_it_back_when_it_closes() {
+    let mut window = window(1);
+    window.split(Axis::Row, false);
+    assert_eq!(window.shape(), [[1, 2]]);
+    assert_eq!(window.focused_id(), Some(PaneId(2)));
+    window.split(Axis::Column, true);
+    assert_eq!(window.shape(), [[1, 3, 2]]);
+    assert_eq!(window.focused_id(), Some(PaneId(3)));
+    window.cycle_focus(1);
+    assert_eq!(window.focused_id(), Some(PaneId(2)));
+    window.close_pane(PaneId(2));
+    assert_eq!(window.shape(), [[1, 3]]);
+    assert_eq!(window.focused_id(), Some(PaneId(1)));
+    // Its shell gone, a pane closes like one closed by hand.
+    window.handle(Msg::ShellExited(PaneId(3), 0));
+    assert_eq!(window.shape(), [[1]]);
+}
+
+#[test]
+fn settings_opens_as_a_tab_and_closing_it_goes_back_where_it_was_opened() {
+    let mut window = window(3);
+    window.switch_tab(0);
+    window.open_settings();
+    assert_eq!(window.shape(), [vec![1], vec![2], vec![3], vec![SETTINGS.0]]);
+    assert_eq!(window.focused_id(), Some(SETTINGS));
+    // Asked for again from another tab: the same Settings tab, and that
+    // other tab is now where closing it goes.
+    window.switch_tab(1);
+    window.open_settings();
+    assert_eq!(window.tabs.len(), 4);
+    window.close_pane(SETTINGS);
+    assert_eq!(window.shape(), [[1], [2], [3]]);
+    assert_eq!(window.tabs.active(), 1);
+    assert_eq!(window.focused_id(), Some(PaneId(2)));
+}
+
+#[test]
+fn every_frame_lays_out_after_tabs_and_panes_come_and_go() {
+    let mut window = window(2);
+    window.split(Axis::Row, false);
+    window.render();
+    window.open_settings();
+    window.render();
+    window.close_pane(SETTINGS);
+    window.toggle_zoom();
+    window.render();
+    window.ui(UiEvent::Resize { width: 300, height: 200, scale: 2.0 });
+    window.render();
+    window.close_tab(0);
+    window.render();
+    assert_eq!(window.shape(), [[2, 3]]);
+    assert_eq!(window.view.hits.tab_hits.len(), usize::from(window.tab_list_visible()));
+}
+
+/// The one window in these tests that keeps its tabs for the next launch,
+/// as the first window of a real run does. One test, so nothing else
+/// writes the test run's tabs file under it.
+fn first_window() -> Window {
+    let (sender, events) = mpsc::channel();
+    let app = App::build(None, "/bin/sh".to_owned(), sender, 980, 640, Start::Restore).expect("a window");
+    Window { app, _events: events }
+}
+
+impl Window {
+    /// What Up recalls in each pane, tab by tab.
+    fn histories(&mut self) -> Vec<Vec<String>> {
+        let panes = self.saved_panes();
+        panes.into_iter().map(|id| self.pane(id).expect("the pane").ran().entries.clone()).collect()
+    }
+}
+
+/// Saved output and history are a pane's own: closing a tab and then
+/// crashing used to hand each later pane the files of the one before it.
+#[test]
+fn a_panes_saved_history_comes_back_to_that_pane_after_a_tab_closed_and_a_crash() {
+    for file in [tabs_path(), resume_path()] {
+        let _ = std::fs::remove_file(file);
+    }
+    for dir in [sessions_dir(), pane_history_dir()] {
+        let _ = std::fs::remove_dir_all(dir);
+    }
+    // Three tabs, each with a command of its own, and a clean quit.
+    let mut first = first_window();
+    first.new_tab().unwrap();
+    first.new_tab().unwrap();
+    for (pane, command) in [(1, "one"), (2, "two"), (3, "three")] {
+        first.pane(PaneId(pane)).unwrap().ran().push(command);
+    }
+    let keys: Vec<u64> = first.panes.iter().map(|pane| pane.key).collect();
+    first.shut_down();
+    drop(first);
+
+    // The next launch: every pane has its history and its key.
+    let mut second = first_window();
+    assert_eq!(second.histories(), [["one"], ["two"], ["three"]]);
+    assert_eq!(second.panes.iter().map(|pane| pane.key).collect::<Vec<_>>(), keys);
+    // The first tab closes, the last two trade places, a new one opens,
+    // and then the app goes down without a quit.
+    second.close_tab(0);
+    second.move_tab(0, 1);
+    second.new_tab().unwrap();
+    second.save_tabs();
+    drop(second);
+
+    // What comes back is each pane's own, and nothing for the new pane.
+    let mut third = first_window();
+    assert_eq!(third.histories(), [vec!["three"], vec![], vec!["two"]]);
+    third.shut_down();
+    drop(third);
+
+    // And after that clean quit, the closed pane's files are gone.
+    let kept = std::fs::read_dir(pane_history_dir()).unwrap().count();
+    assert!(kept >= 2, "{kept} history files");
+    assert!(!std::path::Path::new(&format!("{}/{}", pane_history_dir(), key_name(keys[0]))).exists());
+}
+
+fn named(key: Named) -> KeyEvent {
+    KeyEvent { named: Some(key), mods: 0, raw_char: 0, bytes: Vec::new() }
+}
+
+impl Window {
+    fn key(&mut self, key: Named) {
+        self.ui(UiEvent::Key(named(key)));
+    }
+
+    /// Typed on the keyboard, a key a character.
+    fn keys(&mut self, text: &str) {
+        for c in text.chars() {
+            let event = KeyEvent { named: None, mods: 0, raw_char: c as u32, bytes: c.to_string().into_bytes() };
+            self.ui(UiEvent::Key(event));
+        }
+    }
+
+    /// A point in the middle of the focused pane.
+    fn in_pane(&self) -> (f32, f32) {
+        let id = self.focused_id().unwrap();
+        let rect = self.panes.iter().find(|pane| pane.id == id).unwrap().rect;
+        (rect.x + rect.w / 2.0, rect.y + rect.h / 2.0)
+    }
+
+    fn names(&self) -> Vec<Option<String>> {
+        self.tabs.iter().map(|tab| tab.name.clone()).collect()
+    }
+}
+
+#[test]
+fn a_tabs_name_is_typed_over_the_old_one_and_enter_keeps_it() {
+    let mut window = window(2);
+    window.start_rename(0);
+    assert!(window.is_renaming());
+    // The whole name starts selected: typing replaces it.
+    window.keys("build");
+    window.key(Named::Backspace);
+    window.keys("d");
+    window.key(Named::Enter);
+    assert!(!window.is_renaming());
+    assert_eq!(window.names(), [Some("build".to_owned()), None]);
+    // Escape leaves the name as it was.
+    window.start_rename(0);
+    window.keys("other");
+    window.key(Named::Escape);
+    assert!(!window.is_renaming());
+    assert_eq!(window.names(), [Some("build".to_owned()), None]);
+    // Cleared, the tab goes back to following its pane.
+    window.start_rename(0);
+    window.key(Named::Backspace);
+    window.key(Named::Enter);
+    assert_eq!(window.names(), [None, None]);
+}
+
+/// #144: a click anywhere off the box keeps the name typed, then does
+/// what it hit.
+#[test]
+fn a_click_off_the_rename_box_keeps_the_name_and_then_does_what_it_hit() {
+    let mut window = window(2);
+    window.start_rename(1);
+    window.keys("logs");
+    let pane = window.in_pane();
+    window.press(pane, buttons::PRIMARY);
+    assert!(!window.is_renaming());
+    assert_eq!(window.names(), [None, Some("logs".to_owned())]);
+    // A right click on another tab: the name is kept and that tab's menu opens.
+    window.render();
+    window.start_rename(1);
+    window.keys("tail");
+    let first = window.tabs[0].id;
+    let at = window.row(first);
+    window.press(at, buttons::SECONDARY);
+    assert_eq!(window.names(), [None, Some("tail".to_owned())]);
+    assert!(!window.is_renaming());
+    assert!(window.open_menu().is_some_and(|menu| menu.tab == first));
+}
+
+#[test]
+fn a_renamed_tab_that_closes_takes_its_rename_with_it() {
+    let mut window = window(3);
+    window.start_rename(1);
+    window.keys("gone");
+    window.handle(Msg::ShellExited(PaneId(2), 0));
+    assert!(!window.is_renaming());
+    assert_eq!(window.names(), [None, None]);
+    // Keys go to the terminal again, not to a name.
+    window.keys("x");
+    assert_eq!(window.names(), [None, None]);
+}
+
+#[test]
+fn any_key_closes_an_open_menu_and_only_escape_stops_there() {
+    let mut window = window(2);
+    let at = window.row(window.tabs[0].id);
+    window.press(at, buttons::SECONDARY);
+    assert!(window.open_menu().is_some());
+    window.key(Named::Escape);
+    assert!(window.open_menu().is_none());
+    assert_eq!(window.tabs.len(), 2);
+    // A click off the menu closes it and does nothing else.
+    window.press(at, buttons::SECONDARY);
+    let pane = window.in_pane();
+    window.press(pane, buttons::PRIMARY);
+    assert!(window.open_menu().is_none());
+    assert!(matches!(window.pointer, Pointer::Idle));
+}
+
+#[test]
+fn a_settings_field_takes_typing_until_enter_saves_it() {
+    let mut window = window(1);
+    window.open_settings();
+    window.settings_action(Action::Edit(Field::TypesafeKey));
+    assert!(window.is_editing_field());
+    window.ui(UiEvent::Text("abc".to_owned()));
+    window.keys("d");
+    window.key(Named::Enter);
+    assert!(!window.is_editing_field());
+    assert_eq!(crate::setting("typesafe_key").as_deref(), Some("abcd"));
+    // Escape drops what was typed.
+    window.settings_action(Action::Edit(Field::TypesafeKey));
+    window.keys("zzz");
+    window.key(Named::Escape);
+    assert!(!window.is_editing_field());
+    assert_eq!(crate::setting("typesafe_key").as_deref(), Some("abcd"));
+    // Starting to rename a tab keeps what was typed in the field.
+    window.settings_action(Action::Edit(Field::TypesafeKey));
+    window.keys("k2");
+    window.finish_field();
+    window.start_rename(0);
+    assert!(window.is_renaming() && !window.is_editing_field());
+    assert_eq!(crate::setting("typesafe_key").as_deref(), Some("k2"));
+    window.key(Named::Escape);
+    crate::save_setting("typesafe_key", "");
+}
+
+#[test]
+fn settings_waiting_for_a_shortcut_takes_the_next_key_and_escape_stops_it() {
+    let mut window = window(2);
+    window.open_settings();
+    window.settings_action(Action::RecordKey("new_tab"));
+    assert_eq!(window.recording_action(), Some("new_tab"));
+    // The same shortcut clicked again stops waiting.
+    window.settings_action(Action::RecordKey("new_tab"));
+    assert_eq!(window.recording_action(), None);
+    window.settings_action(Action::RecordKey("new_tab"));
+    window.key(Named::Escape);
+    assert_eq!(window.recording_action(), None);
+    // Escape went to the wait, not on to close anything.
+    assert_eq!(window.tabs.len(), 3);
+    // A click anywhere but a shortcut stops waiting too.
+    window.settings_action(Action::RecordKey("new_tab"));
+    window.render();
+    let at = window.row(window.tabs[0].id);
+    window.press(at, buttons::PRIMARY);
+    assert_eq!(window.recording_action(), None);
+}
+
+/// The loop sleeps until `next_wakeup`: whatever is running has to be in
+/// it, or it's acted on only when something else happens to wake the loop.
+#[test]
+fn the_window_wakes_for_every_timer_thats_running_and_no_later() {
+    let mut window = window(1);
+    window.ctx.show_toast("saved");
+    window.view.animation_at = Some(Instant::now() + Duration::from_secs(5));
+    window.demos.recap = Some(Instant::now() + Duration::from_secs(7));
+    let wake = window.next_wakeup().expect("a wakeup");
+    for timer in [Timer::Toast, Timer::Animation, Timer::RecapTest] {
+        let at = window.timer_at(timer).unwrap_or_else(|| panic!("{timer:?} isn't running"));
+        assert!(wake <= at, "{timer:?}");
+    }
+    // A window that doesn't keep the tabs leaves the daily checks alone.
+    assert_eq!(window.timer_at(Timer::Daily), None);
+    // Come due, the toast goes away and stops asking for a wakeup.
+    window.ctx.toast.as_mut().unwrap().1 = Instant::now();
+    window.dirty = false;
+    window.tick();
+    assert!(window.ctx.toast.is_none() && window.dirty);
+    assert_eq!(window.timer_at(Timer::Toast), None);
+}
+
+/// The theme in use was kept as its place in the list, and the list is
+/// read again from the folder: a file added before it (by another
+/// window) left the editor on the theme now at that place, and Delete
+/// removed that one's file.
+#[test]
+fn the_editor_deletes_the_theme_in_use_after_another_was_added_before_it() {
+    let dir = themes_dir();
+    std::fs::create_dir_all(&dir).unwrap();
+    let file = |name: &str| format!("{dir}/{name}.conf");
+    let colors = "background = #101010\nforeground = #f0f0f0\n";
+    std::fs::write(file("Test Zed"), colors).unwrap();
+    let mut window = window(1);
+    window.pick_theme("Test Zed");
+    window.open_theme_editor(true);
+    assert_eq!(window.theme_edit_values().map(|edit| edit.palette.name).as_deref(), Some("Test Zed"));
+    // Another window saves a theme that sorts before it, and this one
+    // opens its list of themes.
+    std::fs::write(file("Test Aaa"), colors).unwrap();
+    window.open_settings();
+    window.settings_action(Action::List(List::Themes));
+    assert_eq!(window.theme_edit_values().map(|edit| edit.palette.name).as_deref(), Some("Test Zed"));
+    // Delete asks once, then removes it.
+    window.delete_theme();
+    window.delete_theme();
+    assert!(!std::path::Path::new(&file("Test Zed")).exists());
+    assert!(std::path::Path::new(&file("Test Aaa")).exists());
+    assert_eq!(window.prefs.themes.current().name, "Test Aaa");
+    let _ = std::fs::remove_file(file("Test Aaa"));
+    crate::save_setting("theme", "");
+}
+
+/// What a phone shows is a little behind the window: a tab it asks to
+/// close by its place may not be the tab there when the message arrives.
+#[test]
+fn a_remote_closes_the_tab_it_named_and_none_once_thats_gone() {
+    use crate::remote::{Command, TabRef};
+    let mut window = window(3);
+    let ids: Vec<u64> = window.tabs.iter().map(|tab| tab.id.number()).collect();
+    // The phone saw three tabs; the first closes before its message lands.
+    window.close_tab(0);
+    window.handle(Msg::Remote(Command::CloseTab(TabRef::Id(ids[1]))));
+    assert_eq!(window.tabs.iter().map(|tab| tab.id.number()).collect::<Vec<_>>(), [ids[2]]);
+    // Asked again, and for a tab closed before: nothing more closes.
+    window.new_tab().unwrap();
+    window.handle(Msg::Remote(Command::CloseTab(TabRef::Id(ids[1]))));
+    window.handle(Msg::Remote(Command::Tab(TabRef::Id(ids[0]))));
+    assert_eq!(window.tabs.len(), 2);
+    // Switching goes to the tab named, wherever it is now.
+    window.handle(Msg::Remote(Command::Tab(TabRef::Id(ids[2]))));
+    assert_eq!(window.tabs.active(), 0);
+    // A client that sends only a place still gets the tab there.
+    window.handle(Msg::Remote(Command::Tab(TabRef::Index(1))));
+    assert_eq!(window.tabs.active(), 1);
+    window.handle(Msg::Remote(Command::CloseTab(TabRef::Index(9))));
+    assert_eq!(window.tabs.len(), 2);
+    // And the state it's sent says which tab is which.
+    let (state, _) = window.remote_state();
+    assert!(state.contains(&format!(r#""index":0,"id":{},"#, ids[2])), "{state}");
+}
+
+impl Window {
+    /// Hands the window what its shells say until `done` holds, or panics
+    /// after `seconds`.
+    fn until(&mut self, seconds: u64, mut done: impl FnMut(&mut App) -> bool) {
+        let end = Instant::now() + Duration::from_secs(seconds);
+        while !done(&mut self.app) {
+            assert!(Instant::now() < end, "timed out");
+            if let Ok(msg) = self._events.recv_timeout(Duration::from_millis(20)) {
+                self.app.handle(msg);
+            }
+            self.app.tick();
+        }
+    }
+}
+
+/// A command queued on a new pane waits for the shell's prompt, runs as
+/// if typed, and its exit status is there once it's done.
+#[test]
+fn a_command_queued_on_a_new_pane_runs_at_the_prompt_and_reports_how_it_ended() {
+    // A shell Temino knows the prompt of: sh has no hooks to say so.
+    let mut window = window_of("/bin/bash", 1);
+    window.pane(PaneId(1)).unwrap().run_when_ready("echo queued; (exit 3)".to_owned());
+    let mut code = None;
+    window.until(20, |app| {
+        code = app.pane(PaneId(1)).unwrap().take_queued_exit();
+        code.is_some()
+    });
+    assert_eq!(code, Some(3));
+    // Taken once: there's no second status to take.
+    assert_eq!(window.pane(PaneId(1)).unwrap().take_queued_exit(), None);
+    let pane = window.pane(PaneId(1)).unwrap();
+    assert!(pane.session.blocks.iter().any(|block| block.command == "echo queued; (exit 3)"));
+}
