@@ -36,6 +36,8 @@ const SYSTEM_FONTS: &[&str] = &[
     "/usr/share/fonts/truetype/noto",
     "/usr/share/fonts/noto",
     "/usr/share/fonts/truetype/dejavu",
+    // Inter, CuteFish's UI face (Debian's fonts-inter).
+    "/usr/share/fonts/opentype/inter",
     "/usr/share/fonts/TTF",
     "/System/Library/Fonts/Supplemental",
     "/System/Library/Fonts",
@@ -278,9 +280,17 @@ impl TextSystem {
         let mut fonts: Vec<Font> =
             MONO_FONTS.iter().map(|data| Font::from_bytes(*data, FontSettings::default()).unwrap()).collect();
         // The UI face; the bundled mono stands in when Noto Sans is missing.
-        let ui = first_font(&["NotoSans-Regular.ttf", "Ubuntu-R.ttf", "DejaVuSans.ttf", "Arial.ttf"])
+        // CuteFish's own is Inter, as its apps use.
+        let inter = crate::platform::cutefish();
+        let ui = inter
+            .then(|| load_system_font("Inter-Regular.otf"))
+            .flatten()
+            .or_else(|| first_font(&["NotoSans-Regular.ttf", "Ubuntu-R.ttf", "DejaVuSans.ttf", "Arial.ttf"]))
             .unwrap_or_else(|| Font::from_bytes(MONO_FONTS[0], FontSettings::default()).unwrap());
-        let ui_bold = first_font(&["NotoSans-Bold.ttf", "Ubuntu-B.ttf", "DejaVuSans-Bold.ttf", "Arial Bold.ttf"])
+        let ui_bold = inter
+            .then(|| load_system_font("Inter-SemiBold.otf"))
+            .flatten()
+            .or_else(|| first_font(&["NotoSans-Bold.ttf", "Ubuntu-B.ttf", "DejaVuSans-Bold.ttf", "Arial Bold.ttf"]))
             .unwrap_or_else(|| Font::from_bytes(MONO_FONTS[1], FontSettings::default()).unwrap());
         fonts.push(ui);
         fonts.push(ui_bold);

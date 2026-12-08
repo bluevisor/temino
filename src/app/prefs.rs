@@ -3,7 +3,7 @@ use super::*;
 impl App {
     /// Light or Dark: the one picked, else the theme's own.
     pub(super) fn shown_mode(&self) -> Mode {
-        self.prefs.mode.unwrap_or_else(|| self.prefs.themes.current().mode())
+        self.prefs.mode.unwrap_or_else(|| own_mode(self.prefs.themes.current()))
     }
     /// Settings ▸ Appearance ▸ Light or dark: every theme in `mode` from now on.
     pub(super) fn set_mode(&mut self, mode: Mode) {
@@ -704,9 +704,29 @@ pub(super) fn build_theme(palette: &Palette, background: Option<usize>, opacity:
     let theme = palette.in_mode(mode).theme();
     let theme = match background.and_then(|i| backgrounds(mode).get(i)) {
         Some(&(_, rgb)) => theme.with_background(rgb),
-        None => theme,
+        // Temino's own look on CuteFish takes the desktop's greys and accent;
+        // a theme or background you picked stays as it is.
+        None => match platform::cutefish_look() {
+            Some(look) if palette.is_temino() => theme.cutefish(look.accent),
+            _ => theme,
+        },
     };
     theme.with_opacity(opacity)
+}
+
+/// Light or Dark when Settings doesn't say: the theme's own, except that
+/// Temino's own follows CuteFish's Dark mode there.
+pub(super) fn own_mode(palette: &Palette) -> Mode {
+    match platform::cutefish_look() {
+        Some(look) if palette.is_temino() => {
+            if look.dark {
+                Mode::Dark
+            } else {
+                Mode::Light
+            }
+        }
+        _ => palette.mode(),
+    }
 }
 
 /// What a Settings install tab is installing.

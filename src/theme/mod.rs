@@ -179,6 +179,29 @@ impl Theme {
         self
     }
 
+    /// Temino's own theme on the CuteFish desktop: the neutral greys of its
+    /// windows (title bars #2C2C2D, content near #1E1E1E) in place of
+    /// Temino's blue-tinted ones, white in Light mode, and the desktop's
+    /// accent color. The ANSI colors stay.
+    pub fn cutefish(self, accent: u32) -> Theme {
+        let light = self.light();
+        let mut theme = self.with_background(if light { 0xffffff } else { 0x1e1e1e });
+        if light {
+            theme.text = Color::hex(0x262626);
+            theme.text_dim = Color::hex(0x5e5e60);
+            theme.text_faint = Color::hex(0x707072);
+        } else {
+            theme.text = Color::hex(0xdedede);
+            theme.text_dim = Color::hex(0x9a9a9c);
+            theme.text_faint = Color::hex(0x868688);
+        }
+        let accent = Color::hex(accent);
+        theme.accent = accent;
+        theme.cursor = accent;
+        theme.selection = accent.alpha(if light { 0.22 } else { 0.30 });
+        theme
+    }
+
     /// The window background and the panels laid on it, see-through by
     /// `opacity`.
     pub fn with_opacity(mut self, opacity: f32) -> Theme {
@@ -578,6 +601,11 @@ pub fn parse_palette(name: &str, text: &str) -> Option<Palette> {
 }
 
 impl Palette {
+    /// Temino's own scheme, as it ships (not a copy or a file of yours).
+    pub fn is_temino(&self) -> bool {
+        self.file.is_none() && self.name == BUILT_IN[0].0 && self.ansi == [0; 16]
+    }
+
     /// The whole theme, UI included, in this scheme's colors.
     pub fn theme(&self) -> Theme {
         if self.name == BUILT_IN[0].0 && self.ansi == [0; 16] {

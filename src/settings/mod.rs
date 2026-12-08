@@ -545,6 +545,9 @@ impl Ui<'_> {
                 let command = crate::platform::COMMAND_NAME;
                 let keys = if cfg!(target_os = "macos") {
                     "⇧⌘B".to_owned()
+                } else if crate::platform::cutefish() {
+                    // ⇧⌘B (Ctrl+Shift+B) shows and hides the tab list there.
+                    "View menu".to_owned()
                 } else if command.contains("Shift") {
                     format!("{command}+B")
                 } else {

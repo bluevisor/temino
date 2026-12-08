@@ -20,6 +20,10 @@ impl App {
             // Every event draws a frame; this one asks for nothing else.
             UiEvent::Redraw => {}
             UiEvent::Focus(focused) => {
+                // CuteFish's Dark mode or accent may have changed meanwhile.
+                if focused && platform::cutefish() {
+                    self.apply_theme();
+                }
                 let now = Instant::now();
                 self.focused = focused;
                 self.ctx.blink_epoch = now;
@@ -170,6 +174,7 @@ impl App {
         if self.rename_key(&key) || self.field_key(&key) {
             return;
         }
+        let key = self.cutefish_command(key);
         let named = key.named;
         let several_tabs = self.tabs.len() > 1;
         if key.ctrl() && !key.cmd() {
@@ -358,6 +363,32 @@ impl App {
         let Self { panes, ctx, .. } = self;
         if let Some(pane) = panes.iter_mut().find(|p| p.id == id) {
             pane.key(ctx, key);
+        }
+    }
+    /// CuteFish's Command key reaches apps as Ctrl, so ⌘T arrives as Ctrl+T.
+    /// Where no program would read it, it's the Temino shortcut: ⌘1–9 picks
+    /// a tab anywhere, and at Temino's own command line the ⌘ keys its line
+    /// editor leaves alone (T, N, V, F, B, comma, = - 0, [ ], \ and `) are
+    /// shortcuts; ⌘C copies when text is selected and ⌘K clears an empty
+    /// line. Everything else stays Ctrl, so Ctrl+C still interrupts and
+    /// ⌃A/⌃E/⌃W… still edit; ⇧⌘ (Ctrl+Shift) shortcuts work everywhere.
+    fn cutefish_command(&self, key: KeyEvent) -> KeyEvent {
+        if !platform::cutefish() || !key.ctrl() || key.cmd() || key.shift() || key.option() || key.named.is_some() {
+            return key;
+        }
+        let Some(c) = key.base_char() else { return key };
+        let pane = self.focused_id().and_then(|id| self.panes.iter().find(|p| p.id == id));
+        let at_prompt = pane.is_none_or(Pane::at_prompt);
+        let selected = pane.is_some_and(Pane::has_selection);
+        let empty = pane.is_none_or(Pane::line_is_empty);
+        let command = command_on_cutefish(c, at_prompt, selected, empty);
+        if !command {
+            return key;
+        }
+        KeyEvent {
+            mods: (key.mods & !platform::mods::CONTROL) | platform::mods::COMMAND,
+            bytes: c.to_string().into_bytes(),
+            ..key
         }
     }
     pub(super) fn mouse_down(&mut self, x: f32, y: f32, pressed: i32, clicks: i32, mods: u32) {
@@ -799,5 +830,46 @@ impl App {
             self.view.caret_sent = Some(at);
             platform::set_text_caret(at[0], at[1], at[2]);
         }
+    }
+}
+
+/// Whether Ctrl+`c` on CuteFish is ⌘`c`, the Temino shortcut (see
+/// cutefish_command): ⌘1–9 anywhere; at the command line, the keys the line
+/// editor doesn't use, ⌘C with text selected and ⌘K on an empty line.
+fn command_on_cutefish(c: char, at_prompt: bool, selected: bool, empty_line: bool) -> bool {
+    match c {
+        '1'..='9' => true,
+        't' | 'n' | 'v' | 'f' | 'b' | ',' | '=' | '+' | '-' | '0' | '[' | ']' | '\\' | '`' => at_prompt,
+        'c' => at_prompt && selected,
+        'k' => at_prompt && empty_line,
+        _ => false,
+    }
+}
+
+#[cfg(test)]
+mod cutefish_tests {
+    use super::command_on_cutefish;
+
+    #[test]
+    fn cutefish_command_keys_leave_programs_and_line_editing_alone() {
+        // At the prompt: shortcuts the line editor doesn't use.
+        for c in ['t', 'n', 'v', 'f', ',', '=', '-', '0', '[', ']'] {
+            assert!(command_on_cutefish(c, true, false, false), "{c}");
+            // A running program gets them as Ctrl.
+            assert!(!command_on_cutefish(c, false, false, true), "{c}");
+        }
+        // Line editing and the shell's own keys stay Ctrl.
+        for c in ['a', 'e', 'u', 'w', 'd', 'r', 'l', 'z', 'g'] {
+            assert!(!command_on_cutefish(c, true, true, true), "{c}");
+        }
+        // Ctrl+C copies only a selection at the prompt; it always interrupts a program.
+        assert!(command_on_cutefish('c', true, true, false));
+        assert!(!command_on_cutefish('c', true, false, false));
+        assert!(!command_on_cutefish('c', false, true, false));
+        // ⌘K clears, but Ctrl+K still kills to the line's end when there's text.
+        assert!(command_on_cutefish('k', true, false, true));
+        assert!(!command_on_cutefish('k', true, false, false));
+        // Tabs by number from anywhere.
+        assert!(command_on_cutefish('3', false, false, false));
     }
 }

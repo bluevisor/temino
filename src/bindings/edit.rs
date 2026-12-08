@@ -270,23 +270,20 @@ const F_NAMES: [&str; 12] = ["F1", "F2", "F3", "F4", "F5", "F6", "F7", "F8", "F9
 
 /// A key as the OS writes it: "⇧⌘D" on macOS, "Ctrl+Shift+D" on Linux
 /// (whose command modifier is Ctrl+Shift already), "Alt+Shift+D" on Haiku.
+/// CuteFish writes keys as a Mac does; there Temino's command modifier,
+/// Ctrl+Shift, is ⇧⌘, since its Command key reaches apps as Ctrl.
 pub fn display(combo: &Combo) -> String {
+    if cfg!(target_os = "macos") {
+        return glyphs(combo, false);
+    }
+    if crate::platform::cutefish() {
+        return glyphs(combo, true);
+    }
     let key = match (combo.named, combo.c) {
-        (Some(named), _) if cfg!(target_os = "macos") => named_key(named).1.to_owned(),
         (Some(named), _) => named_key(named).2.to_owned(),
         (None, ' ') => "Space".to_owned(),
         (None, c) => c.to_uppercase().collect(),
     };
-    if cfg!(target_os = "macos") {
-        let mut out = String::new();
-        for (bit, symbol) in [(mods::CONTROL, "⌃"), (mods::OPTION, "⌥"), (mods::SHIFT, "⇧"), (mods::COMMAND, "⌘")]
-        {
-            if combo.mods & bit != 0 {
-                out.push_str(symbol);
-            }
-        }
-        return out + &key;
-    }
     let option = if cfg!(target_os = "haiku") { "Option" } else { "Alt" };
     let mut held: Vec<&str> = Vec::new();
     if combo.mods & mods::COMMAND != 0 {
@@ -302,6 +299,27 @@ pub fn display(combo: &Combo) -> String {
     held.dedup();
     held.push(&key);
     held.join("+")
+}
+
+/// A key in Mac glyphs, "⌃⌥⇧⌘D"; `shifted_command` when the command
+/// modifier is held with Shift (CuteFish: Ctrl+Shift, as ⇧⌘).
+fn glyphs(combo: &Combo, shifted_command: bool) -> String {
+    let key = match (combo.named, combo.c) {
+        (Some(named), _) => named_key(named).1.to_owned(),
+        (None, ' ') => "Space".to_owned(),
+        (None, c) => c.to_uppercase().collect(),
+    };
+    let mut held = combo.mods;
+    if shifted_command && held & mods::COMMAND != 0 {
+        held |= mods::SHIFT;
+    }
+    let mut out = String::new();
+    for (bit, symbol) in [(mods::CONTROL, "⌃"), (mods::OPTION, "⌥"), (mods::SHIFT, "⇧"), (mods::COMMAND, "⌘")] {
+        if held & bit != 0 {
+            out.push_str(symbol);
+        }
+    }
+    out + &key
 }
 
 /// A key pressed to bind: Err says why it can't be one. A plain letter
@@ -411,6 +429,15 @@ mod tests {
             assert_eq!(shown, "Ctrl+Shift+D");
             assert_eq!(display(&combo("ctrl+alt+left")), "Ctrl+Alt+Left");
         }
+    }
+
+    #[test]
+    fn cutefish_writes_keys_in_mac_glyphs() {
+        assert_eq!(glyphs(&combo("cmd+t"), true), "⇧⌘T");
+        assert_eq!(glyphs(&combo("cmd+shift+b"), true), "⇧⌘B");
+        assert_eq!(glyphs(&combo("ctrl+tab"), true), "⌃⇥");
+        assert_eq!(glyphs(&combo("cmd+alt+left"), true), "⌥⇧⌘←");
+        assert_eq!(glyphs(&combo("cmd+t"), false), "⌘T");
     }
 
     #[test]

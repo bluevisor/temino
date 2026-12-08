@@ -34,13 +34,93 @@ pub const COMMAND_NAME: &str = if cfg!(target_os = "haiku") {
 };
 
 /// A shortcut with the command modifier, as the OS writes it: "⌘T" on
-/// macOS, "Alt+T" on Haiku, "Ctrl+Shift+T" on Linux.
+/// macOS, "Alt+T" on Haiku, "Ctrl+Shift+T" on Linux. CuteFish writes keys
+/// as a Mac does, and its Command key reaches apps as Ctrl, so Temino's
+/// Ctrl+Shift there is ⇧⌘.
 pub fn shortcut(key: &str) -> String {
     if cfg!(target_os = "macos") {
         format!("{COMMAND_NAME}{key}")
+    } else if cutefish() {
+        format!("⇧⌘{key}")
     } else {
         format!("{COMMAND_NAME}+{key}")
     }
+}
+
+/// A Control-key combination a program reads (Ctrl+C interrupts): "⌃C" on
+/// CuteFish, which writes keys as a Mac does, else "Ctrl+C".
+pub fn control(key: &str) -> String {
+    if cutefish() {
+        format!("⌃{key}")
+    } else {
+        format!("Ctrl+{key}")
+    }
+}
+
+/// Whether this is the CuteFish desktop (`XDG_CURRENT_DESKTOP=Cutefish`):
+/// its menu bar, its Mac-style keys and its greys. Linux only.
+pub fn cutefish() -> bool {
+    #[cfg(target_os = "linux")]
+    {
+        static ON: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+        *ON.get_or_init(|| std::env::var("XDG_CURRENT_DESKTOP").is_ok_and(|desktop| is_cutefish(&desktop)))
+    }
+    #[cfg(not(target_os = "linux"))]
+    false
+}
+
+/// `XDG_CURRENT_DESKTOP` names CuteFish: a colon-separated list.
+#[cfg_attr(not(target_os = "linux"), allow(dead_code))]
+fn is_cutefish(desktop: &str) -> bool {
+    desktop.split(':').any(|name| name.trim().eq_ignore_ascii_case("cutefish"))
+}
+
+/// CuteFish's appearance: Dark mode, and its accent color.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Look {
+    pub dark: bool,
+    pub accent: u32,
+}
+
+/// CuteFish's accent colors, by the index Settings ▸ Appearance saves:
+/// blue, red, green, purple, pink, orange, grey.
+const ACCENTS: [u32; 7] = [0x1a76ff, 0xff5c6d, 0x35bf56, 0x8266ff, 0xca64ac, 0xfea042, 0x4f596b];
+
+/// The desktop's look on CuteFish, read from its settings file each time
+/// (it's tiny), so a change shows when the window next comes to the front.
+pub fn cutefish_look() -> Option<Look> {
+    if !cutefish() {
+        return None;
+    }
+    let dir = std::env::var("XDG_CONFIG_HOME")
+        .ok()
+        .filter(|dir| !dir.is_empty())
+        .unwrap_or_else(|| format!("{}/.config", std::env::var("HOME").unwrap_or_default()));
+    Some(parse_look(&std::fs::read_to_string(format!("{dir}/cutefish/services.conf")).unwrap_or_default()))
+}
+
+/// `[Appearance]` of CuteFish's services.conf (a Qt ini file): DarkMode,
+/// and AccentColor as an index into ACCENTS (missing is blue).
+fn parse_look(text: &str) -> Look {
+    let mut look = Look { dark: false, accent: ACCENTS[0] };
+    let mut group = "";
+    for line in text.lines().map(str::trim) {
+        if let Some(name) = line.strip_prefix('[').and_then(|line| line.strip_suffix(']')) {
+            group = name;
+            continue;
+        }
+        let Some((key, value)) = line.split_once('=').filter(|_| group == "Appearance") else { continue };
+        match key.trim() {
+            "DarkMode" => look.dark = value.trim().eq_ignore_ascii_case("true"),
+            "AccentColor" => {
+                if let Some(&rgb) = value.trim().parse::<usize>().ok().and_then(|index| ACCENTS.get(index)) {
+                    look.accent = rgb;
+                }
+            }
+            _ => {}
+        }
+    }
+    look
 }
 
 /// The OS's name: told to the model, and the host name when there's none.
@@ -234,6 +314,29 @@ pub enum ViewerEvent {
     Close,
     /// Enter in a browser's address bar: what was typed there.
     Address(String),
+}
+
+#[cfg(test)]
+mod look_tests {
+    use super::*;
+
+    #[test]
+    fn cutefish_is_found_in_the_desktop_list() {
+        assert!(is_cutefish("Cutefish"));
+        assert!(is_cutefish("ubuntu:CuteFish"));
+        assert!(!is_cutefish("GNOME"));
+        assert!(!is_cutefish(""));
+    }
+
+    #[test]
+    fn cutefish_look_reads_its_appearance_group() {
+        let look = parse_look("[Appearance]\nDarkMode=true\nAccentColor=2\n[Other]\nDarkMode=false\n");
+        assert_eq!(look, Look { dark: true, accent: 0x35bf56 });
+        // Missing keys: light, blue; an index past the list keeps blue.
+        assert_eq!(parse_look(""), Look { dark: false, accent: 0x1a76ff });
+        assert_eq!(parse_look("[Appearance]\nAccentColor=99\n").accent, 0x1a76ff);
+        assert!(!parse_look("[General]\nDarkMode=true\n").dark);
+    }
 }
 
 #[cfg(all(test, target_os = "linux"))]

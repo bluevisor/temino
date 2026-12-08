@@ -317,7 +317,7 @@ impl Pane {
                 ("Shift+Enter".into(), "new line"),
                 ("Tab".into(), "complete · AI on empty"),
                 ("↑ ↓".into(), "history"),
-                ("Ctrl+R".into(), "search history"),
+                (platform::control("R"), "search history"),
             ],
             vec![
                 (cmd("T"), "new tab"),
@@ -585,7 +585,8 @@ impl Pane {
                 Some(recap) => status(scene, text, recap, theme.text_dim),
                 None => {
                     let message = format!(
-                        "Running · keystrokes go to the program · Ctrl+C interrupts · {} copies",
+                        "Running · keystrokes go to the program · {} interrupts · {} copies",
+                        platform::control("C"),
                         platform::shortcut("C")
                     );
                     status(scene, text, &message, theme.text_faint)
@@ -596,8 +597,10 @@ impl Pane {
                 let first_line = editor.first_row(MAX_EDITOR_LINES);
                 let rows = editor.rows();
                 if editor.text.is_empty() && !ctx.composing {
+                    let cancel;
                     let hint = if phase == Phase::Continuation {
-                        "The command needs more input; Ctrl+C cancels it"
+                        cancel = format!("The command needs more input; {} cancels it", platform::control("C"));
+                        &cancel
                     } else if ai {
                         "Ask AI · describe a command, or ask anything · Tab back to the shell"
                     } else {
