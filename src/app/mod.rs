@@ -480,7 +480,7 @@ impl App {
         let opacity = load_opacity();
         let themes = Themes::load(&themes_dir(), crate::setting("theme").as_deref());
         let mode = crate::setting("appearance").and_then(|value| Mode::parse(&value));
-        let shown_mode = mode.unwrap_or_else(|| themes.current().mode());
+        let shown_mode = mode.unwrap_or_else(|| prefs::own_mode(themes.current()));
         let theme = build_theme(themes.current(), background, OPACITIES[opacity] as f32 / 100.0, shown_mode);
         platform::set_background(theme.background.to_rgb8());
         let names = backgrounds(shown_mode).map(|(name, _)| name);

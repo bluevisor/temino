@@ -41,6 +41,10 @@ pub(super) struct Handler {
     /// The window that keeps the tabs for the next launch: the first, then
     /// the oldest left once it closes.
     pub(super) primary: u32,
+    /// CuteFish's menu bar: None until the first window opens, then None
+    /// inside if the compositor has none.
+    #[cfg(target_os = "linux")]
+    pub(super) menus: Option<Option<super::cutefish::Menus>>,
 }
 
 impl Win {
@@ -202,6 +206,13 @@ impl Handler {
             .with_inner_size(LogicalSize::new(self.size.0, self.size.1))
             // Settings ▸ Background Opacity lets the desktop show through.
             .with_transparent(cfg!(target_os = "macos"));
+        // CuteFish finds the dock icon, the menu bar's name and the window's
+        // menus by app_id: temino.desktop's name.
+        #[cfg(target_os = "linux")]
+        if crate::platform::cutefish() {
+            use winit::platform::wayland::WindowAttributesExtWayland;
+            attributes = attributes.with_name("temino", "temino");
+        }
         // The window's content runs up under the title bar, which Temino
         // draws itself at TITLEBAR points.
         #[cfg(target_os = "macos")]
@@ -248,6 +259,13 @@ impl Handler {
         #[cfg(target_os = "macos")]
         if self.windows.is_empty() && self.first.is_some() {
             menu::install();
+        }
+        #[cfg(target_os = "linux")]
+        if crate::platform::cutefish() {
+            let menus = self.menus.get_or_insert_with(|| super::cutefish::Menus::new(&window));
+            if let Some(menus) = menus {
+                menus.attach(&window);
+            }
         }
         let (sender, receiver) = match self.first.take() {
             Some(sender) => (sender, None),
@@ -355,6 +373,43 @@ impl ApplicationHandler<(u32, Request)> for Handler {
     fn resumed(&mut self, event_loop: &ActiveEventLoop) {
         if self.first.is_some() && self.windows.is_empty() {
             self.open_window(event_loop, None, None);
+        }
+    }
+
+    /// CuteFish's menu bar: the items chosen, once winit has read them in.
+    #[cfg(target_os = "linux")]
+    fn about_to_wait(&mut self, _event_loop: &ActiveEventLoop) {
+        use super::cutefish::Pick;
+        let Some(Some(menus)) = self.menus.as_mut() else { return };
+        for pick in menus.take() {
+            let front = self.windows.iter().find(|win| win.window.has_focus()).or(self.windows.first());
+            match pick {
+                Pick::Key(..) => {
+                    if let (Some(event), Some(sender)) = (pick.event(), MENU_SENDER.locked().as_ref()) {
+                        let _ = sender.send(Msg::Ui(UiEvent::Key(event)));
+                    }
+                }
+                Pick::About => {
+                    let about = format!(
+                        "Temino {} · a GPU terminal for the AI age · bucaastudio.com/work/temino",
+                        env!("CARGO_PKG_VERSION")
+                    );
+                    if let Some(sender) = MENU_SENDER.locked().as_ref() {
+                        let _ = sender.send(Msg::Notice(about));
+                    }
+                }
+                Pick::FullScreen => {
+                    if let Some(win) = front {
+                        let full = win.window.fullscreen().is_some();
+                        win.window.set_fullscreen((!full).then_some(winit::window::Fullscreen::Borderless(None)));
+                    }
+                }
+                Pick::Minimize => {
+                    if let Some(win) = front {
+                        win.window.set_minimized(true);
+                    }
+                }
+            }
         }
     }
 

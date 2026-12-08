@@ -77,6 +77,19 @@ impl Pane {
             _ => platform::beep(),
         }
     }
+    /// Whether there's text selected to copy: in the command line or the
+    /// output (a selected block doesn't count).
+    pub fn has_selection(&self) -> bool {
+        self.view.selection.is_some() || (self.session.editor_active() && self.editor.selected_text().is_some())
+    }
+    /// At Temino's own command line, no program running: its keys are
+    /// Temino's, not a program's.
+    pub fn at_prompt(&self) -> bool {
+        self.session.active().is_none() && self.session.editor_active()
+    }
+    pub fn line_is_empty(&self) -> bool {
+        self.editor.text.is_empty()
+    }
     /// The pane menu's Copy, Paste and Clear.
     pub fn copy_selection(&mut self, ctx: &mut Ctx) {
         self.copy(ctx, false);

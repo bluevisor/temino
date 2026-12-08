@@ -37,6 +37,14 @@ softbuffer = { version = "0.4", default-features = false, features = ["x11", "x1
 arboard = { version = "3", default-features = false, features = ["wayland-data-control", "image-data"] }
 libc = "0.2"
 
+# CuteFish's global menu bar (cutefish_main_menu_manager_v1), spoken on
+# winit's own Wayland connection; all of these come with winit already.
+[target.'cfg(target_os = "linux")'.dependencies]
+wayland-client = { version = "0.31", features = ["system"] }
+wayland-backend = { version = "0.3", features = ["client_system"] }
+wayland-scanner = "0.31"
+bitflags = "2"
+
 [build-dependencies]
 cc = "1"
 

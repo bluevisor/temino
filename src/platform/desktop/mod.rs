@@ -34,6 +34,8 @@ use super::{buttons, mods, Cursor, KeyEvent, UiEvent, ViewerKind, ViewerStyle};
 use crate::keys::Named;
 use crate::Msg;
 
+#[cfg(target_os = "linux")]
+mod cutefish;
 mod window;
 use window::*;
 
@@ -257,8 +259,16 @@ pub fn app_run() {
     let event_loop = EVENT_LOOP.with(|slot| slot.borrow_mut().take()).expect("app_new first");
     let (title, width, height, sender) = SETUP.with(|slot| slot.borrow_mut().take()).expect("window_new first");
     *MENU_SENDER.locked() = Some(sender.clone());
-    let mut handler =
-        Handler { title, size: (width, height), first: Some(sender), windows: Vec::new(), next: 1, primary: 1 };
+    let mut handler = Handler {
+        title,
+        size: (width, height),
+        first: Some(sender),
+        windows: Vec::new(),
+        next: 1,
+        primary: 1,
+        #[cfg(target_os = "linux")]
+        menus: None,
+    };
     let _ = event_loop.run_app(&mut handler);
 }
 

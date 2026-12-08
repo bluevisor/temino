@@ -24,8 +24,14 @@ impl App {
         crate::save_setting("zen", if self.prefs.zen { "on" } else { "off" });
         self.relayout();
         if self.prefs.zen {
-            let key =
-                if cfg!(target_os = "macos") { "⇧⌘↩".to_owned() } else { platform::shortcut("Shift+Enter") };
+            let key = if cfg!(target_os = "macos") {
+                "⇧⌘↩".to_owned()
+            } else if platform::cutefish() {
+                // ⇧⌘↩ (Ctrl+Shift+Enter) zooms the pane there.
+                "View ▸ Zen Mode".to_owned()
+            } else {
+                platform::shortcut("Shift+Enter")
+            };
             self.ctx.show_toast(&format!("Zen mode · {key} leaves it"));
         }
     }
