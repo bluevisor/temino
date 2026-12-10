@@ -38,7 +38,7 @@ impl App {
     fn draw(&mut self, agents: &[Option<AgentState>]) {
         self.dirty = false;
         let (width, height) = (self.size.width, self.size.height);
-        self.scene.reset(width, height, self.size.scale * self.size.zoom, self.ctx.theme.window());
+        self.scene.reset(width, height, self.size.pixel_scale(), self.ctx.theme.window());
         self.ctx.composing = !self.view.preedit.is_empty();
         let focus = self.focused_id();
         let visible = self.visible_panes();
@@ -221,7 +221,7 @@ impl App {
         scene.fill(Rect::new(0.0, 0.0, self.size.width, top), theme.panel(SURFACE_LIFT / 2.0));
         scene.fill(Rect::new(0.0, top - 1.0, self.size.width, 1.0), theme.divider);
         // Fixed in points, like the native controls, even when zoomed.
-        let pt = 1.0 / self.size.zoom;
+        let pt = self.size.unzoom().length(1.0);
         let (w, h) = (28.0 * pt, 26.0 * pt);
         let y = ((top - h) / 2.0).round();
         if sidebar {
@@ -244,7 +244,7 @@ impl App {
         // Symmetric insets, clear of the buttons on both sides, keep the
         // title at the window's true center.
         let lights = 116.0 * pt;
-        let font = 14.0 / self.size.zoom;
+        let font = self.size.unzoom().length(14.0);
         let room = (self.size.width - 2.0 * lights).max(0.0);
         let line = summary.map(|summary| format!("✦ {summary}"));
         let (label, face) = match &line {

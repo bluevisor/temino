@@ -37,7 +37,7 @@ impl App {
     }
     /// The tab's place in zen mode: the window less its margin.
     pub(super) fn zen_frame(&self) -> Rect {
-        let margin = ZEN_MARGIN / self.size.zoom;
+        let margin = self.size.unzoom().length(ZEN_MARGIN);
         Rect::new(margin, margin, (self.size.width - 2.0 * margin).max(1.0), (self.size.height - 2.0 * margin).max(1.0))
     }
     /// Tells the window (once per change) to hide or bring back its title

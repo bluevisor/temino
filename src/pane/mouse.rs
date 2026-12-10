@@ -32,13 +32,12 @@ impl Pane {
         let block = self.session.blocks.iter().find(|b| b.id == selection.block)?;
         let mut text = String::new();
         if let Some(((l0, c0), (l1, c1))) = self.command_span(block.id) {
-            let rows = command_rows(&block.command, self.session.size.columns.max(1));
+            let rows = command_rows(&block.command, Cells::columns(self.session.size.columns.max(1)));
             for (index, (row, ends_line)) in rows.iter().enumerate().take(l1 + 1).skip(l0) {
-                let chars: Vec<char> = row.chars().collect();
-                let from = if index == l0 { c0 } else { 0 };
-                let to = if index == l1 { c1 } else { usize::MAX };
-                let (from, to) = row_char_range(row, from, to);
-                text.extend(&chars[from..to]);
+                let from = Cells::columns(if index == l0 { c0 } else { 0 });
+                let to = Cells::columns(if index == l1 { c1 } else { usize::MAX });
+                let (from, to) = row_range(row, from, to);
+                text.push_str(&row[from..to]);
                 if *ends_line && index < l1 {
                     text.push('\n');
                 }
@@ -553,7 +552,7 @@ impl Pane {
         let column = if gap { column.round() } else { column.floor() }.max(0.0) as usize;
         // Rows scrolled out of view above, with the caret further down.
         let line = (line + self.editor.first_row(MAX_EDITOR_LINES)).min(self.editor.line_count() - 1);
-        Some(self.editor.offset(line, column))
+        Some(self.editor.offset(line, Cells::columns(column)))
     }
     pub(super) fn place_editor_cursor(&mut self, ctx: &Ctx, x: f32, y: f32, extend: bool) {
         let Some(to) = self.editor_offset_at(ctx, x, y, true) else { return };

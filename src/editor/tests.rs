@@ -4,16 +4,16 @@ use super::*;
 #[test]
 fn long_text_wraps_into_rows() {
     let mut e = Editor::new();
-    e.wrap = 4;
+    e.wrap = Cells::columns(4);
     e.insert("abcdefghij\nxy");
     assert_eq!(e.rows(), vec![(0, 4), (4, 8), (8, 10), (11, 13)]);
     assert_eq!(e.line_count(), 4);
     // At a wrap, the caret starts the next row.
-    assert_eq!(e.position(4), (1, 0));
-    assert_eq!(e.position(10), (2, 2));
+    assert_eq!(e.position(4), (1, Cells::columns(0)));
+    assert_eq!(e.position(10), (2, Cells::columns(2)));
     // Past a wrapped row's end: before its last character.
-    assert_eq!(e.offset(0, 9), 3);
-    assert_eq!(e.offset(2, 9), 10);
+    assert_eq!(e.offset(0, Cells::columns(9)), 3);
+    assert_eq!(e.offset(2, Cells::columns(9)), 10);
     // Up from the last line walks the wrapped rows.
     e.cursor = 12;
     assert!(e.vertical(false, false));
@@ -25,10 +25,28 @@ fn long_text_wraps_into_rows() {
 #[test]
 fn wide_characters_wrap_whole() {
     let mut e = Editor::new();
-    e.wrap = 3;
+    e.wrap = Cells::columns(3);
     e.insert("a你好");
     // 你 fits after a; 好 would straddle the edge, so it moves down.
     assert_eq!(e.rows(), vec![(0, 4), (4, 7)]);
+}
+
+#[test]
+fn emoji_sequences_wrap_and_place_the_caret_by_cells() {
+    // 👍🏽 is two characters in two cells, as the grid shows it: a and it
+    // fill a 3-cell row, and b starts the next.
+    let mut e = Editor::new();
+    e.wrap = Cells::columns(3);
+    e.insert("a👍🏽b");
+    let thumb = 1 + "👍🏽".len();
+    assert_eq!(e.rows(), vec![(0, thumb), (thumb, thumb + 1)]);
+    let mut e = typed("❤\u{fe0f}👨\u{200d}👩\u{200d}👧x");
+    assert_eq!(e.position(e.text.len()), (0, Cells::columns(5)));
+    // Column 3 is inside the family: the caret lands before it, never inside.
+    assert_eq!(e.offset(0, Cells::columns(3)), "❤\u{fe0f}".len());
+    e.cursor = e.text.len();
+    e.wrap = Cells::ZERO;
+    assert_eq!(e.row_columns(0), Cells::columns(5));
 }
 
 #[test]
@@ -87,12 +105,12 @@ fn triple_click_selects_the_line_without_its_newline() {
 fn wide_characters_take_two_columns() {
     let mut editor = Editor::new();
     editor.insert("ls 中文a");
-    assert_eq!(editor.position(editor.text.len()), (0, 8));
+    assert_eq!(editor.position(editor.text.len()), (0, Cells::columns(8)));
     // 中 covers columns 3 and 4: either lands before it.
-    assert_eq!(editor.offset(0, 3), 3);
-    assert_eq!(editor.offset(0, 4), 3);
-    assert_eq!(editor.offset(0, 5), "ls 中".len());
-    assert_eq!(editor.offset(0, 7), "ls 中文".len());
+    assert_eq!(editor.offset(0, Cells::columns(3)), 3);
+    assert_eq!(editor.offset(0, Cells::columns(4)), 3);
+    assert_eq!(editor.offset(0, Cells::columns(5)), "ls 中".len());
+    assert_eq!(editor.offset(0, Cells::columns(7)), "ls 中文".len());
 }
 fn typed(text: &str) -> Editor {
     let mut editor = Editor::new();
@@ -377,9 +395,9 @@ fn up_and_down_move_between_lines_keeping_the_column() {
     editor.cursor = 2;
     assert!(!editor.vertical(false, false));
     assert_eq!(editor.line_count(), 3);
-    assert_eq!(editor.position(editor.text.len()), (2, 7));
-    assert_eq!(editor.offset(9, 0), editor.text.len());
-    assert_eq!(editor.offset(1, 99), "abcdef\nab".len());
+    assert_eq!(editor.position(editor.text.len()), (2, Cells::columns(7)));
+    assert_eq!(editor.offset(9, Cells::columns(0)), editor.text.len());
+    assert_eq!(editor.offset(1, Cells::columns(99)), "abcdef\nab".len());
 }
 
 #[test]
@@ -474,16 +492,4 @@ fn a_panes_history_comes_back_as_it_was_saved() {
     history.save_to(path);
     assert_eq!(History::load_from(path).unwrap().entries, ["cd src\nls", "ls", "for x in a\nb"]);
     let _ = std::fs::remove_file(path);
-}
-
-#[test]
-fn character_widths() {
-    assert_eq!(width('a'), 1);
-    assert_eq!(width('中'), 2);
-    assert_eq!(width('😀'), 2);
-    assert_eq!(width('\t'), 1);
-    assert_eq!(width('\u{0301}'), 0);
-    assert_eq!(width('\x07'), 0);
-    assert_eq!(columns("ls 中文"), 7);
-    assert_eq!(columns(""), 0);
 }

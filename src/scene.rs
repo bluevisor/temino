@@ -5,6 +5,7 @@
 //! pixels, `scale` per logical one.
 
 use crate::theme::Color;
+use crate::units::{Layout, Pixels, Point, Scale};
 
 #[derive(Clone, Copy, Debug, Default, PartialEq)]
 pub struct Rect {
@@ -67,7 +68,8 @@ pub struct Scene {
     pub clear: Color,
     pub width: f32,
     pub height: f32,
-    pub scale: f32,
+    /// Physical pixels per layout point (see `pixels`).
+    scale: f32,
     origin: (f32, f32),
     layer: usize,
     /// How opaque what's drawn next is, of its own opacity: under 1 while
@@ -122,8 +124,8 @@ impl Scene {
         }
     }
 
-    pub fn reset(&mut self, width: f32, height: f32, scale: f32, clear: Color) {
-        self.scale = scale;
+    pub fn reset(&mut self, width: f32, height: f32, scale: Scale<Layout, Pixels>, clear: Color) {
+        self.scale = scale.factor();
         self.origin = (0.0, 0.0);
         for layer in &mut self.layers {
             layer.rects.clear();
@@ -167,10 +169,15 @@ impl Scene {
     /// pixel off (zoom 1.1 puts one there every tenth pixel), each row
     /// rounds on its own and one can land a pixel away from its neighbor,
     /// showing as a thin line through block characters.
-    pub fn snap(&self, x: f32, y: f32) -> (f32, f32) {
-        let s = self.scale;
+    pub fn snap(&self, at: Point<Layout>) -> Point<Layout> {
         let (ox, oy) = self.origin;
-        (((x + ox) * s).round() / s - ox, ((y + oy) * s).round() / s - oy)
+        let window = self.pixel_scale().snap_point(Point::new(at.x + ox, at.y + oy));
+        Point::new(window.x - ox, window.y - oy)
+    }
+
+    /// Layout points to the frame's physical pixels.
+    pub fn pixel_scale(&self) -> Scale<Layout, Pixels> {
+        Scale::new(self.scale)
     }
 
     fn clip(&self) -> [f32; 4] {
@@ -296,7 +303,7 @@ mod tests {
     #[test]
     fn plain_fills_snap_and_tile_at_fractional_scale() {
         let mut scene = Scene::new();
-        scene.reset(800.0, 600.0, 1.21, Color::TRANSPARENT);
+        scene.reset(800.0, 600.0, Scale::new(1.21), Color::TRANSPARENT);
         scene.set_origin(14.0, 60.0);
         let height = 25.0 / 1.21;
         let color = Color::hex(0xffffff);
@@ -325,9 +332,9 @@ mod tests {
         let (cell_w, cell_h) = (10.0 / scale, 25.0 / scale);
         for start in 0..400 {
             let mut scene = Scene::new();
-            scene.reset(1600.0, 4000.0, scale, Color::TRANSPARENT);
+            scene.reset(1600.0, 4000.0, Scale::new(scale), Color::TRANSPARENT);
             scene.set_origin(280.0, 40.0);
-            let (x0, y0) = scene.snap(14.0, start as f32);
+            let Point { x: x0, y: y0, .. } = scene.snap(Point::new(14.0, start as f32));
             for row in 0..120 {
                 let rect = Rect::new(x0 + row as f32 * cell_w, y0 + row as f32 * cell_h, cell_w, cell_h);
                 scene.glyph(rect, [0.0; 4], Color::hex(0xffffff));
@@ -346,14 +353,14 @@ mod tests {
     #[test]
     fn fade_scales_opacity_only() {
         let mut scene = Scene::new();
-        scene.reset(100.0, 100.0, 1.0, Color::TRANSPARENT);
+        scene.reset(100.0, 100.0, Scale::new(1.0), Color::TRANSPARENT);
         scene.set_fade(0.5);
         scene.quad(Quad::new(Rect::new(0.0, 0.0, 10.0, 10.0), Color::hex(0xffffff)).border(1.0, Color::hex(0xff0000)));
         scene.color_glyph(Rect::new(0.0, 0.0, 10.0, 10.0), [0.0; 4], 1.0);
         let rect = scene.layers[LAYER_CONTENT].rects[0];
         assert_eq!((rect.color, rect.border_color[3]), ([1.0, 1.0, 1.0, 0.5], 0.5));
         assert_eq!(scene.layers[LAYER_CONTENT].glyphs[0].color, [-1.0, 0.0, 0.0, 0.5]);
-        scene.reset(100.0, 100.0, 1.0, Color::TRANSPARENT);
+        scene.reset(100.0, 100.0, Scale::new(1.0), Color::TRANSPARENT);
         scene.fill(Rect::new(0.0, 0.0, 10.0, 10.0), Color::hex(0xffffff));
         assert_eq!(scene.layers[LAYER_CONTENT].rects[0].color[3], 1.0, "a new frame starts opaque");
     }
@@ -363,7 +370,7 @@ mod tests {
     #[test]
     fn rounded_quads_are_not_snapped() {
         let mut scene = Scene::new();
-        scene.reset(800.0, 600.0, 1.21, Color::TRANSPARENT);
+        scene.reset(800.0, 600.0, Scale::new(1.21), Color::TRANSPARENT);
         scene.quad(Quad::new(Rect::new(0.0, 0.0, 10.5, 10.5), Color::hex(0xffffff)).radius(3.0));
         let bounds = scene.layers[LAYER_CONTENT].rects[0].bounds;
         assert_eq!(bounds[0], 0.0);

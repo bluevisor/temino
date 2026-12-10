@@ -76,7 +76,7 @@ impl Pane {
         let mut start = (from.1, from.2);
         // Into the output: the command to its end.
         let mut end = if to.0 {
-            (command_rows(&block.command, columns).len().saturating_sub(1), columns - 1)
+            (command_rows(&block.command, Cells::columns(columns)).len().saturating_sub(1), columns - 1)
         } else {
             (to.1, to.2)
         };
@@ -87,25 +87,23 @@ impl Pane {
                 end.1 = columns - 1;
             }
             SelectMode::Word => {
-                let rows = command_rows(&block.command, columns);
+                let rows = command_rows(&block.command, Cells::columns(columns));
                 let row = |line: usize| rows.get(line).map(|(s, _)| s.as_str()).unwrap_or("");
                 let is_word = |c: char| !c.is_whitespace() && !"()[]{}<>'\"`|;,".contains(c);
                 // The span's columns are cells; expand over whole words by
-                // going through the rows' characters and back.
+                // going through the rows' text and back.
                 let (first, last) = (row(start.0), row(end.0));
-                let first_chars: Vec<char> = first.chars().collect();
-                let (mut at, _) = row_char_range(first, start.1, start.1);
-                while at > 0 && first_chars.get(at - 1).is_some_and(|&c| is_word(c)) {
-                    at -= 1;
+                let (mut at, _) = row_range(first, Cells::columns(start.1), Cells::columns(start.1));
+                while let Some(c) = first[..at].chars().next_back().filter(|&c| is_word(c)) {
+                    at -= c.len_utf8();
                 }
-                start.1 = row_cell_of_char(first, at);
-                let last_chars: Vec<char> = last.chars().collect();
-                let (_, mut at) = row_char_range(last, end.1, end.1);
-                while last_chars.get(at).is_some_and(|&c| is_word(c)) {
-                    at += 1;
+                start.1 = Cells::of(&first[..at]).get();
+                let (_, mut at) = row_range(last, Cells::columns(end.1), Cells::columns(end.1));
+                while let Some(c) = last[at..].chars().next().filter(|&c| is_word(c)) {
+                    at += c.len_utf8();
                 }
                 if at > 0 {
-                    end.1 = row_cell_of_char(last, at - 1) + crate::editor::width(last_chars[at - 1]) - 1;
+                    end.1 = Cells::of(&last[..at]).get().saturating_sub(1);
                 }
             }
         }
@@ -137,7 +135,7 @@ impl Pane {
     }
     pub(super) fn block_height(&mut self, text: &TextSystem, index: usize) -> (f32, usize) {
         let cell = text.cell;
-        let columns = self.session.size.columns.max(1);
+        let columns = Cells::columns(self.session.size.columns.max(1));
         let block = &mut self.session.blocks[index];
         let command_lines =
             if block.kind != BlockKind::Background { command_rows(&block.command, columns).len() } else { 0 };
@@ -161,7 +159,7 @@ impl Pane {
     pub fn fit(&mut self, text: &TextSystem) {
         let cell = text.cell;
         let room = (self.rect.w - 2.0 * PAD_X - 2.0 * cell.width) / cell.width;
-        self.editor.wrap = (room.floor() as usize).saturating_sub(1).max(8);
+        self.editor.wrap = Cells::columns((room.floor() as usize).saturating_sub(1).max(8));
     }
     pub(super) fn draw_main(&mut self, scene: &mut Scene, ctx: &mut Ctx, focused: bool) {
         let (width, height) = (self.rect.w, self.rect.h);
@@ -200,7 +198,7 @@ impl Pane {
                     let rows = if block.kind == BlockKind::Background {
                         0
                     } else {
-                        command_rows(&block.command, self.session.size.columns.max(1)).len()
+                        command_rows(&block.command, Cells::columns(self.session.size.columns.max(1))).len()
                     };
                     let cell = ctx.text.cell.height;
                     y += BLOCK_PAD_TOP + META_HEIGHT + rows as f32 * cell + OUTPUT_GAP + found.line as f32 * cell;
@@ -256,7 +254,7 @@ impl Pane {
         let columns = self.session.size.columns;
         if columns >= BANNER_LARGE_COLUMNS {
             Some(BANNER_LARGE)
-        } else if columns >= BANNER[0].chars().count() + 2 {
+        } else if Cells::columns(columns) >= Cells::of(BANNER[0]) + Cells::columns(2) {
             Some(BANNER)
         } else {
             None
@@ -279,12 +277,14 @@ impl Pane {
             // sit darker. The small one stays flat: with only three rows the
             // light steps show as seams inside its strokes.
             let leaves = [Color::hex(0x5ae202), Color::hex(0xff8203), Color::hex(0xffc468)];
-            let columns = banner[0].chars().count() as f32 - 1.0;
+            let columns = Cells::of(banner[0]).get() as f32 - 1.0;
             let shine = if banner.len() > BANNER.len() { 0.22 } else { 0.0 };
             for (row, line) in banner.iter().enumerate() {
                 let light = shine * (1.0 - row as f32 / (banner.len() - 1) as f32);
-                for (column, c) in line.chars().enumerate() {
-                    let t = column as f32 / columns * 2.0;
+                let mut column = Cells::ZERO;
+                for (piece, span) in pieces(line) {
+                    let c = piece.chars().next().unwrap_or(' ');
+                    let t = column.get() as f32 / columns * 2.0;
                     let leaf =
                         if t < 1.0 { leaves[0].mix_hue(leaves[1], t) } else { leaves[1].mix_hue(leaves[2], t - 1.0) };
                     let color = if matches!(c, '█' | '▀' | '▄') {
@@ -292,8 +292,9 @@ impl Pane {
                     } else {
                         leaf.mix(theme.background, 0.55)
                     };
-                    let cx = x + column as f32 * text.cell.width;
-                    text.draw_cell(scene, c, cx, y, Style::default(), color, 1);
+                    let cx = x + column.in_points(text.cell.width);
+                    text.draw_piece(scene, piece, cx, y, Style::default(), color, span);
+                    column += span;
                 }
                 y += text.cell.height;
             }
@@ -439,16 +440,16 @@ impl Pane {
         let mut line_y = command_y;
         let mut command_rows_drawn = 0;
         if block.kind != BlockKind::Background {
-            for (index, (row, _)) in command_rows(&block.command, user_columns).iter().enumerate() {
+            for (index, (row, _)) in command_rows(&block.command, Cells::columns(user_columns)).iter().enumerate() {
                 if let Some(((l0, c0), (l1, c1))) =
                     command_selection.filter(|((l0, _), (l1, _))| (*l0..=*l1).contains(&index))
                 {
-                    let from = if index == l0 { c0 } else { 0 };
-                    let to = if index == l1 { c1 } else { usize::MAX };
-                    let (start, end) = row_char_range(row, from, to);
+                    let from = Cells::columns(if index == l0 { c0 } else { 0 });
+                    let to = Cells::columns(if index == l1 { c1 } else { usize::MAX });
+                    let (start, end) = row_range(row, from, to);
                     if end > start {
-                        let x = PAD_X + row_cell_of_char(row, start) as f32 * cell.width;
-                        let w = (row_cell_of_char(row, end) - row_cell_of_char(row, start)) as f32 * cell.width;
+                        let x = PAD_X + Cells::of(&row[..start]).in_points(cell.width);
+                        let w = Cells::of(&row[start..end]).in_points(cell.width);
                         scene.fill(Rect::new(x, line_y, w, cell.height), theme.selection);
                     }
                 }
@@ -619,19 +620,19 @@ impl Pane {
                         if line < first_line || line >= first_line + MAX_EDITOR_LINES {
                             continue;
                         }
-                        let from = if line == l0 { c0 } else { 0 };
+                        let from = if line == l0 { c0 } else { Cells::ZERO };
                         let to = if line == l1 {
                             c1
                         } else {
                             // The newline at a line's end is selected too.
                             let newline = rows.get(line + 1).is_some_and(|r| r.0 != rows[line].1);
-                            editor.row_columns(line) + usize::from(newline)
+                            editor.row_columns(line) + Cells::columns(usize::from(newline))
                         };
                         let ly = editor_y + (line - first_line) as f32 * cell.height;
                         let rect = Rect::new(
-                            text_x + from as f32 * cell.width,
+                            text_x + from.in_points(cell.width),
                             ly,
-                            (to.saturating_sub(from)) as f32 * cell.width,
+                            to.saturating_sub(from).in_points(cell.width),
                             cell.height,
                         );
                         scene.fill(rect, theme.selection);
@@ -648,14 +649,12 @@ impl Pane {
                 }
                 for (line, &(start, end)) in rows.iter().enumerate().skip(first_line).take(MAX_EDITOR_LINES) {
                     let cy = editor_y + (line - first_line) as f32 * cell.height;
-                    let mut column = 0;
-                    for (i, c) in editor.text[start..end].char_indices() {
-                        let span = crate::editor::width(c);
-                        if span > 0 {
-                            let cx = text_x + column as f32 * cell.width;
-                            text.draw_cell(scene, c, cx, cy, Style::default(), colors[start + i], span);
-                        }
+                    let (mut column, mut i) = (Cells::ZERO, start);
+                    for (piece, span) in pieces(&editor.text[start..end]) {
+                        let cx = text_x + column.in_points(cell.width);
+                        text.draw_piece(scene, piece, cx, cy, Style::default(), colors[i], span);
                         column += span;
+                        i += piece.len();
                     }
                 }
                 if let Some(rest) = hint.as_deref() {
@@ -668,7 +667,7 @@ impl Pane {
                         text.draw_mono(
                             scene,
                             rest,
-                            text_x + sc as f32 * cell.width,
+                            text_x + sc.in_points(cell.width),
                             sy,
                             Style::default(),
                             theme.text_faint,
@@ -678,19 +677,19 @@ impl Pane {
                 let (cl, cc) = editor.position(editor.cursor);
                 if cl >= first_line {
                     let cy = editor_y + (cl - first_line) as f32 * cell.height;
-                    let caret = Rect::new(text_x + cc as f32 * cell.width - 1.0, cy + 1.0, 2.0, cell.height - 2.0);
+                    let caret = Rect::new(text_x + cc.in_points(cell.width) - 1.0, cy + 1.0, 2.0, cell.height - 2.0);
                     if focused {
                         scene.mark_caret(Rect::new(caret.x + 1.0, cy, cell.width, cell.height));
                     }
                     if blink {
-                        let cx = text_x + cc as f32 * cell.width;
+                        let cx = text_x + cc.in_points(cell.width);
                         match crate::cursor::prompt() {
                             crate::cursor::Shape::Block => {
                                 scene.fill(Rect::new(cx, cy, cell.width, cell.height), theme.cursor);
                                 // The character under it, in the background's color.
                                 let under = editor.text[editor.cursor..].chars().next().filter(|&c| c != '\n');
                                 if let Some(c) = under {
-                                    text.draw_cell(scene, c, cx, cy, Style::default(), theme.background, 1);
+                                    text.draw_cell(scene, c, cx, cy, Style::default(), theme.background, Cells::ONE);
                                 }
                             }
                             crate::cursor::Shape::Underline => {
@@ -709,7 +708,7 @@ impl Pane {
                         layout,
                         completion,
                         width,
-                        text_x + word_column as f32 * cell.width,
+                        text_x + word_column.in_points(cell.width),
                         editor_y,
                     );
                 }
@@ -738,7 +737,7 @@ pub(super) fn draw_menu(
     // runs under the kind tag at the menu's right edge.
     let label_width = completion.candidates[first..first + rows]
         .iter()
-        .map(|c| c.label.chars().take(80).map(crate::editor::width).sum::<usize>() as f32 * cell.width)
+        .map(|c| Cells::of(&menu_label(&c.label)).in_points(cell.width))
         .fold(0.0, f32::max);
     let width = (label_width + 90.0).clamp(220.0, (pane_width - 2.0 * PAD_X).max(220.0));
     let footer = if completion.candidates.len() > rows { 18.0 } else { 0.0 };
@@ -762,8 +761,7 @@ pub(super) fn draw_menu(
             Kind::Command => theme.success,
             _ => theme.text,
         };
-        let label: String = candidate.label.chars().take(80).collect();
-        text.draw_mono(scene, &label, x + 12.0, ry + 3.0, Style::default(), color);
+        text.draw_mono(scene, &menu_label(&candidate.label), x + 12.0, ry + 3.0, Style::default(), color);
         let tag = match candidate.kind {
             Kind::Command => "command",
             Kind::Directory => "folder",
@@ -798,20 +796,19 @@ pub(super) fn waiting_on_ai(block: &Block, output: usize) -> bool {
     block.kind == BlockKind::Ai && block.running() && output == 0
 }
 
-pub(super) fn command_rows(command: &str, columns: usize) -> Vec<(String, bool)> {
+pub(super) fn command_rows(command: &str, columns: Cells) -> Vec<(String, bool)> {
     let mut rows = Vec::new();
     for line in command.split('\n') {
         let mut row = String::new();
-        let mut used = 0;
-        for c in line.chars() {
-            let w = crate::editor::width(c);
+        let mut used = Cells::ZERO;
+        for (piece, w) in pieces(line) {
             // Wrap on cells, the grid's own measure: a wide character that
             // would straddle the edge starts the next row instead.
-            if w > 0 && used > 0 && used + w > columns {
+            if w > Cells::ZERO && used > Cells::ZERO && used + w > columns {
                 rows.push((std::mem::take(&mut row), false));
-                used = 0;
+                used = Cells::ZERO;
             }
-            row.push(c);
+            row.push_str(piece);
             used += w;
         }
         rows.push((row, true));
@@ -819,27 +816,27 @@ pub(super) fn command_rows(command: &str, columns: usize) -> Vec<(String, bool)>
     rows
 }
 
-/// The char range of a wrapped command row covering cells `from..=to`
+/// The byte range of a wrapped command row covering cells `from..=to`
 /// (clamped to the row): selection spots are in cells, the row's text is
-/// in chars, and a wide character covers two cells.
-pub(super) fn row_char_range(row: &str, from: usize, to: usize) -> (usize, usize) {
-    let (mut start, mut end, mut used) = (None, 0, 0);
-    for (index, c) in row.chars().enumerate() {
-        let w = crate::editor::width(c);
+/// in bytes, and a wide character covers two cells.
+pub(super) fn row_range(row: &str, from: Cells, to: Cells) -> (usize, usize) {
+    let (mut start, mut end, mut used, mut at) = (None, 0, Cells::ZERO, 0);
+    for (piece, w) in pieces(row) {
         if start.is_none() && used + w > from {
-            start = Some(index);
+            start = Some(at);
         }
+        at += piece.len();
         if used <= to {
-            end = index + 1;
+            end = at;
         }
         used += w;
     }
     (start.unwrap_or(end), end)
 }
 
-/// The cell a char index starts at in a wrapped command row.
-pub(super) fn row_cell_of_char(row: &str, char_index: usize) -> usize {
-    row.chars().take(char_index).map(crate::editor::width).sum()
+/// A completion's label as the menu shows it: at most 80 characters.
+fn menu_label(label: &str) -> String {
+    label.chars().take(80).collect()
 }
 
 #[cfg(test)]
@@ -849,53 +846,81 @@ mod tests {
     #[test]
     fn command_rows_wrap_on_cells_not_chars() {
         // ASCII is unchanged: chunks of `columns` characters.
-        let rows = command_rows("abcdefg", 3);
+        let c = Cells::columns;
+        let rows = command_rows("abcdefg", c(3));
         assert_eq!(rows, vec![("abc".into(), false), ("def".into(), false), ("g".into(), true)]);
         // Wide characters take two cells each, so fewer fit a row.
-        let rows = command_rows("ab中文cd", 4);
+        let rows = command_rows("ab中文cd", c(4));
         assert_eq!(rows, vec![("ab中".into(), false), ("文cd".into(), true)]);
         // A wide character that would straddle the edge wraps whole.
-        let rows = command_rows("abc中", 4);
+        let rows = command_rows("abc中", c(4));
         assert_eq!(rows, vec![("abc".into(), false), ("中".into(), true)]);
         // Empty lines still take a row, flagged as ending their line.
-        let rows = command_rows("a\n\nb", 5);
+        let rows = command_rows("a\n\nb", c(5));
         assert_eq!(rows, vec![("a".into(), true), ("".into(), true), ("b".into(), true)]);
     }
 
     #[test]
     fn the_completion_menu_fits_wide_labels() {
         use crate::complete::{Candidate, Completion, Kind};
-        let mut scene = Scene::new();
         let mut text = TextSystem::new(14.0);
-        let theme = Theme::dark();
-        // Ten wide characters: ten chars, twenty cells.
-        let completion = Completion {
-            start: 0,
-            end: 0,
-            selected: 0,
-            candidates: vec![Candidate {
-                replacement: String::new(),
-                label: "中文中文中文中文中文".into(),
-                kind: Kind::File,
-            }],
+        let mut width = |label: &str| {
+            let completion = Completion {
+                start: 0,
+                end: 0,
+                selected: 0,
+                candidates: vec![Candidate { replacement: String::new(), label: label.into(), kind: Kind::File }],
+            };
+            let mut layout = Layout::default();
+            draw_menu(&mut Scene::new(), &mut text, &Theme::dark(), &mut layout, &completion, 800.0, 100.0, 400.0);
+            layout.menu_rows[0].0.w + 8.0
         };
-        let mut layout = Layout::default();
-        draw_menu(&mut scene, &mut text, &theme, &mut layout, &completion, 800.0, 100.0, 400.0);
-        let (row, _) = layout.menu_rows[0];
+        // Ten wide characters: ten chars, twenty cells.
+        let cjk = width("中文中文中文中文中文");
+        // Ten emoji with skin tones: twenty chars, also twenty cells.
+        let emoji = width(&"👍🏽".repeat(10));
+        let cell = TextSystem::new(14.0).cell.width;
         // The row must leave room for the label's 20 cells plus the tag.
-        assert!(row.w + 8.0 >= 20.0 * text.cell.width + 90.0, "menu width {} for a 20-cell label", row.w + 8.0);
+        assert!(cjk >= 20.0 * cell + 90.0, "menu width {cjk} for a 20-cell label");
+        assert_eq!(emoji, cjk, "a 20-cell label is 20 cells whatever its characters");
     }
 
     #[test]
-    fn row_char_range_maps_cells_to_chars() {
-        // Cells: a = 0, 中 = 1..=2, b = 3.
+    fn command_rows_keep_emoji_sequences_whole() {
+        let c = Cells::columns;
+        // ❤️ takes two cells, so a 3-cell row holds a and it, not the b.
+        let rows = command_rows("a❤\u{fe0f}b", c(3));
+        assert_eq!(rows, vec![("a❤\u{fe0f}".into(), false), ("b".into(), true)]);
+        // The family is one two-cell character: it never splits.
+        let family = "👨\u{200d}👩\u{200d}👧";
+        let rows = command_rows(&format!("x{family}{family}"), c(4));
+        assert_eq!(rows, vec![(format!("x{family}"), false), (family.to_owned(), true)]);
+    }
+
+    #[test]
+    fn mono_text_advances_by_cells() {
+        let mut text = TextSystem::new(14.0);
+        let cell = text.cell.width;
+        let mut scene = Scene::new();
+        for line in ["ls -la", "ls 中文", "❤\u{fe0f} 👍🏽 👨\u{200d}👩\u{200d}👧"] {
+            let drawn = text.draw_mono(&mut scene, line, 0.0, 0.0, Style::default(), Color::hex(0xffffff));
+            assert_eq!(drawn, Cells::of(line).in_points(cell), "{line}");
+        }
+    }
+
+    #[test]
+    fn row_range_maps_cells_to_bytes() {
+        let c = Cells::columns;
+        // Cells: a = 0, 中 = 1..=2, b = 3; bytes: a = 0, 中 = 1..4, b = 4.
         let row = "a中b";
-        assert_eq!(row_char_range(row, 0, 0), (0, 1));
-        assert_eq!(row_char_range(row, 1, 2), (1, 2));
-        assert_eq!(row_char_range(row, 2, 2), (1, 2), "a cell inside a wide char is that char");
-        assert_eq!(row_char_range(row, 3, 3), (2, 3));
-        assert_eq!(row_char_range(row, 0, 99), (0, 3), "past the end clamps");
-        assert_eq!(row_cell_of_char(row, 2), 3);
-        assert_eq!(row_cell_of_char(row, 0), 0);
+        assert_eq!(row_range(row, c(0), c(0)), (0, 1));
+        assert_eq!(row_range(row, c(1), c(2)), (1, 4));
+        assert_eq!(row_range(row, c(2), c(2)), (1, 4), "a cell inside a wide char is that char");
+        assert_eq!(row_range(row, c(3), c(3)), (4, 5));
+        assert_eq!(row_range(row, c(0), c(99)), (0, 5), "past the end clamps");
+        // An emoji sequence is one two-cell character, as on the grid.
+        let row = "a👍🏽b";
+        assert_eq!(row_range(row, c(1), c(1)), (1, 9));
+        assert_eq!(row_range(row, c(3), c(3)), (9, 10));
     }
 }

@@ -144,6 +144,8 @@ extern "C" fn on_event(raw: *const RawEvent, context: *mut c_void) {
     // SAFETY: the shim passes a valid event and the context set up in
     // `window_new`, which lives for the rest of the process.
     let (raw, sender) = unsafe { (&*raw, &*(context as *const Sender<Msg>)) };
+    // Haiku reports the mouse in points (its scale is 1).
+    let at = crate::units::Point::new(raw.x, raw.y);
     let event = match raw.kind {
         1 => {
             let bytes = raw.bytes[..raw.nbytes.clamp(0, 16) as usize].to_vec();
@@ -154,10 +156,10 @@ extern "C" fn on_event(raw: *const RawEvent, context: *mut c_void) {
                 bytes,
             })
         }
-        2 => UiEvent::MouseDown { x: raw.x, y: raw.y, buttons: raw.buttons, clicks: raw.clicks, mods: raw.modifiers },
-        3 => UiEvent::MouseUp { x: raw.x, y: raw.y },
-        4 => UiEvent::MouseMoved { x: raw.x, y: raw.y, buttons: raw.buttons },
-        5 => UiEvent::Wheel { dx: raw.dx, dy: raw.dy, x: raw.x, y: raw.y, mods: raw.modifiers, precise: false },
+        2 => UiEvent::MouseDown { at, buttons: raw.buttons, clicks: raw.clicks, mods: raw.modifiers },
+        3 => UiEvent::MouseUp { at },
+        4 => UiEvent::MouseMoved { at, buttons: raw.buttons },
+        5 => UiEvent::Wheel { dx: raw.dx, dy: raw.dy, at, mods: raw.modifiers, precise: false },
         6 => UiEvent::Resize { width: raw.width.max(1) as u32, height: raw.height.max(1) as u32, scale: 1.0 },
         7 => UiEvent::Focus(raw.buttons != 0),
         8 => UiEvent::Close,

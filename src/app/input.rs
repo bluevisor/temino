@@ -79,8 +79,8 @@ impl App {
             UiEvent::Preedit(text) => self.view.preedit = text,
             UiEvent::Background(index) => self.set_background(index),
             UiEvent::Shell(index) => self.set_shell(index),
-            UiEvent::Wheel { dy, x, y, precise, .. } => {
-                let (x, y) = (x / self.size.zoom, y / self.size.zoom);
+            UiEvent::Wheel { dy, at, precise, .. } => {
+                let Point { x, y, .. } = self.size.unzoom().to(at);
                 if self.prefs.strip == TabStrip::Left && self.tab_area().contains(x, y) {
                     self.scroll_sidebar(dy * if precise { 48.0 } else { SIDEBAR_ROW });
                 } else if let Some((SETTINGS, _)) = self.pane_at(x, y) {
@@ -92,11 +92,18 @@ impl App {
                     }
                 }
             }
-            UiEvent::MouseDown { x, y, buttons, clicks, mods } => {
-                self.mouse_down(x / self.size.zoom, y / self.size.zoom, buttons, clicks, mods)
+            UiEvent::MouseDown { at, buttons, clicks, mods } => {
+                let Point { x, y, .. } = self.size.unzoom().to(at);
+                self.mouse_down(x, y, buttons, clicks, mods)
             }
-            UiEvent::MouseMoved { x, y, buttons } => self.mouse_moved(x / self.size.zoom, y / self.size.zoom, buttons),
-            UiEvent::MouseUp { x, y } => self.mouse_up(x / self.size.zoom, y / self.size.zoom),
+            UiEvent::MouseMoved { at, buttons } => {
+                let Point { x, y, .. } = self.size.unzoom().to(at);
+                self.mouse_moved(x, y, buttons)
+            }
+            UiEvent::MouseUp { at } => {
+                let Point { x, y, .. } = self.size.unzoom().to(at);
+                self.mouse_up(x, y)
+            }
         }
     }
     /// A key: the keys file's binding for it, else the default.
@@ -722,15 +729,14 @@ impl App {
         }
         let Self { scene, ctx, view: View { preedit, .. }, .. } = self;
         let cell = ctx.text.cell;
-        let width = crate::editor::columns(preedit) as f32 * cell.width;
+        let width = Cells::of(preedit).in_points(cell.width);
         scene.set_origin(0.0, 0.0);
         scene.set_layer(LAYER_OVERLAY);
         scene.fill(Rect::new(caret.x, caret.y, width, cell.height), ctx.theme.background);
         let mut x = caret.x;
-        for c in preedit.chars() {
-            let span = crate::editor::width(c);
-            ctx.text.draw_cell(scene, c, x, caret.y, crate::text::Style::default(), ctx.theme.text, span.max(1));
-            x += span as f32 * cell.width;
+        for (piece, span) in pieces(preedit) {
+            ctx.text.draw_piece(scene, piece, x, caret.y, crate::text::Style::default(), ctx.theme.text, span);
+            x += span.in_points(cell.width);
         }
         scene.fill(Rect::new(caret.x, caret.y + cell.height - 2.0, width, 1.0), ctx.theme.text);
         scene.set_layer(LAYER_CONTENT);
@@ -739,8 +745,10 @@ impl App {
     /// candidate window opens beside it.
     pub(super) fn report_caret(&mut self) {
         let Some(caret) = self.scene.caret else { return };
-        let zoom = self.size.zoom;
-        let at = [(caret.x * zoom) as i32, (caret.y * zoom) as i32, (caret.h * zoom) as i32];
+        // Back from layout to the window's points, which the platform takes.
+        let zoom = self.size.unzoom().inverse();
+        let top = zoom.to(Point::new(caret.x, caret.y));
+        let at = [top.x as i32, top.y as i32, zoom.length(caret.h) as i32];
         if self.view.caret_sent != Some(at) {
             self.view.caret_sent = Some(at);
             platform::set_text_caret(at[0], at[1], at[2]);

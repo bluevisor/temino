@@ -3,6 +3,7 @@
 //! deliver the same events and take finished BGRA frames to show.
 
 use crate::keys::Named;
+use crate::units::{Point, Points};
 
 // Shared code reaches the OS only through `api`'s list (`Platform`), so a
 // function one OS lacks fails every build, not just that OS's.
@@ -196,20 +197,18 @@ impl KeyEvent {
 #[derive(Debug, Clone)]
 pub enum UiEvent {
     Key(KeyEvent),
+    /// Mouse events are at a point in the window's logical points.
     MouseDown {
-        x: f32,
-        y: f32,
+        at: Point<Points>,
         buttons: i32,
         clicks: i32,
         mods: u32,
     },
     MouseUp {
-        x: f32,
-        y: f32,
+        at: Point<Points>,
     },
     MouseMoved {
-        x: f32,
-        y: f32,
+        at: Point<Points>,
         buttons: i32,
     },
     /// In wheel notches (3 lines each), positive down; `precise` for a
@@ -217,8 +216,7 @@ pub enum UiEvent {
     Wheel {
         dx: f32,
         dy: f32,
-        x: f32,
-        y: f32,
+        at: Point<Points>,
         mods: u32,
         precise: bool,
     },

@@ -14,6 +14,7 @@ use crate::scene::{Quad, Rect, Scene};
 use crate::session::Block;
 use crate::text::{Style, TextSystem, UI};
 use crate::theme::{Color, Theme};
+use crate::units::Cells;
 
 /// A normalized selection: start <= end, as (line, column) in a block.
 pub type Span = ((usize, usize), (usize, usize));
@@ -119,7 +120,8 @@ pub fn draw_grid(scene: &mut Scene, text: &mut TextSystem, theme: &Theme, mut vi
     let cell = text.cell;
     // Cells are whole physical pixels, so from a whole-pixel start every
     // row and column tiles with no seam.
-    (view.x, view.y) = scene.snap(view.x, view.y);
+    let start = scene.snap(crate::units::Point::new(view.x, view.y));
+    (view.x, view.y) = (start.x, start.y);
     let term = &view.block.term;
     let grid = term.grid();
     let colors = term.colors();
@@ -194,7 +196,7 @@ pub fn draw_grid(scene: &mut Scene, text: &mut TextSystem, theme: &Theme, mut vi
             }
             let (fg, _) = cell_colors(c, theme, colors);
             let x = view.x + column as f32 * cell.width;
-            let span = if c.flags.contains(Flags::WIDE_CHAR) { 2 } else { 1 };
+            let span = Cells::columns(if c.flags.contains(Flags::WIDE_CHAR) { 2 } else { 1 });
             if !c.flags.contains(Flags::HIDDEN) {
                 let style = Style { bold: c.flags.contains(Flags::BOLD), italic: c.flags.contains(Flags::ITALIC) };
                 match ligature[column] {
@@ -202,7 +204,7 @@ pub fn draw_grid(scene: &mut Scene, text: &mut TextSystem, theme: &Theme, mut vi
                     None => text.draw_cluster(scene, c.c, c.zerowidth().unwrap_or(&[]), x, y, style, fg, span),
                 }
             }
-            let width = cell.width * span as f32;
+            let width = span.in_points(cell.width);
             if c.flags.intersects(Flags::ALL_UNDERLINES) {
                 scene.fill(Rect::new(x, y + cell.underline, width, cell.stroke), fg);
                 if c.flags.contains(Flags::DOUBLE_UNDERLINE) {
@@ -249,7 +251,7 @@ pub fn draw_grid(scene: &mut Scene, text: &mut TextSystem, theme: &Theme, mut vi
                                 bold: under.flags.contains(Flags::BOLD),
                                 italic: under.flags.contains(Flags::ITALIC),
                             };
-                            text.draw_cell(scene, under.c, x, y, style, theme.background, 1);
+                            text.draw_cell(scene, under.c, x, y, style, theme.background, Cells::ONE);
                         }
                     }
                 }

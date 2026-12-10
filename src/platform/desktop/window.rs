@@ -15,10 +15,10 @@ pub(super) struct Win {
     pub(super) sender: Sender<Msg>,
     pub(super) scale: f64,
     pub(super) modifiers: ModifiersState,
-    /// The pointer, in logical pixels.
-    pub(super) pointer: (f32, f32),
+    /// The pointer, in the window's points.
+    pub(super) pointer: Point<Points>,
     pub(super) buttons: i32,
-    pub(super) last_click: Option<(Instant, (f32, f32), i32)>,
+    pub(super) last_click: Option<(Instant, Point<Points>, i32)>,
     pub(super) clicks: i32,
     /// An input method is composing: its keys aren't ours.
     pub(super) composing: bool,
@@ -58,12 +58,8 @@ impl Win {
         if window.is_minimized() == Some(true) || window.fullscreen().is_some() {
             return;
         }
-        // winit on macOS places a new window by its content, not its frame.
-        let position = if cfg!(target_os = "macos") { window.inner_position() } else { window.outer_position() };
-        let Ok(position) = position else { return };
-        let position = position.to_logical::<f64>(self.scale);
-        let size = window.inner_size().to_logical::<f64>(self.scale);
-        let frame = format!("{:.0},{:.0},{:.0},{:.0}", position.x, position.y, size.width, size.height);
+        let Some(placement) = Placement::of(window, self.scale) else { return };
+        let frame = placement.to_setting();
         if crate::setting("window").as_deref() != Some(frame.as_str()) {
             crate::save_setting("window", &frame);
         }
@@ -225,20 +221,12 @@ impl Handler {
         let place = match parent {
             Some(parent) => {
                 // A little down and right of the window it came from, its size.
-                let window = &parent.window;
-                let position =
-                    if cfg!(target_os = "macos") { window.inner_position() } else { window.outer_position() };
-                let size = window.inner_size().to_logical::<f64>(parent.scale);
-                position.ok().map(|p| {
-                    let p = p.to_logical::<f64>(parent.scale);
-                    (p.x + CASCADE, p.y + CASCADE, size.width, size.height)
-                })
+                Placement::of(&parent.window, parent.scale).map(|placement| placement.cascade(CASCADE))
             }
             None => saved_frame(),
         };
-        if let Some((x, y, width, height)) = place {
-            attributes =
-                attributes.with_position(LogicalPosition::new(x, y)).with_inner_size(LogicalSize::new(width, height));
+        if let Some(place) = place {
+            attributes = place.apply(attributes);
         }
         let window = match event_loop.create_window(attributes) {
             Ok(window) => Arc::new(window),
@@ -283,7 +271,7 @@ impl Handler {
             sender: sender.clone(),
             scale: window.scale_factor(),
             modifiers: ModifiersState::empty(),
-            pointer: (0.0, 0.0),
+            pointer: Point::new(0.0, 0.0),
             buttons: 0,
             last_click: None,
             clicks: 0,
@@ -618,9 +606,9 @@ impl ApplicationHandler<(u32, Request)> for Handler {
                 }
             }
             WindowEvent::CursorMoved { position, .. } => {
-                win.pointer = ((position.x / win.scale) as f32, (position.y / win.scale) as f32);
-                let (x, y) = win.pointer;
-                win.send(UiEvent::MouseMoved { x, y, buttons: win.buttons });
+                let position = position.to_logical::<f32>(win.scale);
+                win.pointer = Point::new(position.x, position.y);
+                win.send(UiEvent::MouseMoved { at: win.pointer, buttons: win.buttons });
             }
             WindowEvent::MouseInput { state, button, .. } => {
                 let bit = match button {
@@ -629,22 +617,22 @@ impl ApplicationHandler<(u32, Request)> for Handler {
                     MouseButton::Middle => buttons::TERTIARY,
                     _ => return,
                 };
-                let (x, y) = win.pointer;
+                let at = win.pointer;
                 if state == ElementState::Pressed {
                     let now = Instant::now();
-                    let repeat = win.last_click.is_some_and(|(at, (px, py), b)| {
+                    let repeat = win.last_click.is_some_and(|(when, last, b)| {
                         b == bit
-                            && now.duration_since(at) < DOUBLE_CLICK
-                            && (px - x).abs() < 4.0
-                            && (py - y).abs() < 4.0
+                            && now.duration_since(when) < DOUBLE_CLICK
+                            && (last.x - at.x).abs() < 4.0
+                            && (last.y - at.y).abs() < 4.0
                     });
                     win.clicks = if repeat { win.clicks + 1 } else { 1 };
-                    win.last_click = Some((now, (x, y), bit));
+                    win.last_click = Some((now, at, bit));
                     win.buttons |= bit;
-                    win.send(UiEvent::MouseDown { x, y, buttons: bit, clicks: win.clicks, mods: win.mods() });
+                    win.send(UiEvent::MouseDown { at, buttons: bit, clicks: win.clicks, mods: win.mods() });
                 } else {
                     win.buttons &= !bit;
-                    win.send(UiEvent::MouseUp { x, y });
+                    win.send(UiEvent::MouseUp { at });
                 }
             }
             WindowEvent::MouseWheel { delta, .. } => {
@@ -656,8 +644,7 @@ impl ApplicationHandler<(u32, Request)> for Handler {
                         ((-x / line) as f32 / 3.0, (-y / line) as f32 / 3.0, true)
                     }
                 };
-                let (x, y) = win.pointer;
-                win.send(UiEvent::Wheel { dx, dy, x, y, mods: win.mods(), precise });
+                win.send(UiEvent::Wheel { dx, dy, at: win.pointer, mods: win.mods(), precise });
             }
             _ => {}
         }

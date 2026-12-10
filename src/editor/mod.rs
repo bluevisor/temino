@@ -7,6 +7,8 @@ mod tests;
 
 pub use history::History;
 
+use crate::units::{next_boundary, prev_boundary, Cells};
+
 pub struct Editor {
     pub text: String,
     /// Byte offset of the caret.
@@ -18,55 +20,11 @@ pub struct Editor {
     browsing: Option<(usize, String)>,
     /// The column Up/Down aims for, and where the caret was when it last
     /// moved that way: passing a shorter line doesn't lose the column.
-    goal: Option<(usize, usize)>,
+    goal: Option<(usize, Cells)>,
     /// Cells a row holds before the text wraps onto the next one (0: no
     /// limit). The pane sets it from its width; rows are what Up/Down,
     /// clicks and drawing count.
-    pub wrap: usize,
-}
-
-/// A character that belongs to the one before it on screen: a combining
-/// mark, a variation selector (❤️), a skin tone (👍🏽), a joiner (👨‍👩‍👧), a
-/// keycap (1️⃣) or a flag tag.
-fn extends(c: char) -> bool {
-    matches!(c, '\u{200c}' | '\u{200d}' | '\u{fe00}'..='\u{fe0f}' | '\u{20e3}' | '\u{1f3fb}'..='\u{1f3ff}' | '\u{e0020}'..='\u{e007f}')
-        || (!c.is_control() && unicode_width::UnicodeWidthChar::width(c) == Some(0))
-}
-
-fn is_regional(c: char) -> bool {
-    ('\u{1f1e6}'..='\u{1f1ff}').contains(&c)
-}
-
-/// Whether `c` stays on screen as one character with the `before` it.
-fn joins(before: char, c: char) -> bool {
-    extends(c) || before == '\u{200d}'
-}
-
-/// The start of the character the caret is after, a whole emoji sequence
-/// or accented letter at once, so Backspace and Left never split one.
-fn prev_boundary(text: &str, at: usize) -> usize {
-    let mut chars = text[..at].char_indices().rev().peekable();
-    let Some((mut start, mut c)) = chars.next() else { return 0 };
-    if is_regional(c) {
-        // Flags are pairs of letters: 🇺🇸 is U then S.
-        let run = text[..start].chars().rev().take_while(|&c| is_regional(c)).count();
-        if run % 2 == 1 {
-            return prev_boundary_char(text, start);
-        }
-        return start;
-    }
-    while let Some(&(i, before)) = chars.peek() {
-        if !joins(before, c) || before == '\n' {
-            break;
-        }
-        (start, c) = (i, before);
-        chars.next();
-    }
-    start
-}
-
-fn prev_boundary_char(text: &str, at: usize) -> usize {
-    text[..at].char_indices().next_back().map_or(0, |(i, _)| i)
+    pub wrap: Cells,
 }
 
 /// Removes the last whole character — an emoji sequence, a flag, an
@@ -80,36 +38,21 @@ pub fn pop_grapheme(text: &mut String) {
     }
 }
 
-/// The end of the character the caret is before (see `prev_boundary`).
-fn next_boundary(text: &str, at: usize) -> usize {
-    let mut chars = text[at..].chars();
-    let Some(mut c) = chars.next() else { return at };
-    let mut end = at + c.len_utf8();
-    if is_regional(c) {
-        // Flags pair from the start of the run of letters.
-        let run = text[..at].chars().rev().take_while(|&c| is_regional(c)).count();
-        match chars.next() {
-            Some(next) if run % 2 == 0 && is_regional(next) => return end + next.len_utf8(),
-            _ => return end,
-        }
-    }
-    for next in chars {
-        if c == '\n' || !joins(c, next) {
-            break;
-        }
-        end += next.len_utf8();
-        c = next;
-    }
-    end
-}
-
 fn is_word(c: char) -> bool {
     c.is_alphanumeric() || c == '_'
 }
 
 impl Editor {
     pub fn new() -> Editor {
-        Editor { text: String::new(), cursor: 0, anchor: None, undo: Vec::new(), browsing: None, goal: None, wrap: 0 }
+        Editor {
+            text: String::new(),
+            cursor: 0,
+            anchor: None,
+            undo: Vec::new(),
+            browsing: None,
+            goal: None,
+            wrap: Cells::ZERO,
+        }
     }
 
     fn snapshot(&mut self) {
@@ -341,13 +284,13 @@ impl Editor {
         let mut start = 0;
         loop {
             let end = self.line_end(start);
-            let (mut row, mut at, mut cells) = (start, start, 0);
+            let (mut row, mut at, mut cells) = (start, start, Cells::ZERO);
             while at < end {
                 let next = next_boundary(&self.text, at).min(end);
-                let span = columns(&self.text[at..next]);
-                if self.wrap > 0 && cells + span > self.wrap && at > row {
+                let span = Cells::of(&self.text[at..next]);
+                if self.wrap > Cells::ZERO && cells + span > self.wrap && at > row {
                     rows.push((row, at));
-                    (row, cells) = (at, 0);
+                    (row, cells) = (at, Cells::ZERO);
                 }
                 cells += span;
                 at = next;
@@ -370,32 +313,32 @@ impl Editor {
     }
 
     /// Cells row `line` takes.
-    pub fn row_columns(&self, line: usize) -> usize {
-        self.rows().get(line).map_or(0, |&(a, b)| columns(&self.text[a..b]))
+    pub fn row_columns(&self, line: usize) -> Cells {
+        self.rows().get(line).map_or(Cells::ZERO, |&(a, b)| Cells::of(&self.text[a..b]))
     }
 
     /// (row, column in cells) of a byte offset: CJK takes two cells. Where
     /// a line wraps, the offset is at the start of the next row.
-    pub fn position(&self, at: usize) -> (usize, usize) {
+    pub fn position(&self, at: usize) -> (usize, Cells) {
         let rows = self.rows();
         let line = rows.iter().rposition(|&(start, _)| start <= at).unwrap_or(0);
         let start = rows[line].0;
-        (line, columns(&self.text[start..at.min(rows[line].1).max(start)]))
+        (line, Cells::of(&self.text[start..at.min(rows[line].1).max(start)]))
     }
 
     /// Byte offset of (row, column in cells), clamped; a column inside a
     /// wide character lands before it.
-    pub fn offset(&self, line: usize, column: usize) -> usize {
+    pub fn offset(&self, line: usize, column: Cells) -> usize {
         let rows = self.rows();
         let Some(&(start, end)) = rows.get(line) else { return self.text.len() };
         // Past the end of a wrapped row: before its last character, since
         // its end is the next row's start.
         let soft = rows.get(line + 1).is_some_and(|&(next, _)| next == end);
-        let (mut at, mut cells) = (start, 0);
+        let (mut at, mut cells) = (start, Cells::ZERO);
         while at < end {
             // A whole emoji sequence at a time, so the caret never lands inside one.
             let next = next_boundary(&self.text, at).min(end);
-            cells += columns(&self.text[at..next]);
+            cells += Cells::of(&self.text[at..next]);
             if cells > column || (soft && next == end) {
                 return at;
             }
@@ -472,14 +415,4 @@ impl Editor {
             })
             .map(|entry| &entry[self.text.len()..])
     }
-}
-
-/// Cells a character takes on screen: 2 for CJK and other wide forms.
-pub fn width(c: char) -> usize {
-    unicode_width::UnicodeWidthChar::width(c).unwrap_or(0).max(if c == '\t' { 1 } else { 0 })
-}
-
-/// Cells a line of text takes.
-pub fn columns(text: &str) -> usize {
-    text.chars().map(width).sum()
 }

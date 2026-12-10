@@ -49,6 +49,7 @@ mod store;
 mod text;
 mod theme;
 mod ui;
+mod units;
 mod update;
 mod viewer;
 

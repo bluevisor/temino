@@ -25,6 +25,7 @@ use crate::session::{Block, BlockKind, Credits, GridSize, Link, Notice, Phase, S
 use crate::text::{Style, TextSystem, UI, UI_BOLD};
 use crate::theme::{Color, Theme, SURFACE_LIFT};
 use crate::ui::{self, GridView, Span};
+use crate::units::{pieces, Cells};
 use crate::Msg;
 use crate::PaneId;
 
@@ -701,7 +702,7 @@ fn folder_name(path: &str) -> String {
 mod tests {
     use std::time::Duration;
 
-    use super::{ago, command_gist, command_rows};
+    use super::{ago, command_gist, command_rows, Cells};
 
     #[test]
     fn ago_rounds_to_the_minute() {
@@ -724,7 +725,7 @@ mod tests {
 
     #[test]
     fn command_rows_wrap_and_mark_line_ends() {
-        let rows = command_rows("echo hello\n\nls", 4);
+        let rows = command_rows("echo hello\n\nls", Cells::columns(4));
         let expected = [("echo", false), (" hel", false), ("lo", true), ("", true), ("ls", true)];
         assert_eq!(rows, expected.map(|(s, end)| (s.to_owned(), end)));
     }

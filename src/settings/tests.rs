@@ -62,7 +62,7 @@ fn every_control_can_be_clicked() {
     let mut actions = Vec::new();
     for section in Section::shown(&values) {
         page.show(section);
-        scene.reset(1100.0, 8000.0, 1.0, theme.background);
+        scene.reset(1100.0, 8000.0, crate::units::Scale::new(1.0), theme.background);
         page.draw(&mut scene, &mut text, &theme, rect, &values, (0.0, 0.0));
         let bar: Vec<Action> = Section::shown(&values).into_iter().map(Action::Section).collect();
         let drawn: Vec<Action> = page.hits.iter().map(|&(_, a)| a).collect();
@@ -164,7 +164,7 @@ fn the_theme_editor_offers_every_color_of_a_theme_of_your_own() {
     let values = Values { editor: Some(edit), ..sample() };
     let mut page = Page::default();
     let rect = Rect::new(200.0, 0.0, 900.0, 3000.0);
-    scene.reset(1100.0, 3000.0, 1.0, theme.background);
+    scene.reset(1100.0, 3000.0, crate::units::Scale::new(1.0), theme.background);
     page.draw(&mut scene, &mut text, &theme, rect, &values, (0.0, 0.0));
     let actions: Vec<Action> = page.hits.iter().map(|&(_, a)| a).collect();
     // The editor: name, 5 + 8 + 8 colors, hex, three nudges, delete.
@@ -209,7 +209,7 @@ fn drawing_clamps_a_scroll_the_content_no_longer_reaches() {
     let mut page = Page { content_height: 900.0, view_height: 600.0, ..Page::default() };
     page.scroll = 300.0;
     let rect = Rect::new(0.0, 0.0, 900.0, 2000.0);
-    scene.reset(900.0, 2000.0, 1.0, theme.background);
+    scene.reset(900.0, 2000.0, crate::units::Scale::new(1.0), theme.background);
     page.draw(&mut scene, &mut text, &theme, rect, &values, (0.0, 0.0));
     assert_eq!(page.scroll, 0.0);
     // Content still taller than the view: the scroll is capped at
@@ -217,7 +217,7 @@ fn drawing_clamps_a_scroll_the_content_no_longer_reaches() {
     page.content_height = 900.0;
     page.scroll = 500.0;
     let rect = Rect::new(0.0, 0.0, 900.0, 600.0);
-    scene.reset(900.0, 600.0, 1.0, theme.background);
+    scene.reset(900.0, 600.0, crate::units::Scale::new(1.0), theme.background);
     page.draw(&mut scene, &mut text, &theme, rect, &values, (0.0, 0.0));
     assert_eq!(page.scroll, 300.0);
 }
@@ -277,7 +277,7 @@ fn draw_once(page: &mut Page, values: &Values) -> Vec<Action> {
     let mut text = TextSystem::new(14.0);
     let theme = Theme::dark();
     let rect = Rect::new(200.0, 0.0, 900.0, 8000.0);
-    scene.reset(1100.0, 8000.0, 1.0, theme.background);
+    scene.reset(1100.0, 8000.0, crate::units::Scale::new(1.0), theme.background);
     page.draw(&mut scene, &mut text, &theme, rect, values, (0.0, 0.0));
     page.hits.iter().map(|&(_, a)| a).collect()
 }
@@ -359,7 +359,7 @@ fn font_name_at(text: &mut TextSystem) -> Rect {
     let mut scene = Scene::new();
     let theme = Theme::dark();
     let mut page = Page::default();
-    scene.reset(1100.0, 8000.0, 1.0, theme.background);
+    scene.reset(1100.0, 8000.0, crate::units::Scale::new(1.0), theme.background);
     page.draw(&mut scene, text, &theme, Rect::new(200.0, 0.0, 900.0, 8000.0), &sample(), (0.0, 0.0));
     page.hits.iter().find(|&&(_, a)| a == Action::List(List::Fonts)).map(|&(rect, _)| rect).unwrap()
 }
@@ -420,7 +420,7 @@ fn a_preview_does_not_move_the_page() {
     let mut page = Page::default();
     let rect = Rect::new(200.0, 0.0, 900.0, 8000.0);
     let mut layout = |page: &mut Page, text: &mut TextSystem, previewing: bool| {
-        scene.reset(1100.0, 8000.0, 1.0, theme.background);
+        scene.reset(1100.0, 8000.0, crate::units::Scale::new(1.0), theme.background);
         let values = Values { previewing, ..sample() };
         page.draw(&mut scene, text, &theme, rect, &values, (0.0, 0.0));
         page.hits.iter().map(|&(r, _)| (r.x, r.y)).collect::<Vec<_>>()
