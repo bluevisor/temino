@@ -16,7 +16,7 @@ impl Pane {
             && matches!(named, Some(Named::Left | Named::Right | Named::Backspace));
         // Command shortcuts work in every mode.
         if key.cmd() && !key.ctrl() && !line_edit {
-            let handled = bindings::default_command(&key).is_some_and(|command| self.command(ctx, command));
+            let handled = bindings::pane_command(&key).is_some_and(|command| self.command(ctx, command));
             // Off Haiku, Command is never Meta: an unbound shortcut does nothing.
             if handled || !cfg!(target_os = "haiku") {
                 return;
@@ -110,7 +110,7 @@ impl Pane {
     pub(super) fn find_key(&mut self, key: &KeyEvent, named: Option<Named>) -> bool {
         let Some(find) = self.view.find.as_mut() else { return false };
         if key.cmd() && !key.ctrl() {
-            match bindings::default_command(key) {
+            match bindings::pane_command(key) {
                 Some(Command::FindNext) => find.step(true),
                 Some(Command::FindPrevious) => find.step(false),
                 Some(Command::SelectAll | Command::Find) => find.selected = !find.query.is_empty(),

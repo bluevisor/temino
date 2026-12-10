@@ -217,6 +217,23 @@ impl Command {
         self.spec().2
     }
 
+    /// Whether the pane runs it (Pane::command), not the window.
+    pub const fn is_pane(self) -> bool {
+        matches!(
+            self,
+            Copy | CopyCommand
+                | Paste
+                | SelectAll
+                | Undo
+                | Clear
+                | Find
+                | FindNext
+                | FindPrevious
+                | PreviousBlock
+                | NextBlock
+        )
+    }
+
     /// The command the keys file calls `name`.
     pub fn from_name(name: &str) -> Option<Command> {
         ALL.into_iter().find(|command| command.name() == name)
@@ -287,11 +304,24 @@ fn unshifted(c: char, shift: bool) -> char {
 /// default naming more of what's held wins (⇧⌘E splits up, ⌘E down), and
 /// between equals the earlier in the table.
 pub fn default_command(event: &KeyEvent) -> Option<Command> {
+    closest(event, |_| true)
+}
+
+/// The pane's own command a key runs by default: as `default_command`,
+/// among the pane's commands alone. A key that reaches the pane itself
+/// (the remote-control API's `send_keys`) gets the pane's nearest one, as
+/// ⌘⌥↑ there selects the previous command, though in the window it's a
+/// move to the pane above.
+pub fn pane_command(event: &KeyEvent) -> Option<Command> {
+    closest(event, Command::is_pane)
+}
+
+fn closest(event: &KeyEvent, among: impl Fn(Command) -> bool) -> Option<Command> {
     let held = event.mods & (mods::SHIFT | mods::COMMAND | mods::CONTROL | mods::OPTION);
     let exact = mods::COMMAND | mods::CONTROL;
     let c = event.base_char().map(|c| unshifted(c, held & mods::SHIFT != 0));
     let mut best: Option<(u32, Command)> = None;
-    for &(command, combo) in defaults() {
+    for &(command, combo) in defaults().iter().filter(|(command, _)| among(*command)) {
         if combo.mods & exact != held & exact || combo.mods & !held != 0 {
             continue;
         }
@@ -389,6 +419,52 @@ mod tests {
         // ⌘1 picks a tab everywhere, ⌘⌥1 too.
         assert_eq!(run(cmd, '1'), Some(Tab1));
         assert_eq!(run(cmd | option, '9'), Some(Tab9));
+    }
+
+    /// What a ⌘ key sent straight to a pane (remote control's send_keys)
+    /// ran before the command table: the pane's own match, which took any
+    /// Shift or Option with it.
+    fn pane_before(event: &KeyEvent) -> Option<Command> {
+        match (event.named, event.base_char()?) {
+            (Some(Named::Up), _) => Some(PreviousBlock),
+            (Some(Named::Down), _) => Some(NextBlock),
+            (Some(_), _) => None,
+            (None, 'c') if event.mods & mods::SHIFT != 0 => Some(CopyCommand),
+            (None, 'c') => Some(Copy),
+            (None, 'v') => Some(Paste),
+            (None, 'k') => Some(Clear),
+            (None, 'f') => Some(Find),
+            (None, 'g') if event.mods & mods::SHIFT != 0 => Some(FindPrevious),
+            (None, 'g') => Some(FindNext),
+            (None, 'a') => Some(SelectAll),
+            (None, 'z') => Some(Undo),
+            _ => None,
+        }
+    }
+
+    #[test]
+    fn keys_sent_to_a_pane_run_what_they_ran_before() {
+        // ⌘⌥↑ is the pane above in the window, but the previous command
+        // when it's sent to the pane itself.
+        let up = press(Some(Named::Up), mods::COMMAND | mods::OPTION, '\0');
+        assert_eq!(default_command(&up), Some(PaneUp));
+        assert_eq!(pane_command(&up), Some(PreviousBlock));
+        let mut keys: Vec<KeyEvent> = [Named::Up, Named::Down, Named::Left, Named::Right, Named::Enter, Named::PageUp]
+            .into_iter()
+            .map(|named| press(Some(named), 0, '\0'))
+            .collect();
+        keys.extend("abcdefghijklmnopqrstuvwxyz0123456789[]`=-,\\".chars().map(|c| press(None, 0, c)));
+        for key in keys {
+            for extra in [0, mods::SHIFT, mods::OPTION, mods::SHIFT | mods::OPTION] {
+                let event = KeyEvent { mods: mods::COMMAND | extra, ..key.clone() };
+                assert_eq!(pane_command(&event), pane_before(&event), "{:?} {extra:#x}", (event.named, event.raw_char));
+            }
+        }
+        // Every pane command is the pane's, and only those.
+        for command in ALL {
+            let pane = command.default_event().is_some_and(|event| pane_command(&event) == Some(command));
+            assert_eq!(pane, command.is_pane(), "{command:?}");
+        }
     }
 
     #[test]
