@@ -166,8 +166,10 @@ enum Segment {
 struct Scanner {
     pending_escape: bool,
     /// An OSC (`]`) or APC (`_`) being collected, and which.
-    osc: Option<Vec<u8>>,
+    osc: Option<crate::limits::Bounded>,
     kind: u8,
+    /// The sequence went past its limit: the rest of it is skipped.
+    dropping: bool,
 }
 
 /// Backpressure between the pty reader and the core thread, so a flood of

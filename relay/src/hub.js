@@ -22,6 +22,7 @@
 
 import { DurableObject } from "cloudflare:workers";
 import { push } from "./webpush.js";
+import { SOCKET_MESSAGE } from "./limits.js";
 
 // Push services a subscription may point at: the relay only ever posts to these.
 const PUSH_HOSTS = [/\.push\.apple\.com$/, /^fcm\.googleapis\.com$/, /^updates\.push\.services\.mozilla\.com$/, /\.notify\.windows\.com$/];
@@ -38,9 +39,6 @@ const validSub = (sub) => {
 
 // How long a desktop's call stands for phones that come online after it.
 const BECKON_FOR = 5 * 60 * 1000;
-
-// Cloudflare takes up to 1 MiB a message; Noise frames are under 64 KiB.
-const MAX_MESSAGE = 200 * 1024;
 
 export class Hub extends DurableObject {
   async devices() {
@@ -77,7 +75,7 @@ export class Hub extends DurableObject {
   }
 
   async webSocketMessage(socket, raw) {
-    if (typeof raw !== "string" || raw.length > MAX_MESSAGE) return;
+    if (typeof raw !== "string" || raw.length > SOCKET_MESSAGE) return;
     let message;
     try {
       message = JSON.parse(raw);

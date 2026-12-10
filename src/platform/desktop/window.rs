@@ -285,7 +285,7 @@ impl Handler {
             if let Ok(RawWindowHandle::AppKit(handle)) = window.window_handle().map(|h| h.as_raw()) {
                 unsafe {
                     temino_metal_attach(handle.ns_view.as_ptr(), no);
-                    temino_titlebar(handle.ns_view.as_ptr(), TITLEBAR as f64);
+                    temino_titlebar(handle.ns_view.as_ptr(), crate::platform::TITLEBAR as f64);
                     temino_blur(handle.ns_view.as_ptr(), BLUR.load(Ordering::Acquire));
                     temino_viewer_init(handle.ns_view.as_ptr(), no, viewer_event);
                 }

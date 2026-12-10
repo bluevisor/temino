@@ -66,7 +66,7 @@ fn load(url: &str) -> Option<Arc<Picture>> {
 
 /// The middle square of the image, SIZE a side, outside the circle clear.
 fn circle(bytes: &[u8]) -> Option<Arc<Picture>> {
-    let image = image::load_from_memory(bytes).ok()?;
+    let image = crate::picture::load(bytes)?;
     let side = image.width().min(image.height());
     let square = image.crop_imm((image.width() - side) / 2, (image.height() - side) / 2, side, side);
     let mut rgba = square.resize_exact(SIZE, SIZE, image::imageops::FilterType::Triangle).into_rgba8().into_raw();

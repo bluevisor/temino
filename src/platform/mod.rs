@@ -5,15 +5,20 @@
 use crate::keys::Named;
 use crate::units::{Point, Points};
 
+// Shared code reaches the OS only through `api`'s list (`Platform`), so a
+// function one OS lacks fails every build, not just that OS's.
+mod api;
+pub use api::*;
+
 #[cfg(target_os = "haiku")]
 mod haiku;
 #[cfg(target_os = "haiku")]
-pub use haiku::*;
+use haiku::Os;
 
 #[cfg(not(target_os = "haiku"))]
 mod desktop;
 #[cfg(not(target_os = "haiku"))]
-pub use desktop::*;
+use desktop::Os;
 
 /// Modifier bits, in Haiku's encoding (`B_SHIFT_KEY` and friends). Command
 /// is the shortcut modifier: Alt on Haiku, Cmd on macOS, Ctrl+Shift (or
@@ -265,6 +270,13 @@ pub enum Cursor {
     ResizeRow = 3,
     Link = 4,
 }
+
+/// Whether a hotkey from anywhere can bring the window (macOS).
+pub const QUICK_TERMINAL: bool = cfg!(target_os = "macos");
+
+/// The title bar Temino draws over the top of the window, in points: as
+/// tall as Chrome's tab strip (macOS). Elsewhere the system draws one.
+pub const TITLEBAR: f32 = if cfg!(target_os = "macos") { 40.0 } else { 0.0 };
 
 /// Whether links open in built-in viewers (native views laid over the
 /// pane's place); elsewhere they go to the system's app.

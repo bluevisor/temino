@@ -1,9 +1,9 @@
 use super::*;
 
 impl Scanner {
-    pub(super) const MAX_OSC: usize = 4096;
+    pub(super) const MAX_OSC: usize = crate::limits::ESCAPE;
     /// Inline images come base64 in one sequence.
-    pub(super) const MAX_IMAGE: usize = 64 << 20;
+    pub(super) const MAX_IMAGE: usize = crate::limits::IMAGE_SEQUENCE;
 
     pub(super) fn scan(&mut self, input: &[u8]) -> Vec<Segment> {
         let mut out = Vec::new();
@@ -13,11 +13,31 @@ impl Scanner {
             let byte = input[i];
             if let Some(osc) = &mut self.osc {
                 // Inside an OSC: wait for BEL or ST (ESC \).
-                if byte == 0x07 || (self.pending_escape && byte == b'\\') {
-                    let body = std::mem::take(osc);
+                if self.dropping && (byte == 0x07 || (self.pending_escape && byte == b'\\')) {
+                    // The end of one too long to keep: none of it goes on.
+                    self.osc = None;
+                    self.dropping = false;
+                    self.pending_escape = false;
+                } else if self.dropping && self.pending_escape {
+                    // ESC that isn't ST ends it too; the byte is read anew.
+                    self.osc = None;
+                    self.dropping = false;
+                    self.pending_escape = false;
+                    data.push(0x1b);
+                    continue;
+                } else if byte == 0x07 || (self.pending_escape && byte == b'\\') {
+                    let body = osc.take();
                     self.osc = None;
                     self.pending_escape = false;
-                    let parsed = if self.kind == b']' { parse_osc(&body) } else { parse_apc(&body) };
+                    let image = is_image(&body);
+                    // Longer than ours ever are: the terminal's to read.
+                    let parsed = if body.len() > Self::MAX_OSC && !image {
+                        None
+                    } else if self.kind == b']' {
+                        parse_osc(&body)
+                    } else {
+                        parse_apc(&body)
+                    };
                     match parsed {
                         Some(segment) => {
                             if !data.is_empty() {
@@ -33,7 +53,7 @@ impl Scanner {
                     }
                 } else if self.pending_escape {
                     // ESC inside an OSC that isn't ST: abandon the OSC.
-                    let body = std::mem::take(osc);
+                    let body = osc.take();
                     self.osc = None;
                     self.pending_escape = false;
                     data.extend_from_slice(&[0x1b, self.kind]);
@@ -42,14 +62,19 @@ impl Scanner {
                     continue; // reprocess this byte normally
                 } else if byte == 0x1b {
                     self.pending_escape = true;
-                } else {
-                    osc.push(byte);
-                    let image = osc.starts_with(b"1337;File=") || osc.starts_with(b"G");
-                    if osc.len() > if image { Self::MAX_IMAGE } else { Self::MAX_OSC } {
-                        let body = std::mem::take(osc);
-                        self.osc = None;
-                        data.extend_from_slice(&[0x1b, self.kind]);
-                        data.extend_from_slice(&body);
+                } else if self.dropping {
+                    // Inside one too long to keep: skipped.
+                } else if osc.push(&[byte]).is_err() {
+                    // Past its limit: dropped whole, to its end. Passed on,
+                    // the terminal's parser would gather it without limit.
+                    drop(osc.take());
+                    self.dropping = true;
+                } else if osc.len() <= 10 {
+                    // What it carries shows in its first bytes.
+                    if is_image(osc) {
+                        osc.set_limit(Self::MAX_IMAGE);
+                    } else if self.kind == b']' && osc.starts_with(b"52;") {
+                        osc.set_limit(crate::limits::CLIPBOARD);
                     }
                 }
                 i += 1;
@@ -58,7 +83,7 @@ impl Scanner {
             if self.pending_escape {
                 self.pending_escape = false;
                 if byte == b']' || byte == b'_' {
-                    self.osc = Some(Vec::new());
+                    self.osc = Some(crate::limits::Bounded::new(crate::limits::ESCAPE_PASSED));
                     self.kind = byte;
                     i += 1;
                     continue;
@@ -86,6 +111,11 @@ impl Scanner {
         }
         out
     }
+}
+
+/// Whether an OSC or APC body is an inline image's (iTerm2's or Kitty's).
+fn is_image(body: &[u8]) -> bool {
+    body.starts_with(b"1337;File=") || body.starts_with(b"G")
 }
 
 /// An APC: Kitty graphics commands start with `G`.
@@ -388,6 +418,40 @@ mod tests {
         let segments = scanner.scan(&input);
         assert_eq!(data(&segments), input);
         assert_eq!(describe(&scanner.scan(b"\x1b]133;C\x07")), ["output"]);
+    }
+
+    #[test]
+    fn an_osc_past_what_the_terminal_may_read_is_dropped_whole() {
+        // Before, it went on to the terminal's parser, which gathered all
+        // of it: `printf '\e]0;'; yes` grew memory until the app died.
+        let mut scanner = Scanner::default();
+        let mut out = Vec::new();
+        out.extend(data(&scanner.scan(b"before\x1b]0;")));
+        let chunk = vec![b'y'; 64 << 10];
+        for _ in 0..4 {
+            out.extend(data(&scanner.scan(&chunk)));
+        }
+        out.extend(data(&scanner.scan(b"\x07after")));
+        assert_eq!(out, b"beforeafter");
+        assert_eq!(describe(&scanner.scan(b"\x1b]133;C\x07")), ["output"]);
+        // An ESC that isn't ST ends it as well, and what follows is kept.
+        let mut input = b"\x1b]0;".to_vec();
+        input.extend(vec![b'y'; crate::limits::ESCAPE_PASSED + 1]);
+        input.extend_from_slice(b"\x1b[1mbold");
+        assert_eq!(data(&Scanner::default().scan(&input)), b"\x1b[1mbold");
+    }
+
+    #[test]
+    fn a_long_clipboard_write_still_reaches_the_terminal() {
+        let mut input = b"\x1b]52;c;".to_vec();
+        input.extend(vec![b'A'; 1 << 20]);
+        input.push(0x07);
+        assert_eq!(data(&Scanner::default().scan(&input)), input);
+        // But not an endless one.
+        let mut input = b"\x1b]52;c;".to_vec();
+        input.extend(vec![b'A'; crate::limits::CLIPBOARD]);
+        input.extend_from_slice(b"\x07after");
+        assert_eq!(data(&Scanner::default().scan(&input)), b"after");
     }
 
     #[test]

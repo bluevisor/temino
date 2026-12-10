@@ -30,6 +30,7 @@ mod graphemes;
 mod hooks;
 mod json;
 mod keys;
+mod limits;
 mod llm;
 mod notify;
 mod opener;

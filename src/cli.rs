@@ -296,20 +296,35 @@ fn method_of(tool: &str) -> Option<&'static str> {
 
 /// Serves MCP (JSON-RPC 2.0, a message a line) until stdin closes.
 fn mcp() -> i32 {
-    let stdin = std::io::stdin();
-    let mut stdout = std::io::stdout();
-    for line in stdin.lock().lines() {
-        let Ok(line) = line else { break };
-        if line.trim().is_empty() {
-            continue;
-        }
-        if let Some(reply) = mcp_message(&line) {
+    serve_mcp(&mut std::io::stdin().lock(), &mut std::io::stdout(), crate::limits::MCP_LINE);
+    0
+}
+
+/// MCP messages from `stdin`, answers to `stdout`, until `stdin` ends.
+fn serve_mcp(stdin: &mut impl BufRead, stdout: &mut impl Write, limit: usize) {
+    loop {
+        let reply = match crate::limits::read_line(stdin, limit) {
+            Ok(None) => break,
+            Ok(Some(line)) if line.trim().is_empty() => continue,
+            Ok(Some(line)) => mcp_message(&line),
+            // A message past the limit is refused, and the next one read.
+            Err(e) if e.kind() == std::io::ErrorKind::FileTooLarge => {
+                if crate::limits::skip_line(stdin).is_err() {
+                    break;
+                }
+                Some(TOO_LARGE.to_owned())
+            }
+            Err(_) => break,
+        };
+        if let Some(reply) = reply {
             let _ = writeln!(stdout, "{reply}");
             let _ = stdout.flush();
         }
     }
-    0
 }
+
+/// The answer to an MCP message too large to read (its id unread with it).
+const TOO_LARGE: &str = r#"{"jsonrpc":"2.0","id":null,"error":{"code":-32600,"message":"Request too large"}}"#;
 
 /// The answer to one MCP message; None for notifications.
 fn mcp_message(line: &str) -> Option<String> {
@@ -396,6 +411,18 @@ fn clone(value: &Value) -> Value {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn an_mcp_message_past_the_limit_is_refused_and_the_next_one_answered() {
+        // Before, one endless line was read into memory without limit.
+        let mut input = "x".repeat(300);
+        input.push_str("\n{\"jsonrpc\":\"2.0\",\"id\":1,\"method\":\"ping\"}\n");
+        let mut output = Vec::new();
+        serve_mcp(&mut input.as_bytes(), &mut output, 100);
+        let output = String::from_utf8(output).unwrap();
+        let replies: Vec<&str> = output.lines().collect();
+        assert_eq!(replies, [TOO_LARGE, r#"{"jsonrpc":"2.0","id":1,"result":{}}"#]);
+    }
 
     #[test]
     fn mcp_says_who_it_is_and_what_it_offers() {

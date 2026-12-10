@@ -57,7 +57,7 @@ impl Value {
 
 /// How deep arrays and objects may nest: deeper text (from a broken or
 /// hostile server) is refused rather than overflowing the stack.
-const MAX_DEPTH: usize = 512;
+const MAX_DEPTH: usize = crate::limits::JSON_DEPTH;
 
 pub fn parse(text: &str) -> Option<Value> {
     let mut parser = Parser { bytes: text.as_bytes(), at: 0, depth: 0 };
