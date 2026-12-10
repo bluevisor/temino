@@ -6,6 +6,8 @@ use std::collections::HashMap;
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::Arc;
 
+use crate::limits::Bounded;
+
 /// Decoded, premultiplied RGBA.
 pub struct Picture {
     /// Unique for the life of the process: what the atlas caches it by.
@@ -23,7 +25,7 @@ impl Picture {
         // absurd ones must refuse, not overflow the byte count (a panic
         // in debug builds, a wrapped count — and a bogus picture whose
         // scaling then reads out of bounds — in release).
-        let pixels = width.checked_mul(height).and_then(|n| n.checked_mul(4))?;
+        let pixels = crate::limits::product(&[width, height, 4])?;
         if width == 0 || height == 0 || rgba.len() < pixels {
             return None;
         }
@@ -39,7 +41,7 @@ impl Picture {
 
     /// PNG, JPEG or GIF (its first frame).
     pub fn decode(bytes: &[u8]) -> Option<Arc<Picture>> {
-        let image = image::load_from_memory(bytes).ok()?.into_rgba8();
+        let image = load(bytes)?.into_rgba8();
         let (w, h) = image.dimensions();
         Picture::new(w as usize, h as usize, image.into_raw())
     }
@@ -81,6 +83,19 @@ impl Picture {
         }
         out
     }
+}
+
+/// An encoded image (PNG, JPEG or GIF) from a program or a server,
+/// decoded within limits: a file of a few bytes can claim to be gigapixels
+/// across, and the decoder refuses rather than allocating that.
+pub fn load(bytes: &[u8]) -> Option<image::DynamicImage> {
+    let mut limits = image::Limits::default();
+    limits.max_image_width = Some(crate::limits::IMAGE_SIDE);
+    limits.max_image_height = Some(crate::limits::IMAGE_SIDE);
+    limits.max_alloc = Some(crate::limits::IMAGE_DECODE);
+    let mut reader = image::ImageReader::new(std::io::Cursor::new(bytes)).with_guessed_format().ok()?;
+    reader.limits(limits);
+    reader.decode().ok()
 }
 
 /// For each of `to` pixels along an axis of `from`: the source pixels it
@@ -157,14 +172,24 @@ pub fn iterm(body: &str) -> Outcome {
 /// the scanner's own cap on a single image sequence (Scanner::MAX_IMAGE),
 /// applied across chunks, so a transmission that never ends can't grow
 /// memory without bound.
-const MAX_PENDING: usize = 64 << 20;
+const MAX_PENDING: usize = crate::limits::IMAGE_SEQUENCE;
 
 /// Kitty graphics: images transmitted (in chunks) and put by id.
-#[derive(Default)]
 pub struct Kitty {
     /// The chunks of an image still arriving, and its first chunk's keys.
-    pending: Option<(HashMap<char, String>, Vec<u8>)>,
-    stored: HashMap<u32, Arc<Picture>>,
+    pending: Option<(HashMap<char, String>, Bounded)>,
+    /// Images kept by id, each with when it was stored: past `quota`
+    /// bytes in all, the oldest go, as in Kitty, so a program storing
+    /// image after image under new ids can't fill memory.
+    stored: HashMap<u32, (u64, Arc<Picture>)>,
+    stored_at: u64,
+    quota: usize,
+}
+
+impl Default for Kitty {
+    fn default() -> Kitty {
+        Kitty { pending: None, stored: HashMap::new(), stored_at: 0, quota: crate::limits::STORED_IMAGES }
+    }
 }
 
 impl Kitty {
@@ -189,10 +214,9 @@ impl Kitty {
                 }
                 data
             }
-            None => Vec::new(),
+            None => Bounded::new(MAX_PENDING),
         };
-        data.extend_from_slice(payload.trim().as_bytes());
-        if data.len() > MAX_PENDING {
+        if data.push(payload.trim().as_bytes()).is_err() {
             // Too much, over too many chunks: drop it whole. The next
             // command starts a new image, as if this one never began.
             self.pending = None;
@@ -223,7 +247,7 @@ impl Kitty {
             action @ ("t" | "T") => match decode_kitty(&keys, &data) {
                 Some(picture) => {
                     if id != 0 {
-                        self.stored.insert(id, picture.clone());
+                        self.store(id, picture.clone());
                     }
                     let show = (action == "T").then_some(Request { picture, size });
                     Outcome { show, reply: reply("OK") }
@@ -231,7 +255,9 @@ impl Kitty {
                 None => Outcome { show: None, reply: reply("EINVAL:can't decode the image") },
             },
             "p" => match self.stored.get(&id) {
-                Some(picture) => Outcome { show: Some(Request { picture: picture.clone(), size }), reply: reply("OK") },
+                Some((_, picture)) => {
+                    Outcome { show: Some(Request { picture: picture.clone(), size }), reply: reply("OK") }
+                }
                 None => Outcome { show: None, reply: reply("ENOENT:no such image") },
             },
             "d" => {
@@ -241,6 +267,22 @@ impl Kitty {
                 Outcome::default()
             }
             _ => Outcome::default(),
+        }
+    }
+}
+
+impl Kitty {
+    /// Keeps `picture` under `id`, then drops the oldest kept until all of
+    /// them fit the quota (the newest stays, whatever its size).
+    fn store(&mut self, id: u32, picture: Arc<Picture>) {
+        self.stored_at += 1;
+        self.stored.insert(id, (self.stored_at, picture));
+        let mut total: usize = self.stored.values().map(|(_, p)| p.rgba.len()).sum();
+        while total > self.quota && self.stored.len() > 1 {
+            let Some((&oldest, _)) = self.stored.iter().min_by_key(|(_, (at, _))| *at) else { break };
+            if let Some((_, gone)) = self.stored.remove(&oldest) {
+                total -= gone.rgba.len();
+            }
         }
     }
 }
@@ -327,6 +369,38 @@ mod tests {
         let outcome = kitty.command("a=T,f=24,s=1,v=2,i=7;/wAAAP8A");
         let shown = outcome.show.unwrap();
         assert_eq!((shown.picture.width, shown.picture.height), (1, 2));
+    }
+
+    #[test]
+    fn stored_images_past_the_quota_drop_the_oldest() {
+        // Each 2x2 RGBA image is 16 bytes; room for two.
+        let mut kitty = Kitty { quota: 32, ..Kitty::default() };
+        let pixels = "A".repeat(24); // 16 bytes of base64-decoded zeros, and some
+        for id in 1..=3 {
+            assert!(kitty.command(&format!("a=t,f=32,s=2,v=2,i={id},q=2;{pixels}")).reply.is_none());
+        }
+        assert!(kitty.command("a=p,i=1,q=2").show.is_none(), "the oldest went");
+        assert!(kitty.command("a=p,i=2,q=2").show.is_some());
+        assert!(kitty.command("a=p,i=3,q=2").show.is_some());
+        // Stored again, an image counts as new.
+        kitty.command(&format!("a=t,f=32,s=2,v=2,i=2,q=2;{pixels}"));
+        kitty.command(&format!("a=t,f=32,s=2,v=2,i=4,q=2;{pixels}"));
+        assert!(kitty.command("a=p,i=3,q=2").show.is_none());
+        assert!(kitty.command("a=p,i=2,q=2").show.is_some());
+    }
+
+    #[test]
+    fn an_image_claiming_to_be_huge_is_refused_before_decoding() {
+        let png = |width: u32| {
+            let mut png = Vec::new();
+            image::GrayImage::new(width, 1)
+                .write_to(&mut std::io::Cursor::new(&mut png), image::ImageFormat::Png)
+                .unwrap();
+            png
+        };
+        assert!(Picture::decode(&png(100)).is_some());
+        // A few hundred bytes of PNG, wider than any screen: refused.
+        assert!(Picture::decode(&png(crate::limits::IMAGE_SIDE + 1)).is_none());
     }
 
     #[test]

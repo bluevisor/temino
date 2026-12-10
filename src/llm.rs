@@ -346,11 +346,13 @@ fn request(url: &str, body: Option<&str>, key: Option<&str>, seconds: u32) -> Re
         use std::io::Write;
         let _ = stdin.write_all(config.as_bytes());
     }
-    let output = child.wait_with_output().map_err(|e| format!("curl: {e}"))?;
-    if !output.status.success() {
-        return Err(String::from_utf8_lossy(&output.stderr).trim().to_owned());
+    // A server that never stops answering is cut off at the limit.
+    let (status, stdout, stderr) =
+        crate::limits::output(child, crate::limits::AI_REPLY).map_err(|e| format!("the reply: {e}"))?;
+    if !status.success() {
+        return Err(String::from_utf8_lossy(&stderr).trim().to_owned());
     }
-    Ok(String::from_utf8_lossy(&output.stdout).into_owned())
+    Ok(String::from_utf8_lossy(&stdout).into_owned())
 }
 
 /// `text` as a JSON string.
@@ -376,6 +378,14 @@ pub fn quote(text: &str) -> String {
 mod tests {
     use super::*;
     use crate::json::Value;
+
+    #[cfg(unix)]
+    #[test]
+    fn a_reply_that_never_ends_is_cut_off_at_the_limit() {
+        // Before, the whole reply was gathered in memory, however long.
+        let error = request("file:///dev/zero", None, None, 30).unwrap_err();
+        assert!(error.starts_with("the reply: more than"), "{error}");
+    }
 
     #[test]
     fn a_reply_that_is_all_thinking_counts_as_no_answer() {

@@ -333,10 +333,12 @@ fn serve_relay() -> Result<(), String> {
     };
     let addresses: Vec<SocketAddr> = (name, port).to_socket_addrs().map_err(|e| e.to_string())?.collect();
     let stream = connect_first(&addresses).map_err(|e| e.to_string())?;
+    let config = Some(crate::limits::websocket(crate::limits::RELAY_MESSAGE));
     let (mut socket, _) = if tls {
-        tungstenite::client_tls(url, stream).map_err(|e| e.to_string())?
+        tungstenite::client_tls_with_config(url, stream, config, None).map_err(|e| e.to_string())?
     } else {
-        tungstenite::client(url, tungstenite::stream::MaybeTlsStream::Plain(stream)).map_err(|e| e.to_string())?
+        let stream = tungstenite::stream::MaybeTlsStream::Plain(stream);
+        tungstenite::client::client_with_config(url, stream, config).map_err(|e| e.to_string())?
     };
     match socket.get_mut() {
         tungstenite::stream::MaybeTlsStream::Plain(stream) => stream.set_read_timeout(Some(POLL)),
