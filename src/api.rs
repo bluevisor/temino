@@ -26,7 +26,7 @@
 //!   coding agent's hook says it's doing (hooks.rs); `agent_state` {pane,
 //!   said, …} tells one pane, `agent_panes` {agent} lists those running it
 
-use std::io::{BufRead, BufReader, Read, Write};
+use std::io::{BufRead, BufReader, Write};
 use std::sync::mpsc::{self, Sender};
 use std::sync::OnceLock;
 use std::time::{Duration, Instant};
@@ -145,25 +145,14 @@ fn listen() -> Option<String> {
 /// JSON naming a method and its params — nothing real comes near this —
 /// and a client that never ends its line would otherwise have the
 /// socket read it into memory without limit.
-const MAX_LINE: u64 = 1 << 20;
+const MAX_LINE: u64 = crate::limits::API_LINE as u64;
 
 /// One line from `reader`, without its ending, or None when the client
 /// hung up (or the read failed) — or sent a line past MAX_LINE, whose
 /// rest would read as more lines, so the connection is given up on
 /// rather than answering a truncated request.
 fn request_line(reader: &mut impl BufRead) -> Option<String> {
-    let mut line = String::new();
-    let read = reader.by_ref().take(MAX_LINE).read_line(&mut line).ok()?;
-    if read == 0 || (read as u64 >= MAX_LINE && !line.ends_with('\n')) {
-        return None;
-    }
-    if line.ends_with('\n') {
-        line.pop();
-        if line.ends_with('\r') {
-            line.pop();
-        }
-    }
-    Some(line)
+    crate::limits::read_line(reader, MAX_LINE as usize).ok().flatten()
 }
 
 /// One client: a request a line, an answer a line, until it hangs up.
@@ -268,8 +257,9 @@ pub fn call(method: &str, params: &str) -> Result<String, String> {
     let stream = UnixStream::connect(&path).map_err(|e| format!("Temino isn't running ({path}: {e})"))?;
     let mut writer = stream.try_clone().map_err(|e| e.to_string())?;
     writeln!(writer, r#"{{"method":{},"params":{params}}}"#, quote(method)).map_err(|e| e.to_string())?;
-    let mut line = String::new();
-    BufReader::new(stream).read_line(&mut line).map_err(|e| e.to_string())?;
+    let line = crate::limits::read_line(&mut BufReader::new(stream), crate::limits::API_ANSWER)
+        .map_err(|e| e.to_string())?
+        .unwrap_or_default();
     let answer = json::parse(&line).ok_or("Temino's answer isn't JSON")?;
     if let Some(error) = answer.str_at("error") {
         return Err(error.to_owned());
