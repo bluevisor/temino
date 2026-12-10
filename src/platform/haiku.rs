@@ -5,7 +5,7 @@ use std::ffi::{c_char, c_void, CString};
 use std::io;
 use std::sync::mpsc::Sender;
 
-use super::{Cursor, KeyEvent, UiEvent};
+use super::{CoreStart, Cursor, KeyEvent, Platform, UiEvent};
 use crate::keys::Named;
 use crate::Msg;
 
@@ -249,7 +249,7 @@ pub fn window_count() -> usize {
 }
 
 /// Other windows are other teams; nothing to start here.
-pub fn on_new_window(_start: fn(std::sync::mpsc::Receiver<Msg>, Sender<Msg>, Option<String>)) {}
+pub fn on_new_window(_start: CoreStart) {}
 
 pub fn set_background(rgb: [u8; 3]) {
     unsafe { temino_set_background(rgb[0], rgb[1], rgb[2]) }
@@ -261,19 +261,6 @@ pub fn set_background_menu(names: &[&str], selected: usize) {
     let pointers: Vec<*const c_char> = names.iter().map(|n| n.as_ptr()).collect();
     unsafe { temino_set_background_menu(pointers.as_ptr(), pointers.len() as i32, selected as i32) }
 }
-
-/// No quick terminal on Haiku: hotkeys from anywhere aren't the app's.
-pub const QUICK_TERMINAL: bool = false;
-pub fn set_quick_terminal(_combo: Option<&crate::bindings::Combo>) -> bool {
-    false
-}
-pub fn toggle_quick_terminal() {}
-
-/// Haiku's title bar is the system's: zen mode leaves it be.
-pub fn set_zen(_on: bool, _margin: f32) {}
-
-/// Haiku windows are opaque, so there is nothing to blur.
-pub fn set_blur(_on: bool) {}
 
 /// Fills Settings ▸ Shell with these names, `selected` marked.
 pub fn set_shell_menu(names: &[String], selected: usize) {
@@ -326,12 +313,6 @@ pub fn clipboard_get() -> Option<String> {
     let text = String::from_utf8_lossy(bytes).into_owned();
     unsafe { temino_free(pointer as *mut c_void) };
     Some(text)
-}
-
-/// Image data on the clipboard (RGBA). Haiku's clipboard bridge carries
-/// text only, so a paste here is always text.
-pub fn clipboard_image() -> Option<(usize, usize, Vec<u8>)> {
-    None
 }
 
 /// Starts `argv` on a new pseudo-terminal; returns (team id, master fd).
@@ -414,19 +395,98 @@ pub fn process_group(pid: i32) -> i32 {
     unsafe { getpgid(pid) }
 }
 
-/// The title bar Temino draws itself, in points: none, Haiku draws it.
-pub const TITLEBAR: f32 = 0.0;
+/// Haiku, through the Be API (src/haiku/shim.cpp). What it leaves to the
+/// defaults: no quick terminal (hotkeys from anywhere aren't the app's), no
+/// zen mode (the title bar is the system's), no blur (windows are opaque),
+/// a text-only clipboard bridge, no primary selection, and no viewers yet.
+pub struct Os;
 
-/// Haiku has no primary selection.
-pub fn selection_set(_text: &str) {}
-
-pub fn selection_get() -> Option<String> {
-    None
+impl Platform for Os {
+    fn app_new(signature: &str) {
+        app_new(signature)
+    }
+    fn window_new(title: &str, width: u32, height: u32, sender: Sender<Msg>) {
+        window_new(title, width, height, sender)
+    }
+    fn app_run() {
+        app_run()
+    }
+    fn quit() {
+        quit()
+    }
+    fn new_window(cwd: Option<String>) {
+        new_window(cwd)
+    }
+    fn close_window() {
+        close_window()
+    }
+    fn window_no() -> u32 {
+        window_no()
+    }
+    fn window_count() -> usize {
+        window_count()
+    }
+    fn on_new_window(start: CoreStart) {
+        on_new_window(start)
+    }
+    fn present(pixels: &[u8], width: u32, height: u32) {
+        present(pixels, width, height)
+    }
+    fn set_title(title: &str) {
+        set_title(title)
+    }
+    fn set_cursor(cursor: Cursor) {
+        set_cursor(cursor)
+    }
+    fn set_text_caret(x: i32, y: i32, height: i32) {
+        set_text_caret(x, y, height)
+    }
+    fn set_background(rgb: [u8; 3]) {
+        set_background(rgb)
+    }
+    fn set_background_menu(names: &[&str], selected: usize) {
+        set_background_menu(names, selected)
+    }
+    fn set_shell_menu(names: &[String], selected: usize) {
+        set_shell_menu(names, selected)
+    }
+    fn beep() {
+        beep()
+    }
+    fn alert(text: &str) {
+        alert(text)
+    }
+    fn open_url(url: &str) {
+        open_url(url)
+    }
+    fn clipboard_set(text: &str) {
+        clipboard_set(text)
+    }
+    fn clipboard_get() -> Option<String> {
+        clipboard_get()
+    }
+    fn spawn(argv: &[String], env: &[String], cwd: &str, columns: u16, rows: u16) -> io::Result<(i32, i32)> {
+        spawn(argv, env, cwd, columns, rows)
+    }
+    fn pty_exec(args: &[String]) -> i32 {
+        pty_exec(args)
+    }
+    fn pty_resize(master: i32, columns: u16, rows: u16, pixel_width: u32, pixel_height: u32) {
+        pty_resize(master, columns, rows, pixel_width, pixel_height)
+    }
+    fn wait(pid: i32) -> i32 {
+        wait(pid)
+    }
+    fn hangup(pid: i32) {
+        hangup(pid)
+    }
+    fn foreground_group(master: i32) -> i32 {
+        foreground_group(master)
+    }
+    fn process_group(pid: i32) -> i32 {
+        process_group(pid)
+    }
+    fn user_name() -> Option<String> {
+        user_name()
+    }
 }
-
-// Viewers are macOS-only for now (VIEWERS is false here).
-pub fn viewer_open(_id: u64, _kind: super::ViewerKind, _target: &str, _style: super::ViewerStyle) {}
-pub fn viewer_place(_frames: Vec<(u64, [f32; 4], bool)>) {}
-pub fn viewer_close(_id: u64) {}
-pub fn viewer_go(_id: u64, _address: &str) {}
-pub fn viewer_focus(_id: Option<u64>) {}

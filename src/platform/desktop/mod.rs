@@ -18,7 +18,7 @@ use std::os::fd::{FromRawFd, OwnedFd};
 use std::os::unix::process::CommandExt;
 use std::process::{Command, Stdio};
 use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
-use std::sync::mpsc::{Receiver, Sender};
+use std::sync::mpsc::Sender;
 use std::sync::{Arc, Mutex, OnceLock};
 use std::time::{Duration, Instant};
 
@@ -30,7 +30,8 @@ use winit::keyboard::{Key, ModifiersState, NamedKey};
 use winit::platform::modifier_supplement::KeyEventExtModifierSupplement;
 use winit::window::{CursorIcon, Window, WindowId};
 
-use super::{buttons, mods, Cursor, KeyEvent, UiEvent, ViewerKind, ViewerStyle};
+use super::QUICK_TERMINAL;
+use super::{buttons, mods, CoreStart, Cursor, KeyEvent, Platform, UiEvent, ViewerKind, ViewerStyle};
 use crate::keys::Named;
 use crate::Msg;
 
@@ -170,9 +171,6 @@ static MENU_SENDER: Mutex<Option<Sender<Msg>>> = Mutex::new(None);
 static SENDERS: Mutex<Vec<(u32, Sender<Msg>)>> = Mutex::new(Vec::new());
 /// How many windows are open.
 static WINDOWS: AtomicUsize = AtomicUsize::new(0);
-/// Starts a new window's core thread: given its events and the sender for
-/// them, and the directory its first tab opens in.
-type CoreStart = fn(Receiver<Msg>, Sender<Msg>, Option<String>);
 /// `on_new_window` sets it.
 static NEW_CORE: OnceLock<CoreStart> = OnceLock::new();
 
@@ -220,7 +218,6 @@ pub fn close_window() {
 
 /// Brings window `no` to the front, from any thread (a clicked
 /// notification's, on macOS).
-#[cfg_attr(not(target_os = "macos"), allow(dead_code))]
 pub fn raise_window(no: u32) {
     if let Some(proxy) = PROXY.get() {
         let _ = proxy.locked().send_event((no, Request::Raise));
@@ -275,16 +272,6 @@ pub fn app_run() {
 pub fn quit() {
     request(Request::Quit);
 }
-
-/// The window is always covered by the frame; nothing to do.
-pub fn set_background(_rgb: [u8; 3]) {}
-
-// Settings are picked in the Settings tab here, not from menus.
-pub fn set_background_menu(_names: &[&str], _selected: usize) {}
-pub fn set_shell_menu(_names: &[String], _selected: usize) {}
-
-/// Whether a hotkey from anywhere can bring the window (macOS).
-pub const QUICK_TERMINAL: bool = cfg!(target_os = "macos");
 
 /// The quick terminal's hotkey, from anywhere on the desktop: it brings
 /// Temino's window to the front, and hides it again. False if the key
@@ -563,10 +550,6 @@ pub fn present(pixels: &[u8], width: u32, height: u32) {
     }
 }
 
-/// The title bar Temino draws over the top of the window, in points: as
-/// tall as Chrome's tab strip. Elsewhere the window manager draws one.
-pub const TITLEBAR: f32 = if cfg!(target_os = "macos") { 40.0 } else { 0.0 };
-
 pub fn set_title(title: &str) {
     request(Request::Title(title.replace('\0', "")));
 }
@@ -579,8 +562,6 @@ pub fn set_cursor(cursor: Cursor) {
 pub fn set_text_caret(x: i32, y: i32, height: i32) {
     request(Request::Caret(x, y, height));
 }
-
-pub fn beep() {}
 
 /// A viewer's id as the shim knows it: its pane id, which is only unique
 /// within a window, with the window's number above it.
@@ -702,14 +683,6 @@ pub fn selection_get() -> Option<String> {
     None
 }
 
-pub fn alert(text: &str) {
-    eprintln!("{text}");
-}
-
-pub fn user_name() -> Option<String> {
-    None
-}
-
 /// Starts `argv` on a new pseudo-terminal; returns (pid, master fd).
 pub fn spawn(argv: &[String], env: &[String], cwd: &str, columns: u16, rows: u16) -> io::Result<(i32, i32)> {
     let (program, args) = argv.split_first().ok_or(io::ErrorKind::InvalidInput)?;
@@ -793,4 +766,126 @@ pub fn foreground_group(master: i32) -> i32 {
 
 pub fn process_group(pid: i32) -> i32 {
     unsafe { libc::getpgid(pid) }
+}
+
+/// Linux and macOS. What they leave to the defaults: no Haiku menus or
+/// window background (the frame always covers the window, and the
+/// Settings tab picks these), no beep, alerts on stderr, no full user
+/// name; Linux also has no viewers, color emoji or CoreText font list.
+pub struct Os;
+
+impl Platform for Os {
+    fn app_new(signature: &str) {
+        app_new(signature)
+    }
+    fn window_new(title: &str, width: u32, height: u32, sender: Sender<Msg>) {
+        window_new(title, width, height, sender)
+    }
+    fn app_run() {
+        app_run()
+    }
+    fn quit() {
+        quit()
+    }
+    fn new_window(cwd: Option<String>) {
+        new_window(cwd)
+    }
+    fn close_window() {
+        close_window()
+    }
+    fn window_no() -> u32 {
+        window_no()
+    }
+    fn window_count() -> usize {
+        window_count()
+    }
+    fn on_new_window(start: CoreStart) {
+        on_new_window(start)
+    }
+    fn raise_window(no: u32) {
+        raise_window(no)
+    }
+    fn present(pixels: &[u8], width: u32, height: u32) {
+        present(pixels, width, height)
+    }
+    fn set_title(title: &str) {
+        set_title(title)
+    }
+    fn set_cursor(cursor: Cursor) {
+        set_cursor(cursor)
+    }
+    fn set_text_caret(x: i32, y: i32, height: i32) {
+        set_text_caret(x, y, height)
+    }
+    fn set_quick_terminal(combo: Option<&crate::bindings::Combo>) -> bool {
+        set_quick_terminal(combo)
+    }
+    fn toggle_quick_terminal() {
+        toggle_quick_terminal()
+    }
+    fn set_zen(on: bool, margin: f32) {
+        set_zen(on, margin)
+    }
+    fn set_blur(on: bool) {
+        set_blur(on)
+    }
+    fn viewer_open(id: u64, kind: ViewerKind, target: &str, style: ViewerStyle) {
+        viewer_open(id, kind, target, style)
+    }
+    fn viewer_place(frames: Vec<(u64, [f32; 4], bool)>) {
+        viewer_place(frames)
+    }
+    fn viewer_close(id: u64) {
+        viewer_close(id)
+    }
+    fn viewer_go(id: u64, address: &str) {
+        viewer_go(id, address)
+    }
+    fn viewer_focus(id: Option<u64>) {
+        viewer_focus(id)
+    }
+    fn open_url(url: &str) {
+        open_url(url)
+    }
+    fn clipboard_set(text: &str) {
+        clipboard_set(text)
+    }
+    fn clipboard_get() -> Option<String> {
+        clipboard_get()
+    }
+    fn clipboard_image() -> Option<(usize, usize, Vec<u8>)> {
+        clipboard_image()
+    }
+    fn selection_set(text: &str) {
+        selection_set(text)
+    }
+    fn selection_get() -> Option<String> {
+        selection_get()
+    }
+    #[cfg(target_os = "macos")]
+    fn emoji(text: &str, size: f32, max_width: f32, max_height: f32) -> Option<(usize, usize, Vec<u8>)> {
+        emoji(text, size, max_width, max_height)
+    }
+    #[cfg(target_os = "macos")]
+    fn mono_font_files() -> Vec<String> {
+        mono_font_files()
+    }
+    fn spawn(argv: &[String], env: &[String], cwd: &str, columns: u16, rows: u16) -> io::Result<(i32, i32)> {
+        spawn(argv, env, cwd, columns, rows)
+    }
+    fn pty_resize(master: i32, columns: u16, rows: u16, pixel_width: u32, pixel_height: u32) {
+        pty_resize(master, columns, rows, pixel_width, pixel_height)
+    }
+    fn wait(pid: i32) -> i32 {
+        wait(pid)
+    }
+    fn hangup(pid: i32) {
+        hangup(pid)
+    }
+    fn foreground_group(master: i32) -> i32 {
+        foreground_group(master)
+    }
+    fn process_group(pid: i32) -> i32 {
+        process_group(pid)
+    }
 }

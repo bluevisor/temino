@@ -32,6 +32,7 @@ export { Hub };
 
 import { random, sign, unsign } from "./sign.js";
 import { dashboard, dashboardFinish } from "./dashboard.js";
+import { FORM_BODY, PING_BODY, readText } from "./limits.js";
 export { sign, unsign };
 
 // Where a token may go: the device's loopback port, the app's scheme, or
@@ -161,7 +162,9 @@ async function apple(env, url) {
 }
 
 async function appleCallback(request, env, url) {
-  const form = await request.formData();
+  const body = await readText(request, FORM_BODY);
+  if (body === null) return new Response("too large", { status: 413 });
+  const form = new URLSearchParams(body);
   const req = await claim(env, form.get("state"));
   const code = form.get("code");
   if (!req || !code) return page("Temino", "<h1>Sign-in didn't finish</h1><p>Start again from Temino.</p>");
@@ -243,8 +246,8 @@ async function connect(request, env, url) {
 }
 
 async function analytics(request, env) {
-  const body = await request.text();
-  if (body.length > 4096) return new Response("too large", { status: 400 });
+  const body = await readText(request, PING_BODY);
+  if (body === null) return new Response("too large", { status: 400 });
   let value;
   try {
     value = JSON.parse(body);

@@ -6,7 +6,7 @@
 //! that waits for quit.
 
 use std::path::{Path, PathBuf};
-use std::process::Command;
+use std::process::{Command, Stdio};
 use std::sync::mpsc::Sender;
 use std::time::{SystemTime, UNIX_EPOCH};
 
@@ -174,7 +174,12 @@ fn download(release: &Release) -> Result<(), String> {
     let _ = std::fs::remove_dir_all(&dir);
     std::fs::create_dir_all(&dir).map_err(|e| e.to_string())?;
     let download = dir.join(release.url.rsplit('/').next().unwrap_or("download"));
-    run_command(Command::new("curl").args(["-fsSL", "--max-time", "600", "-o"]).arg(&download).arg(&release.url))?;
+    run_command(
+        Command::new("curl")
+            .args(["-fsSL", "--max-time", "600", "--max-filesize", &crate::limits::DOWNLOAD.to_string(), "-o"])
+            .arg(&download)
+            .arg(&release.url),
+    )?;
     install_download(&dir, &download)
 }
 
@@ -202,14 +207,20 @@ fn newer(a: &str, b: &str) -> bool {
 }
 
 fn curl_text(url: &str) -> Result<String, String> {
-    let output = Command::new("curl")
+    let child = Command::new("curl")
         .args(["-fsSL", "--max-time", "30", "-H", "Accept: application/vnd.github+json", url])
-        .output()
+        .stdin(Stdio::null())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .spawn()
         .map_err(|e| format!("curl: {e}"))?;
-    if !output.status.success() {
-        return Err(format!("couldn't reach GitHub ({})", String::from_utf8_lossy(&output.stderr).trim()));
+    // GitHub's answer is tens of KiB: anything endless is cut off.
+    let (status, stdout, stderr) =
+        crate::limits::output(child, crate::limits::RELEASE_INFO).map_err(|e| format!("GitHub's answer: {e}"))?;
+    if !status.success() {
+        return Err(format!("couldn't reach GitHub ({})", String::from_utf8_lossy(&stderr).trim()));
     }
-    Ok(String::from_utf8_lossy(&output.stdout).into_owned())
+    Ok(String::from_utf8_lossy(&stdout).into_owned())
 }
 
 fn run_command(command: &mut Command) -> Result<(), String> {
@@ -349,6 +360,14 @@ pub fn finish(relaunch: bool) {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[cfg(unix)]
+    #[test]
+    fn a_release_answer_that_never_ends_is_cut_off() {
+        // TEMINO_UPDATE_URL takes any URL; before, all of it was read.
+        let error = curl_text("file:///dev/zero").unwrap_err();
+        assert!(error.starts_with("GitHub's answer: more than"), "{error}");
+    }
 
     #[test]
     fn versions() {

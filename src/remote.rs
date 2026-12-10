@@ -379,7 +379,10 @@ fn serve(stream: TcpStream, token: &str) {
     if !origin_allowed(&request) {
         return;
     }
-    let Ok(mut socket) = tungstenite::accept(stream) else { return };
+    // Anyone on the network can connect: until the token is proven, only
+    // a hello's worth of message is taken.
+    let config = crate::limits::websocket(crate::limits::REMOTE_HELLO);
+    let Ok(mut socket) = tungstenite::accept_with_config(stream, Some(config)) else { return };
     let _ = socket.get_mut().set_read_timeout(Some(POLL));
     let mut client: Option<Client> = None;
     loop {
@@ -394,6 +397,7 @@ fn serve(stream: TcpStream, token: &str) {
                         let _ = socket.close(None);
                         return;
                     }
+                    crate::limits::set_websocket(&mut socket, crate::limits::REMOTE_MESSAGE);
                     client = Some(Client::join(Who { name: "Browser".into(), picture: None }));
                     if socket.send(tungstenite::Message::text(Client::hello())).is_err() {
                         break;

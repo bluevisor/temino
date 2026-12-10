@@ -300,14 +300,23 @@ impl Pane {
         self.git_asked = Some((cwd.clone(), last, now));
         let (id, sender, path) = (self.id, sender.clone(), self.session.path.clone());
         std::thread::spawn(move || {
+            use std::process::Stdio;
             let mut git = std::process::Command::new("git");
             git.args(["-C", &cwd, "status", "--porcelain", "--untracked-files=normal"]);
             if let Some(path) = path {
                 git.env("PATH", path);
             }
-            let Ok(output) = git.stderr(std::process::Stdio::null()).output() else { return };
-            if output.status.success() {
-                let changed = output.stdout.split(|&b| b == b'\n').filter(|line| !line.is_empty()).count();
+            // The git found on the shell's PATH, which a program can set:
+            // its answer is read up to a limit, not to whatever end.
+            let git = git.stdin(Stdio::null()).stdout(Stdio::piped()).stderr(Stdio::null()).spawn();
+            let Ok((status, stdout, _)) = git
+                .map_err(|e| e.to_string())
+                .and_then(|child| crate::limits::output(child, crate::limits::GIT_STATUS))
+            else {
+                return;
+            };
+            if status.success() {
+                let changed = stdout.split(|&b| b == b'\n').filter(|line| !line.is_empty()).count();
                 let _ = sender.send(Msg::Git(id, cwd, changed));
             }
         });

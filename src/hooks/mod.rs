@@ -18,7 +18,7 @@
 pub mod install;
 
 use std::collections::HashMap;
-use std::io::{IsTerminal, Read};
+use std::io::IsTerminal;
 use std::sync::{Mutex, OnceLock};
 use std::time::Duration;
 
@@ -181,9 +181,11 @@ fn payload(args: &[String]) -> String {
     if std::io::stdin().is_terminal() {
         return String::new();
     }
-    let mut text = String::new();
-    let _ = std::io::stdin().take(1 << 20).read_to_string(&mut text);
-    text
+    // An event past the limit is no event: it reads as none.
+    crate::limits::read(std::io::stdin(), crate::limits::HOOK_INPUT)
+        .ok()
+        .and_then(|bytes| String::from_utf8(bytes).ok())
+        .unwrap_or_default()
 }
 
 // ---- In Temino: which pane a hook is about ----------------------------------

@@ -39,7 +39,7 @@ const PIECE: usize = 65535 - 16 - 1;
 /// keeps sending pieces and never the last one must not grow this
 /// machine's memory without bound. (The web client, relay/public/noise.js,
 /// keeps the same limit.)
-pub const MAX_MESSAGE: usize = 16 << 20;
+pub const MAX_MESSAGE: usize = crate::limits::NOISE_MESSAGE;
 
 /// A device's long-term key pair.
 #[derive(Clone)]
@@ -82,7 +82,7 @@ pub enum Session {
     Open {
         transport: Box<TransportState>,
         code: String,
-        partial: Vec<u8>,
+        partial: crate::limits::Bounded,
     },
     /// A handshake that failed partway: the phone starts over.
     Broken,
@@ -179,7 +179,8 @@ impl Session {
         };
         let code = commit.code(state.get_handshake_hash())?;
         let transport = state.into_transport_mode().map_err(|e| e.to_string())?;
-        *self = Session::Open { transport: Box::new(transport), code, partial: Vec::new() };
+        *self =
+            Session::Open { transport: Box::new(transport), code, partial: crate::limits::Bounded::new(MAX_MESSAGE) };
         Ok(())
     }
 
@@ -224,13 +225,12 @@ impl Session {
         let mut plain = vec![0u8; frame.len()];
         let n = transport.read_message(frame, &mut plain).map_err(|e| e.to_string())?;
         let (&last, piece) = plain[..n].split_first().ok_or("empty frame")?;
-        if partial.len() + piece.len() > MAX_MESSAGE {
+        if partial.push(piece).is_err() {
             // Drop what was gathered, so the next message starts clean.
             partial.clear();
             return Err("a message bigger than the limit".into());
         }
-        partial.extend_from_slice(piece);
-        Ok((last == 1).then(|| std::mem::take(partial)))
+        Ok((last == 1).then(|| partial.take()))
     }
 }
 

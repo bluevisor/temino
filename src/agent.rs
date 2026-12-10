@@ -429,7 +429,8 @@ struct ClaudeSession {
 fn claude_session(group: i32) -> Option<ClaudeSession> {
     let dir = format!("{}/sessions", claude_dir());
     let read = |pid: i32| -> Option<ClaudeSession> {
-        let record = json::parse(&std::fs::read_to_string(format!("{dir}/{pid}.json")).ok()?)?;
+        let record =
+            json::parse(&crate::limits::read_file_text(format!("{dir}/{pid}.json"), crate::limits::SMALL_FILE).ok()?)?;
         Some(ClaudeSession {
             id: record.str_at("sessionId")?.to_owned(),
             cwd: record.str_at("cwd")?.to_owned(),
@@ -473,16 +474,42 @@ impl Transcript {
         self.queue.iter().filter(|text| prompt_text(text).is_some()).count()
     }
 
+    /// Reads what was added since last time, TRANSCRIPT_READ at a time,
+    /// so a transcript of any size is read through in bounded memory. Only
+    /// a regular file: the path comes from the agent, and a device such as
+    /// /dev/zero would never end.
     fn read_new(&mut self) {
-        let Ok(mut file) = std::fs::File::open(&self.path) else { return };
-        let mut bytes = Vec::new();
-        if file.seek(SeekFrom::Start(self.offset)).is_err() || file.read_to_end(&mut bytes).is_err() {
+        const CHUNK: usize = crate::limits::TRANSCRIPT_READ;
+        if !std::fs::metadata(&self.path).is_ok_and(|m| m.is_file()) {
             return;
         }
-        let Some(end) = bytes.iter().rposition(|&b| b == b'\n') else { return };
-        self.offset += end as u64 + 1;
-        for line in String::from_utf8_lossy(&bytes[..end]).lines() {
-            self.line(line);
+        let Ok(mut file) = std::fs::File::open(&self.path) else { return };
+        loop {
+            let mut bytes = Vec::new();
+            if file.seek(SeekFrom::Start(self.offset)).is_err()
+                || (&mut file).take(CHUNK as u64).read_to_end(&mut bytes).is_err()
+            {
+                return;
+            }
+            let full = bytes.len() == CHUNK;
+            match bytes.iter().rposition(|&b| b == b'\n') {
+                Some(end) => {
+                    self.offset += end as u64 + 1;
+                    for line in String::from_utf8_lossy(&bytes[..end]).lines() {
+                        self.line(line);
+                    }
+                }
+                // One line longer than a whole chunk: no real entry is,
+                // so it's skipped (its tail reads as a broken line).
+                None if full => {
+                    crate::store::log(&format!("transcript {}: a line over {CHUNK} bytes skipped", self.path));
+                    self.offset += CHUNK as u64;
+                }
+                None => return,
+            }
+            if !full {
+                return;
+            }
         }
     }
 
@@ -608,6 +635,23 @@ pub fn one_line(text: &str) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[cfg(unix)]
+    #[test]
+    fn a_transcript_is_read_to_its_last_whole_line_and_never_from_a_device() {
+        // Before, a path to /dev/zero read without end, on the core thread.
+        let mut transcript = Transcript { path: "/dev/zero".into(), ..Transcript::default() };
+        transcript.read_new();
+        assert_eq!(transcript.offset, 0);
+
+        let path = std::env::temp_dir().join(format!("temino-transcript-{}.jsonl", std::process::id()));
+        let line = r#"{"type":"queue-operation","operation":"enqueue","content":"hi"}"#;
+        std::fs::write(&path, format!("{line}\n{{\"type\":\"user\"")).unwrap();
+        let mut transcript = Transcript { path: path.to_string_lossy().into_owned(), ..Transcript::default() };
+        transcript.read_new();
+        assert_eq!((transcript.queue.len(), transcript.offset), (1, line.len() as u64 + 1));
+        let _ = std::fs::remove_file(&path);
+    }
 
     #[test]
     fn program_names_skip_launchers_paths_and_versions() {
