@@ -184,7 +184,7 @@ impl App {
             let viewer = &mut self.viewers[index];
             if viewer.dirty && !viewer.close_armed {
                 viewer.close_armed = true;
-                let (save, close) = (platform::shortcut("S"), platform::shortcut("W"));
+                let (save, close) = (platform::shortcut("S"), Command::ClosePane.shown());
                 let message =
                     format!("{} has unsaved changes: {save} saves, {close} again discards them", viewer.title);
                 self.ctx.toast = Some((message, Instant::now() + Duration::from_secs(5)));

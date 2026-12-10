@@ -456,7 +456,7 @@ impl App {
                     self.open_modal(Modal::Recording(action));
                 }
             }
-            Action::ResetKey(action) => self.rebind(action, bindings::default_combo(action)),
+            Action::ResetKey(action) => self.rebind(action, action.default_combo()),
             Action::ResetKeys => self.reset_keys(),
             Action::RemoveTyped(combo) => self.remove_typed(combo),
             Action::QuickTerminal(on) => {

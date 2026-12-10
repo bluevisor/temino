@@ -13,6 +13,7 @@ use alacritty_terminal::term::TermMode;
 
 use crate::agent::{self, AgentState};
 use crate::ask::{self, Reply};
+use crate::bindings::{self, Command};
 use crate::complete::{self, Candidate, Commands, Completion, Kind};
 use crate::editor::{Editor, History};
 use crate::find::Find;

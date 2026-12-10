@@ -116,7 +116,7 @@ fn every_control_can_be_clicked() {
     // Keys: nothing changed, so no Reset All; a shortcut per action.
     expected.extend([Action::EditKeys, Action::QuickTerminal(true)]);
     for (_, group) in crate::bindings::GROUPS {
-        expected.extend(group.iter().filter(|a| keys::shown(a)).map(|&a| Action::RecordKey(a)));
+        expected.extend(group.iter().filter(|&&a| keys::shown(a)).map(|&a| Action::RecordKey(a)));
     }
     expected.extend([Action::Updates(false), Action::Analytics(false), Action::CheckForUpdates]);
     assert_eq!(actions, expected);
@@ -340,15 +340,15 @@ fn the_model_button_drops_a_list_of_every_model() {
 #[test]
 fn a_changed_shortcut_offers_reset_and_waiting_shows_one_cap() {
     let (keys, _) = crate::bindings::parse("ctrl+t = new_tab\ncmd+j = text:ls\\r\n");
-    let values = Values { keys, recording: Some("copy"), ..sample() };
+    let values = Values { keys, recording: Some(Command::Copy), ..sample() };
     let actions = actions_of(&mut Page::default(), &values);
     // New tab: Reset, then its two keys (right to left).
-    let at = actions.iter().position(|&a| a == Action::ResetKey("new_tab")).unwrap();
-    assert_eq!(actions[at - 2..at], [Action::RecordKey("new_tab"); 2]);
+    let at = actions.iter().position(|&a| a == Action::ResetKey(Command::NewTab)).unwrap();
+    assert_eq!(actions[at - 2..at], [Action::RecordKey(Command::NewTab); 2]);
     assert!(actions.contains(&Action::ResetKeys));
     // Copy waits for keys: one cap, no Reset.
-    assert_eq!(actions.iter().filter(|&&a| a == Action::RecordKey("copy")).count(), 1);
-    assert!(!actions.contains(&Action::ResetKey("copy")));
+    assert_eq!(actions.iter().filter(|&&a| a == Action::RecordKey(Command::Copy)).count(), 1);
+    assert!(!actions.contains(&Action::ResetKey(Command::Copy)));
     // The key that types text can be removed.
     let combo = crate::bindings::parse_combo("cmd+j").unwrap();
     assert!(actions.contains(&Action::RemoveTyped(combo)));

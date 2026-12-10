@@ -15,6 +15,8 @@ mod haiku;
 #[cfg(target_os = "haiku")]
 use haiku::Os;
 
+mod haiku_menu;
+
 #[cfg(not(target_os = "haiku"))]
 mod desktop;
 #[cfg(not(target_os = "haiku"))]

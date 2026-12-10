@@ -34,6 +34,16 @@ type Callback = extern "C" fn(*const RawEvent, *mut c_void);
 extern "C" {
     fn temino_app_new(signature: *const c_char);
     fn temino_window_new(title: *const c_char, width: i32, height: i32, callback: Callback, context: *mut c_void);
+    /// Adds an item to the menu bar `temino_window_new` builds: a null
+    /// label is a separator (see super::haiku_menu).
+    fn temino_menu_add(
+        menu: *const c_char,
+        label: *const c_char,
+        shortcut: c_char,
+        modifiers: u32,
+        key: i32,
+        raw_char: i32,
+    );
     fn temino_app_run();
     fn temino_quit();
     fn temino_set_background(r: u8, g: u8, b: u8);
@@ -181,6 +191,25 @@ pub fn app_new(signature: &str) {
 }
 
 pub fn window_new(title: &str, width: u32, height: u32, sender: Sender<Msg>) {
+    for &(menu, entry) in super::haiku_menu::ITEMS {
+        let menu = CString::new(menu).unwrap();
+        let Some((label, command)) = entry else {
+            unsafe { temino_menu_add(menu.as_ptr(), std::ptr::null(), 0, 0, 0, 0) };
+            continue;
+        };
+        let Some(item) = super::haiku_menu::item(label, command) else { continue };
+        let label = CString::new(item.label).unwrap();
+        unsafe {
+            temino_menu_add(
+                menu.as_ptr(),
+                label.as_ptr(),
+                item.shortcut as c_char,
+                item.modifiers,
+                item.key,
+                item.raw_char,
+            )
+        };
+    }
     let title = CString::new(title).unwrap();
     let context = Box::into_raw(Box::new(sender)) as *mut c_void;
     unsafe { temino_window_new(title.as_ptr(), width as i32, height as i32, on_event, context) }

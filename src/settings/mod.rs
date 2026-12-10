@@ -2,7 +2,7 @@
 //! Terminal, AI, …), drawn like the rest of the window. The page only draws and says what a click asks for;
 //! app.rs applies it and remembers it in the settings file.
 
-use crate::bindings::{Bind, Combo};
+use crate::bindings::{Bind, Combo, Command};
 use crate::cursor::Shape;
 use crate::fetch::FETCHES;
 use crate::llm::{self, PROVIDERS};
@@ -58,7 +58,7 @@ pub struct Values {
     pub mode: Mode,
     /// The keys file's bindings, and the action waiting for new keys.
     pub keys: Vec<(Combo, Bind)>,
-    pub recording: Option<&'static str>,
+    pub recording: Option<Command>,
     pub ligatures: bool,
     /// The terminal's font family; every one to pick from (while the
     /// font list is open), and which of them it is.
@@ -188,9 +188,9 @@ pub enum Action {
     /// Open the keys file, for what Settings doesn't show (typed text).
     EditKeys,
     /// Wait for the next keys pressed, to bind this action to them.
-    RecordKey(&'static str),
+    RecordKey(Command),
     /// This action back on its default keys.
-    ResetKey(&'static str),
+    ResetKey(Command),
     /// Every action back on its default keys; typed text stays.
     ResetKeys,
     /// The binding that types text on this key, removed.
@@ -369,7 +369,7 @@ enum Row {
     /// What the key rows do, and resetting them all.
     KeysHelp,
     /// An action and the keys that run it.
-    Key(&'static str),
+    Key(Command),
     /// A key that types text, at this place in the typed ones.
     Typed(usize),
     Ligatures,
@@ -541,17 +541,11 @@ impl Ui<'_> {
             Row::DefaultTerminal => ("Default terminal", crate::opener::DETAIL.to_owned()),
             Row::TabsTop => ("Tab list", "Down the side, or across the top".to_owned()),
             Row::Extended => ("Extended tab list", {
-                // On Linux the command modifier is Ctrl+Shift already.
-                let command = crate::platform::COMMAND_NAME;
-                let keys = if cfg!(target_os = "macos") {
-                    "⇧⌘B".to_owned()
-                } else if crate::platform::cutefish() {
+                let keys = if crate::platform::cutefish() {
                     // ⇧⌘B (Ctrl+Shift+B) shows and hides the tab list there.
                     "View menu".to_owned()
-                } else if command.contains("Shift") {
-                    format!("{command}+B")
                 } else {
-                    format!("{command}+Shift+B")
+                    Command::ExtendTabList.shown()
                 };
                 format!("Under the active tab, what each pane is doing · {keys}")
             }),

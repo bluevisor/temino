@@ -129,14 +129,12 @@ impl App {
         }
         self.default_key(key);
     }
-    /// A bound action: its default shortcut, sent past the bindings.
-    pub(super) fn run_action(&mut self, action: &str) {
-        match action {
-            "quick_terminal" => platform::toggle_quick_terminal(),
-            _ => {
-                if let Some(event) = bindings::default_event(action) {
-                    self.default_key(event);
-                }
+    /// A bound command: its default shortcut, sent past the bindings.
+    pub(super) fn run_action(&mut self, command: Command) {
+        match command.default_event() {
+            Some(event) => self.default_key(event),
+            None => {
+                self.window_command(command);
             }
         }
     }
@@ -182,184 +180,23 @@ impl App {
             return;
         }
         let key = self.cutefish_command(key);
-        let named = key.named;
-        let several_tabs = self.tabs.len() > 1;
-        if key.ctrl() && !key.cmd() {
-            let handled = match named {
-                Some(Named::Tab) => {
-                    self.step_tab(if key.shift() { -1 } else { 1 });
-                    true
-                }
-                Some(Named::PageUp) if several_tabs && !key.shift() => {
-                    self.step_tab(-1);
-                    true
-                }
-                Some(Named::PageDown) if several_tabs && !key.shift() => {
-                    self.step_tab(1);
-                    true
-                }
-                _ => false,
+        // Ctrl+PageUp/PageDown step through the tabs when there are
+        // several; with one, the program in the pane has them.
+        if key.ctrl() && !key.cmd() && !key.shift() && self.tabs.len() > 1 {
+            let step = match key.named {
+                Some(Named::PageUp) => -1,
+                Some(Named::PageDown) => 1,
+                _ => 0,
             };
-            if handled {
+            if step != 0 {
+                self.step_tab(step);
                 return;
             }
         }
-        if key.cmd() && !key.ctrl() {
-            let handled = match (named, key.base_char()) {
-                (Some(Named::Left), _) if key.option() => {
-                    self.focus_toward(-1.0, 0.0);
-                    true
-                }
-                (Some(Named::Right), _) if key.option() => {
-                    self.focus_toward(1.0, 0.0);
-                    true
-                }
-                (Some(Named::Up), _) if key.option() => {
-                    self.focus_toward(0.0, -1.0);
-                    true
-                }
-                (Some(Named::Down), _) if key.option() => {
-                    self.focus_toward(0.0, 1.0);
-                    true
-                }
-                (Some(Named::Enter), _) if key.shift() => {
-                    self.toggle_zen();
-                    true
-                }
-                (Some(Named::Enter), _) => {
-                    self.toggle_zoom();
-                    true
-                }
-                (Some(Named::PageUp), _) => {
-                    self.step_tab(-1);
-                    true
-                }
-                (Some(Named::PageDown), _) => {
-                    self.step_tab(1);
-                    true
-                }
-                (_, Some('t')) if key.option() => {
-                    self.open_browser(true);
-                    true
-                }
-                (_, Some('b')) if key.option() => {
-                    self.open_browser(false);
-                    true
-                }
-                (_, Some('t')) => {
-                    if let Err(error) = self.new_tab() {
-                        self.ctx.show_toast(&error);
-                    }
-                    true
-                }
-                (_, Some('n')) => {
-                    // Another window, its first tab where you are.
-                    let cwd = self.focused_id().and_then(|id| self.panes.iter().find(|p| p.id == id));
-                    platform::new_window(cwd.map(|pane| pane.session.cwd.clone()));
-                    true
-                }
-                (_, Some('i')) if key.shift() => {
-                    self.toggle_mark(self.tabs.active(), Mark::Important);
-                    true
-                }
-                (_, Some('l')) if key.shift() => {
-                    self.toggle_mark(self.tabs.active(), Mark::Later);
-                    true
-                }
-                (_, Some('l')) => {
-                    self.toggle_mark(self.tabs.active(), Mark::Waiting);
-                    true
-                }
-                (_, Some('i')) => {
-                    // "Where was I?" on demand.
-                    if let Some(id) = self.focused_id() {
-                        let now = Instant::now();
-                        let note = self.mark_note(id, now);
-                        if let Some(pane) = self.pane(id) {
-                            pane.focus_gained(now, None, note);
-                        }
-                    }
-                    true
-                }
-                (_, Some('b')) if key.shift() => {
-                    self.set_extended(!self.prefs.extended);
-                    true
-                }
-                (_, Some('b')) => {
-                    self.toggle_tab_list();
-                    true
-                }
-                (_, Some('\\')) => {
-                    self.toggle_compact();
-                    true
-                }
-                (_, Some('d')) => {
-                    self.split(Axis::Row, false);
-                    true
-                }
-                (_, Some('e')) => {
-                    self.split(Axis::Column, key.shift());
-                    true
-                }
-                (_, Some('w')) => {
-                    if let Some(id) = self.focused_id() {
-                        self.close_pane(id);
-                    }
-                    true
-                }
-                (_, Some('q')) => {
-                    if !self.unsaved_blocks_quit() {
-                        self.quit();
-                    }
-                    true
-                }
-                (_, Some(',')) => {
-                    self.open_settings();
-                    true
-                }
-                (_, Some('u')) => {
-                    self.check_for_updates();
-                    true
-                }
-                // Command+Shift+[ ] (macOS-style) moves between tabs.
-                (_, Some('[' | '{')) if key.shift() => {
-                    self.step_tab(-1);
-                    true
-                }
-                (_, Some(']' | '}')) if key.shift() => {
-                    self.step_tab(1);
-                    true
-                }
-                (_, Some('[')) => {
-                    self.cycle_focus(-1);
-                    true
-                }
-                (_, Some(']')) => {
-                    self.cycle_focus(1);
-                    true
-                }
-                (_, Some('`' | '~')) => {
-                    self.jump_to_needs(key.shift());
-                    true
-                }
-                (_, Some(c @ '0'..='9')) if self.tab_digit(c as usize - '0' as usize) => true,
-                (_, Some('=' | '+')) => {
-                    self.step_font_size(1.0);
-                    true
-                }
-                (_, Some('-')) => {
-                    self.step_font_size(-1.0);
-                    true
-                }
-                (_, Some('0')) => {
-                    self.change_font_size(DEFAULT_FONT_SIZE);
-                    true
-                }
-                _ => false,
-            };
-            if handled {
-                return;
-            }
+        // The command table's shortcuts: the window's run here, the pane's
+        // (copy, find…) go on to it with the key.
+        if bindings::default_command(&key).is_some_and(|command| self.window_command(command)) {
+            return;
         }
         let Some(id) = self.focused_id() else { return };
         // Typing in a tab set aside means it's being dealt with.
@@ -371,6 +208,84 @@ impl App {
         if let Some(pane) = panes.iter_mut().find(|p| p.id == id) {
             pane.key(ctx, key);
         }
+    }
+    /// Runs one of the window's commands (tabs, splits, text size…); false
+    /// for the pane's own (copy, find…), and for a ⌘-digit that picks no
+    /// tab, which then go on to the pane.
+    pub(super) fn window_command(&mut self, command: Command) -> bool {
+        use Command::*;
+        match command {
+            NewWindow => {
+                // Another window, its first tab where you are.
+                let cwd = self.focused_id().and_then(|id| self.panes.iter().find(|p| p.id == id));
+                platform::new_window(cwd.map(|pane| pane.session.cwd.clone()));
+            }
+            NewTab => {
+                if let Err(error) = self.new_tab() {
+                    self.ctx.show_toast(&error);
+                }
+            }
+            ClosePane => {
+                if let Some(id) = self.focused_id() {
+                    self.close_pane(id);
+                }
+            }
+            SplitRight => self.split(Axis::Row, false),
+            SplitDown => self.split(Axis::Column, false),
+            SplitUp => self.split(Axis::Column, true),
+            NewBrowserTab => self.open_browser(true),
+            BrowserPane => self.open_browser(false),
+            ZoomPane => self.toggle_zoom(),
+            ZenMode => self.toggle_zen(),
+            NextTab => self.step_tab(1),
+            PreviousTab => self.step_tab(-1),
+            NextPane => self.cycle_focus(1),
+            PreviousPane => self.cycle_focus(-1),
+            PaneLeft => self.focus_toward(-1.0, 0.0),
+            PaneRight => self.focus_toward(1.0, 0.0),
+            PaneUp => self.focus_toward(0.0, -1.0),
+            PaneDown => self.focus_toward(0.0, 1.0),
+            Tab1 | Tab2 | Tab3 | Tab4 | Tab5 | Tab6 | Tab7 | Tab8 | Tab9 => {
+                return self.tab_digit(command as usize - Tab1 as usize + 1);
+            }
+            ToggleTabList => self.toggle_tab_list(),
+            ExtendTabList => self.set_extended(!self.prefs.extended),
+            CompactTabList => self.toggle_compact(),
+            MarkImportant => self.toggle_mark(self.tabs.active(), Mark::Important),
+            MarkWaiting => self.toggle_mark(self.tabs.active(), Mark::Waiting),
+            MarkLater => self.toggle_mark(self.tabs.active(), Mark::Later),
+            JumpToAgent => self.jump_to_needs(false),
+            JumpToNewestAgent => self.jump_to_needs(true),
+            Recap => {
+                // "Where was I?" on demand.
+                if let Some(id) = self.focused_id() {
+                    let now = Instant::now();
+                    let note = self.mark_note(id, now);
+                    if let Some(pane) = self.pane(id) {
+                        pane.focus_gained(now, None, note);
+                    }
+                }
+            }
+            BiggerText => self.step_font_size(1.0),
+            SmallerText => self.step_font_size(-1.0),
+            // ⌘0 just after ⌘1 is tab 10 (see tab_digit).
+            DefaultTextSize => {
+                if !self.tab_digit(0) {
+                    self.change_font_size(DEFAULT_FONT_SIZE);
+                }
+            }
+            Settings => self.open_settings(),
+            CheckForUpdates => self.check_for_updates(),
+            QuickTerminal => platform::toggle_quick_terminal(),
+            Quit => {
+                if !self.unsaved_blocks_quit() {
+                    self.quit();
+                }
+            }
+            Copy | CopyCommand | Paste | SelectAll | Undo | Clear | Find | FindNext | FindPrevious | PreviousBlock
+            | NextBlock => return false,
+        }
+        true
     }
     /// CuteFish's Command key reaches apps as Ctrl, so ⌘T arrives as Ctrl+T.
     /// Where no program would read it, it's the Temino shortcut: ⌘1–9 picks

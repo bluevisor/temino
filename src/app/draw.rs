@@ -689,7 +689,7 @@ impl App {
             text.draw_text(scene, "+", plus.x + 10.0 + (22.0 - w) / 2.0, baseline, UI, 15.0, ink);
             let label_x = plus.x + 10.0 + 22.0 + 8.0;
             let label_w = text.draw_text(scene, "New tab", label_x, baseline, UI, SIDEBAR_FONT, ink);
-            let keys = platform::shortcut("T");
+            let keys = Command::NewTab.shown();
             let keys_w = text.measure(&keys, UI, 11.5);
             let keys_x = plus.right() - 10.0 - keys_w;
             if keys_x > label_x + label_w + 12.0 {
