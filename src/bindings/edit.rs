@@ -1,147 +1,97 @@
-//! Settings ▸ Keys: what each action's shortcut is now, and the keys file
+//! Settings ▸ Keys: what each command's shortcut is now, and the keys file
 //! rewritten when one is changed there. Only the lines for what changed
 //! are touched; comments and every other binding stay as they were.
 
 use super::*;
 
-/// Settings ▸ Keys, section by section: a title and its actions.
-pub const GROUPS: [(&str, &[&str]); 4] = [
+/// Settings ▸ Keys, section by section: a title and its commands.
+pub const GROUPS: [(&str, &[Command]); 4] = [
     (
         "Tabs and Windows",
         &[
-            "new_tab",
-            "new_window",
-            "new_browser_tab",
-            "close_pane",
-            "next_tab",
-            "previous_tab",
-            "toggle_tab_list",
-            "extend_tab_list",
-            "compact_tab_list",
-            "zen_mode",
-            "tab_1",
-            "tab_2",
-            "tab_3",
-            "tab_4",
-            "tab_5",
-            "tab_6",
-            "tab_7",
-            "tab_8",
-            "tab_9",
+            Command::NewTab,
+            Command::NewWindow,
+            Command::NewBrowserTab,
+            Command::ClosePane,
+            Command::NextTab,
+            Command::PreviousTab,
+            Command::ToggleTabList,
+            Command::ExtendTabList,
+            Command::CompactTabList,
+            Command::ZenMode,
+            Command::MarkImportant,
+            Command::MarkWaiting,
+            Command::MarkLater,
+            Command::Tab1,
+            Command::Tab2,
+            Command::Tab3,
+            Command::Tab4,
+            Command::Tab5,
+            Command::Tab6,
+            Command::Tab7,
+            Command::Tab8,
+            Command::Tab9,
         ],
     ),
     (
         "Panes",
         &[
-            "split_right",
-            "split_down",
-            "browser_pane",
-            "zoom_pane",
-            "next_pane",
-            "previous_pane",
-            "pane_left",
-            "pane_right",
-            "pane_up",
-            "pane_down",
-            "jump_to_agent",
-            "jump_to_newest_agent",
-            "recap",
+            Command::SplitRight,
+            Command::SplitDown,
+            Command::SplitUp,
+            Command::BrowserPane,
+            Command::ZoomPane,
+            Command::NextPane,
+            Command::PreviousPane,
+            Command::PaneLeft,
+            Command::PaneRight,
+            Command::PaneUp,
+            Command::PaneDown,
+            Command::JumpToAgent,
+            Command::JumpToNewestAgent,
+            Command::Recap,
         ],
     ),
     (
         "Editing",
         &[
-            "copy",
-            "copy_command",
-            "paste",
-            "clear",
-            "find",
-            "find_next",
-            "find_previous",
-            "previous_block",
-            "next_block",
+            Command::Copy,
+            Command::CopyCommand,
+            Command::Paste,
+            Command::SelectAll,
+            Command::Undo,
+            Command::Clear,
+            Command::Find,
+            Command::FindNext,
+            Command::FindPrevious,
+            Command::PreviousBlock,
+            Command::NextBlock,
         ],
     ),
     (
         "Text Size and App",
-        &["bigger_text", "smaller_text", "default_text_size", "settings", "check_for_updates", "quit"],
+        &[
+            Command::BiggerText,
+            Command::SmallerText,
+            Command::DefaultTextSize,
+            Command::Settings,
+            Command::CheckForUpdates,
+            Command::Quit,
+        ],
     ),
 ];
-
-/// Every action's name as Settings shows it.
-const LABELS: &[(&str, &str)] = &[
-    ("new_window", "New window"),
-    ("new_tab", "New tab"),
-    ("close_pane", "Close pane"),
-    ("split_right", "Split right"),
-    ("split_down", "Split down"),
-    ("new_browser_tab", "New browser tab"),
-    ("browser_pane", "Open browser pane"),
-    ("zoom_pane", "Zoom pane"),
-    ("next_tab", "Next tab"),
-    ("previous_tab", "Previous tab"),
-    ("next_pane", "Next pane"),
-    ("previous_pane", "Previous pane"),
-    ("pane_left", "Pane to the left"),
-    ("pane_right", "Pane to the right"),
-    ("pane_up", "Pane above"),
-    ("pane_down", "Pane below"),
-    ("tab_1", "Go to tab 1"),
-    ("tab_2", "Go to tab 2"),
-    ("tab_3", "Go to tab 3"),
-    ("tab_4", "Go to tab 4"),
-    ("tab_5", "Go to tab 5"),
-    ("tab_6", "Go to tab 6"),
-    ("tab_7", "Go to tab 7"),
-    ("tab_8", "Go to tab 8"),
-    ("tab_9", "Go to tab 9"),
-    ("toggle_tab_list", "Show or hide tabs"),
-    ("extend_tab_list", "Extended tab list"),
-    ("compact_tab_list", "Compact or full tab list"),
-    ("zen_mode", "Zen mode: just this tab"),
-    ("jump_to_agent", "Jump to what needs you"),
-    ("jump_to_newest_agent", "Jump to newest need"),
-    ("recap", "Recap this pane"),
-    ("copy", "Copy"),
-    ("copy_command", "Copy command"),
-    ("paste", "Paste"),
-    ("clear", "Clear"),
-    ("find", "Find"),
-    ("find_next", "Find next"),
-    ("find_previous", "Find previous"),
-    ("previous_block", "Previous command"),
-    ("next_block", "Next command"),
-    ("bigger_text", "Bigger text"),
-    ("smaller_text", "Smaller text"),
-    ("default_text_size", "Default text size"),
-    ("settings", "Settings"),
-    ("check_for_updates", "Check for updates"),
-    ("quick_terminal", "Quick terminal"),
-    ("quit", "Quit Temino"),
-];
-
-/// An action's name as Settings shows it.
-pub fn label(action: &str) -> &'static str {
-    LABELS.iter().find(|(name, _)| *name == action).map_or("", |(_, label)| label)
-}
-
-/// An action's default shortcut.
-pub fn default_combo(action: &str) -> Option<Combo> {
-    let (_, keys) = ACTIONS.iter().find(|(name, _)| *name == action)?;
-    parse_combo(keys)
-}
 
 /// What the keys file makes `combo` do, the last line for it winning.
 fn bound<'a>(list: &'a [(Combo, Bind)], combo: &Combo) -> Option<&'a Bind> {
     list.iter().rev().find(|(c, _)| c == combo).map(|(_, bind)| bind)
 }
 
-/// The keys that run `action` now: the keys file's own for it, and its
+/// The keys that run `command` now: the keys file's own for it, and its
 /// default unless the file gives that key to something else.
-pub fn keys_for(list: &[(Combo, Bind)], action: &str) -> Vec<Combo> {
-    let mine = Bind::Action(ACTIONS.iter().find(|(name, _)| *name == action).map_or("", |(name, _)| name));
+pub fn keys_for(list: &[(Combo, Bind)], command: Command) -> Vec<Combo> {
+    let mine = Bind::Action(command);
     let mut keys = Vec::new();
-    if let Some(default) = default_combo(action) {
+    if let Some(default) = command.default_combo() {
         if bound(list, &default).is_none_or(|bind| *bind == mine) {
             keys.push(default);
         }
@@ -154,18 +104,18 @@ pub fn keys_for(list: &[(Combo, Bind)], action: &str) -> Vec<Combo> {
     keys
 }
 
-/// The action `combo` runs now, if it runs one.
-pub fn owner(list: &[(Combo, Bind)], combo: &Combo) -> Option<&'static str> {
+/// The command `combo` runs now, if it runs one.
+pub fn owner(list: &[(Combo, Bind)], combo: &Combo) -> Option<Command> {
     match bound(list, combo) {
-        Some(Bind::Action(action)) => Some(action),
+        Some(Bind::Action(command)) => Some(*command),
         Some(_) => None,
-        None => ACTIONS.iter().find(|(name, _)| default_combo(name).as_ref() == Some(combo)).map(|(name, _)| *name),
+        None => ALL.into_iter().find(|command| command.default_combo().as_ref() == Some(combo)),
     }
 }
 
-/// Whether `action`'s keys aren't its default any more.
-pub fn changed(list: &[(Combo, Bind)], action: &str) -> bool {
-    keys_for(list, action) != default_combo(action).into_iter().collect::<Vec<_>>()
+/// Whether `command`'s keys aren't its default any more.
+pub fn changed(list: &[(Combo, Bind)], command: Command) -> bool {
+    keys_for(list, command) != command.default_combo().into_iter().collect::<Vec<_>>()
 }
 
 /// The keys that type text, each once, as the file has them.
@@ -179,15 +129,15 @@ pub fn typed(list: &[(Combo, Bind)]) -> Vec<(Combo, Vec<u8>)> {
     out
 }
 
-/// The keys file with `action` on `combo` alone (None: on no key at all).
-/// A key taken from another action leaves that one without it.
-pub fn set(text: &str, action: &str, combo: Option<Combo>) -> String {
-    let default = default_combo(action);
+/// The keys file with `command` on `combo` alone (None: on no key at all).
+/// A key taken from another command leaves that one without it.
+pub fn set(text: &str, command: Command, combo: Option<Combo>) -> String {
+    let default = command.default_combo();
     let mut lines: Vec<String> = text
         .lines()
         .filter(|line| match parse_line(line) {
             Some((c, bind)) => {
-                let mine = matches!(bind, Bind::Action(name) if name == action);
+                let mine = bind == Bind::Action(command);
                 let off = Some(c) == default && bind == Bind::Ignore;
                 !(mine || off || Some(c) == combo)
             }
@@ -202,7 +152,7 @@ pub fn set(text: &str, action: &str, combo: Option<Combo>) -> String {
         }
     }
     if let Some(combo) = combo.filter(|&c| Some(c) != default) {
-        lines.push(format!("{} = {action}", file_keys(&combo)));
+        lines.push(format!("{} = {}", file_keys(&combo), command.name()));
     }
     let mut out = lines.join("\n");
     out.push('\n');
@@ -350,28 +300,27 @@ mod tests {
 
     #[test]
     fn every_action_but_the_hotkey_is_in_a_group() {
-        let grouped: Vec<&str> = GROUPS.iter().flat_map(|(_, actions)| actions.iter().copied()).collect();
-        for (name, _) in ACTIONS.iter().filter(|(name, _)| *name != "quick_terminal") {
-            assert_eq!(grouped.iter().filter(|a| *a == name).count(), 1, "{name}");
-            assert!(!label(name).is_empty(), "{name}");
+        let grouped: Vec<Command> = GROUPS.iter().flat_map(|(_, commands)| commands.iter().copied()).collect();
+        for command in ALL.into_iter().filter(|&command| command != Command::QuickTerminal) {
+            assert_eq!(grouped.iter().filter(|&&c| c == command).count(), 1, "{command:?}");
         }
-        assert_eq!(grouped.len(), ACTIONS.len() - 1);
-        assert_eq!(label("split_right"), "Split right");
-        assert_eq!(label("tab_3"), "Go to tab 3");
+        assert_eq!(grouped.len(), ALL.len() - 1);
+        assert_eq!(Command::SplitRight.label(), "Split right");
+        assert_eq!(Command::Tab3.label(), "Go to tab 3");
     }
 
     #[test]
     fn keys_now_follow_the_file() {
         let (list, _) = parse("ctrl+t = new_tab\ncmd+d = split_down\ncmd+k = ignore\ncmd+j = text:ls\\r\n");
         // A key added keeps the default too.
-        assert_eq!(keys_for(&list, "new_tab"), [combo("cmd+t"), combo("ctrl+t")]);
+        assert_eq!(keys_for(&list, Command::NewTab), [combo("cmd+t"), combo("ctrl+t")]);
         // A default taken by another action leaves its own without it.
-        assert_eq!(keys_for(&list, "split_right"), []);
-        assert_eq!(keys_for(&list, "split_down"), [combo("cmd+e"), combo("cmd+d")]);
-        assert_eq!(keys_for(&list, "clear"), []);
-        assert!(changed(&list, "clear") && !changed(&list, "paste"));
-        assert_eq!(owner(&list, &combo("cmd+d")), Some("split_down"));
-        assert_eq!(owner(&list, &combo("cmd+v")), Some("paste"));
+        assert_eq!(keys_for(&list, Command::SplitRight), []);
+        assert_eq!(keys_for(&list, Command::SplitDown), [combo("cmd+e"), combo("cmd+d")]);
+        assert_eq!(keys_for(&list, Command::Clear), []);
+        assert!(changed(&list, Command::Clear) && !changed(&list, Command::Paste));
+        assert_eq!(owner(&list, &combo("cmd+d")), Some(Command::SplitDown));
+        assert_eq!(owner(&list, &combo("cmd+v")), Some(Command::Paste));
         assert_eq!(owner(&list, &combo("cmd+k")), None);
         assert_eq!(typed(&list), [(combo("cmd+j"), b"ls\r".to_vec())]);
     }
@@ -379,19 +328,19 @@ mod tests {
     #[test]
     fn setting_a_key_rewrites_only_its_lines() {
         let file = "# my keys\nctrl+t = new_tab\ncmd+j = text:hi\n";
-        let out = set(file, "new_tab", Some(combo("cmd+shift+n")));
+        let out = set(file, Command::NewTab, Some(combo("cmd+shift+n")));
         assert_eq!(out, "# my keys\ncmd+j = text:hi\ncmd+t = ignore\ncmd+shift+n = new_tab\n");
         let (list, errors) = parse(&out);
         assert!(errors.is_empty());
-        assert_eq!(keys_for(&list, "new_tab"), [combo("cmd+shift+n")]);
+        assert_eq!(keys_for(&list, Command::NewTab), [combo("cmd+shift+n")]);
         // Back to the default: nothing of it is left in the file.
-        assert_eq!(set(&out, "new_tab", default_combo("new_tab")), "# my keys\ncmd+j = text:hi\n");
+        assert_eq!(set(&out, Command::NewTab, Command::NewTab.default_combo()), "# my keys\ncmd+j = text:hi\n");
         // On no key: its default turned off.
-        let (list, _) = parse(&set("", "clear", None));
-        assert_eq!(keys_for(&list, "clear"), []);
+        let (list, _) = parse(&set("", Command::Clear, None));
+        assert_eq!(keys_for(&list, Command::Clear), []);
         // Taking a key that types text replaces it.
-        let (list, _) = parse(&set(file, "find", Some(combo("cmd+j"))));
-        assert_eq!(keys_for(&list, "find"), [combo("cmd+j")]);
+        let (list, _) = parse(&set(file, Command::Find, Some(combo("cmd+j"))));
+        assert_eq!(keys_for(&list, Command::Find), [combo("cmd+j")]);
         assert!(typed(&list).is_empty());
         assert_eq!(remove(file, &combo("ctrl+t")), "# my keys\ncmd+j = text:hi\n");
     }
@@ -401,9 +350,9 @@ mod tests {
         // Split right's ⌘D was given to Split down; moving Split right
         // elsewhere doesn't turn ⌘D off.
         let file = "cmd+d = split_down\n";
-        let (list, _) = parse(&set(file, "split_right", Some(combo("cmd+alt+d"))));
-        assert_eq!(keys_for(&list, "split_down"), [combo("cmd+e"), combo("cmd+d")]);
-        assert_eq!(keys_for(&list, "split_right"), [combo("cmd+alt+d")]);
+        let (list, _) = parse(&set(file, Command::SplitRight, Some(combo("cmd+alt+d"))));
+        assert_eq!(keys_for(&list, Command::SplitDown), [combo("cmd+e"), combo("cmd+d")]);
+        assert_eq!(keys_for(&list, Command::SplitRight), [combo("cmd+alt+d")]);
     }
 
     #[test]
@@ -413,7 +362,7 @@ mod tests {
         {
             let combo = combo(text);
             let line = format!("{} = find", file_keys(&combo));
-            assert_eq!(parse_line(&line), Some((combo, Bind::Action("find"))), "{line}");
+            assert_eq!(parse_line(&line), Some((combo, Bind::Action(Command::Find))), "{line}");
         }
     }
 

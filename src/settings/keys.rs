@@ -6,8 +6,8 @@ use super::*;
 use crate::bindings::{self, GROUPS};
 
 /// Only macOS has the built-in browser, so only there are its keys shown.
-pub(super) fn shown(action: &str) -> bool {
-    crate::platform::VIEWERS || !matches!(action, "new_browser_tab" | "browser_pane")
+pub(super) fn shown(command: Command) -> bool {
+    crate::platform::VIEWERS || !matches!(command, Command::NewBrowserTab | Command::BrowserPane)
 }
 
 /// A typed binding's text as it reads: the words in quotes, and Enter,
@@ -46,7 +46,7 @@ impl Ui<'_> {
         }
         y = self.section(x, y, width, "Keys", &rows, values);
         for (title, actions) in GROUPS {
-            let rows: Vec<Row> = actions.iter().filter(|a| shown(a)).map(|&a| Row::Key(a)).collect();
+            let rows: Vec<Row> = actions.iter().filter(|&&a| shown(a)).map(|&a| Row::Key(a)).collect();
             y = self.section(x, y, width, &format!("Keys · {title}"), &rows, values);
         }
         let typed = bindings::typed(&values.keys);
@@ -62,10 +62,7 @@ impl Ui<'_> {
             Row::KeysHelp => {
                 let detail = match values.recording {
                     Some(action) => {
-                        format!(
-                            "Press the new keys for {} · Esc cancels, Delete leaves it on none",
-                            bindings::label(action)
-                        )
+                        format!("Press the new keys for {} · Esc cancels, Delete leaves it on none", action.label())
                     }
                     None => match changed(values) {
                         0 => "Click a shortcut, then press the new keys".to_owned(),
@@ -74,7 +71,7 @@ impl Ui<'_> {
                 };
                 ("Shortcuts", detail)
             }
-            Row::Key(action) => (bindings::label(action), String::new()),
+            Row::Key(action) => (action.label(), String::new()),
             Row::Typed(index) => {
                 let typed = bindings::typed(&values.keys);
                 let text = typed.get(index).map(|(_, text)| typed_text(text)).unwrap_or_default();
@@ -152,8 +149,8 @@ impl Ui<'_> {
 fn changed(values: &Values) -> usize {
     GROUPS
         .iter()
-        .flat_map(|(_, actions)| actions.iter())
-        .filter(|a| shown(a) && bindings::changed(&values.keys, a))
+        .flat_map(|(_, commands)| commands.iter().copied())
+        .filter(|&a| shown(a) && bindings::changed(&values.keys, a))
         .count()
 }
 

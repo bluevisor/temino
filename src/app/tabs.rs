@@ -184,7 +184,7 @@ impl App {
         self.prefs.tab_list = Some(visible);
         self.relayout();
         if !visible {
-            self.ctx.show_toast(&format!("Tabs hidden · {} shows them", platform::shortcut("B")));
+            self.ctx.show_toast(&format!("Tabs hidden · {} shows them", Command::ToggleTabList.shown()));
         }
     }
     /// ⌘\: the sidebar between compact (numbers only) and full, as its

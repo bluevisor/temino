@@ -320,17 +320,17 @@ impl Pane {
                 (platform::control("R"), "search history"),
             ],
             vec![
-                (cmd("T"), "new tab"),
-                (cmd("D"), "split right"),
-                (cmd("E"), "split down"),
+                (Command::NewTab.shown(), "new tab"),
+                (Command::SplitRight.shown(), "split right"),
+                (Command::SplitDown.shown(), "split down"),
                 (cmd("[ ]"), "switch pane"),
-                (cmd("W"), "close"),
+                (Command::ClosePane.shown(), "close"),
             ],
             vec![
-                (cmd("K"), "clear"),
+                (Command::Clear.shown(), "clear"),
                 (cmd("↑ ↓"), "select blocks"),
-                (cmd("C"), "copy"),
-                (cmd("V"), "paste"),
+                (Command::Copy.shown(), "copy"),
+                (Command::Paste.shown(), "paste"),
                 (cmd("+ −"), "font size"),
             ],
         ];
@@ -587,7 +587,7 @@ impl Pane {
                     let message = format!(
                         "Running · keystrokes go to the program · {} interrupts · {} copies",
                         platform::control("C"),
-                        platform::shortcut("C")
+                        Command::Copy.shown()
                     );
                     status(scene, text, &message, theme.text_faint)
                 }

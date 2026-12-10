@@ -9,6 +9,8 @@ mod haiku;
 #[cfg(target_os = "haiku")]
 pub use haiku::*;
 
+mod haiku_menu;
+
 #[cfg(not(target_os = "haiku"))]
 mod desktop;
 #[cfg(not(target_os = "haiku"))]

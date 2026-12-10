@@ -8,14 +8,16 @@ use std::time::SystemTime;
 use crate::keys::Named;
 use crate::platform::{mods, KeyEvent};
 
+mod commands;
 mod edit;
+pub use commands::*;
 pub use edit::*;
 
 /// What a binding does.
 #[derive(Clone, Debug, PartialEq)]
 pub enum Bind {
-    /// One of ACTIONS, by name.
-    Action(&'static str),
+    /// One of the commands (see `Command`).
+    Action(Command),
     /// Typed into the pane, escapes decoded.
     Text(Vec<u8>),
     /// Nothing: the key's default shortcut is off.
@@ -48,84 +50,6 @@ impl Combo {
         let bytes = if self.named.is_some() { Vec::new() } else { self.c.to_string().into_bytes() };
         KeyEvent { named: self.named, mods: self.mods, raw_char: self.c as u32, bytes }
     }
-}
-
-/// ⌘1…9 picks a tab. Linux desktops usually keep Super+1…9 for their dock,
-/// so there the shortcut adds Alt: Super+Alt+1 (Command+Option on a Mac
-/// keyboard) or Ctrl+Shift+Alt+1. Plain ⌘1 still works where it gets through.
-const TAB_KEYS: [&str; 9] = if cfg!(target_os = "linux") {
-    [
-        "cmd+alt+1",
-        "cmd+alt+2",
-        "cmd+alt+3",
-        "cmd+alt+4",
-        "cmd+alt+5",
-        "cmd+alt+6",
-        "cmd+alt+7",
-        "cmd+alt+8",
-        "cmd+alt+9",
-    ]
-} else {
-    ["cmd+1", "cmd+2", "cmd+3", "cmd+4", "cmd+5", "cmd+6", "cmd+7", "cmd+8", "cmd+9"]
-};
-
-/// Every action a key can be bound to, and the default shortcut that does
-/// it ("cmd" is the shortcut modifier on every platform).
-pub const ACTIONS: &[(&str, &str)] = &[
-    ("new_window", "cmd+n"),
-    ("new_tab", "cmd+t"),
-    ("close_pane", "cmd+w"),
-    ("split_right", "cmd+d"),
-    ("split_down", "cmd+e"),
-    ("new_browser_tab", "cmd+alt+t"),
-    ("browser_pane", "cmd+alt+b"),
-    ("zoom_pane", "cmd+enter"),
-    ("zen_mode", "cmd+shift+enter"),
-    ("next_tab", "cmd+shift+]"),
-    ("previous_tab", "cmd+shift+["),
-    ("next_pane", "cmd+]"),
-    ("previous_pane", "cmd+["),
-    ("pane_left", "cmd+alt+left"),
-    ("pane_right", "cmd+alt+right"),
-    ("pane_up", "cmd+alt+up"),
-    ("pane_down", "cmd+alt+down"),
-    ("tab_1", TAB_KEYS[0]),
-    ("tab_2", TAB_KEYS[1]),
-    ("tab_3", TAB_KEYS[2]),
-    ("tab_4", TAB_KEYS[3]),
-    ("tab_5", TAB_KEYS[4]),
-    ("tab_6", TAB_KEYS[5]),
-    ("tab_7", TAB_KEYS[6]),
-    ("tab_8", TAB_KEYS[7]),
-    ("tab_9", TAB_KEYS[8]),
-    ("toggle_tab_list", "cmd+b"),
-    ("extend_tab_list", "cmd+shift+b"),
-    ("compact_tab_list", "cmd+\\"),
-    ("jump_to_agent", "cmd+`"),
-    ("jump_to_newest_agent", "cmd+shift+`"),
-    ("recap", "cmd+i"),
-    ("copy", "cmd+c"),
-    ("copy_command", "cmd+shift+c"),
-    ("paste", "cmd+v"),
-    ("clear", "cmd+k"),
-    ("find", "cmd+f"),
-    ("find_next", "cmd+g"),
-    ("find_previous", "cmd+shift+g"),
-    ("previous_block", "cmd+up"),
-    ("next_block", "cmd+down"),
-    ("bigger_text", "cmd+="),
-    ("smaller_text", "cmd+-"),
-    ("default_text_size", "cmd+0"),
-    ("settings", "cmd+,"),
-    ("check_for_updates", "cmd+u"),
-    ("quick_terminal", ""),
-    ("quit", "cmd+q"),
-];
-
-/// The default shortcut of an action, as a key event.
-pub fn default_event(action: &str) -> Option<KeyEvent> {
-    let (_, keys) = ACTIONS.iter().find(|(name, _)| *name == action)?;
-    parse_combo(keys).map(|combo| combo.event())
 }
 
 pub fn parse_combo(text: &str) -> Option<Combo> {
@@ -236,7 +160,7 @@ pub fn parse_line(line: &str) -> Option<(Combo, Bind)> {
     } else if matches!(action, "ignore" | "unbind" | "none") {
         Bind::Ignore
     } else {
-        Bind::Action(ACTIONS.iter().find(|(name, _)| *name == action)?.0)
+        Bind::Action(Command::from_name(action)?)
     };
     Some((combo, bind))
 }
@@ -279,9 +203,10 @@ pub fn template() -> String {
          #\n\
          # Actions and their default keys:\n",
     );
-    for (name, keys) in ACTIONS {
+    for command in ALL {
+        let keys = command.default_keys();
         let keys = if keys.is_empty() { "(none)" } else { keys };
-        text.push_str(&format!("#   {name:<22} {keys}\n"));
+        text.push_str(&format!("#   {:<22} {keys}\n", command.name()));
     }
     text
 }
@@ -334,7 +259,7 @@ mod tests {
         );
         assert_eq!(list.len(), 4);
         assert_eq!(list[0].0.c, '=');
-        assert_eq!(list[0].1, Bind::Action("bigger_text"));
+        assert_eq!(list[0].1, Bind::Action(Command::BiggerText));
         assert_eq!(list[2].1, Bind::Text(b"ls\r".to_vec()));
         assert_eq!(list[3].1, Bind::Ignore);
         assert_eq!(errors.len(), 2);
@@ -342,12 +267,13 @@ mod tests {
 
     #[test]
     fn every_default_parses() {
-        for (name, keys) in ACTIONS {
-            if !keys.is_empty() {
-                assert!(default_event(name).is_some(), "{name}");
+        for command in ALL {
+            if !command.default_keys().is_empty() {
+                assert!(command.default_event().is_some(), "{command:?}");
             }
         }
     }
+
     fn press(named: Option<Named>, held: u32, raw: char) -> KeyEvent {
         KeyEvent { named, mods: held, raw_char: raw as u32, bytes: Vec::new() }
     }
@@ -441,7 +367,7 @@ mod tests {
     #[test]
     fn bad_lines_are_reported_with_their_numbers() {
         let (list, errors) = parse("\n  # comment\n= new_tab\ncmd+t\ncmd+t = \ncmd+t = New_Tab\nctrl+t = new_tab\n");
-        assert_eq!(list, [(parse_combo("ctrl+t").unwrap(), Bind::Action("new_tab"))]);
+        assert_eq!(list, [(parse_combo("ctrl+t").unwrap(), Bind::Action(Command::NewTab))]);
         assert_eq!(errors, ["line 3: = new_tab", "line 4: cmd+t", "line 5: cmd+t =", "line 6: cmd+t = New_Tab"]);
         assert_eq!(parse(""), (Vec::new(), Vec::new()));
     }
@@ -470,9 +396,8 @@ mod tests {
         assert!(enter.matches(&press(Some(Named::Enter), mods::COMMAND, '\r')));
         assert!(!enter.matches(&press(None, mods::COMMAND, '\r')));
         // A combination's own event matches it.
-        for (_, keys) in ACTIONS.iter().filter(|(_, keys)| !keys.is_empty()) {
-            let combo = parse_combo(keys).unwrap();
-            assert!(combo.matches(&combo.event()), "{keys}");
+        for combo in ALL.into_iter().filter_map(Command::default_combo) {
+            assert!(combo.matches(&combo.event()), "{}", file_keys(&combo));
         }
     }
 
@@ -488,20 +413,20 @@ mod tests {
 
     #[test]
     fn default_events_and_the_template() {
-        let event = default_event("new_tab").unwrap();
+        let event = Command::NewTab.default_event().unwrap();
         assert_eq!((event.mods, event.named, event.bytes.as_slice()), (mods::COMMAND, None, &b"t"[..]));
-        assert_eq!(default_event("zoom_pane").unwrap().named, Some(Named::Enter));
-        assert!(default_event("quick_terminal").is_none());
-        assert!(default_event("no_such_action").is_none());
+        assert_eq!(Command::ZoomPane.default_event().unwrap().named, Some(Named::Enter));
+        assert!(Command::QuickTerminal.default_event().is_none());
+        assert!(Command::from_name("no_such_action").is_none());
         // Tabs: ⌘1, or on Linux (where Super+1 is the dock's) ⌘⌥1.
-        let tab = default_event("tab_1").unwrap();
+        let tab = Command::Tab1.default_event().unwrap();
         let alt = if cfg!(target_os = "linux") { mods::OPTION } else { 0 };
         assert_eq!((tab.mods, tab.bytes.as_slice()), (mods::COMMAND | alt, &b"1"[..]));
         // The template is all comments, so a new keys file binds nothing.
         let template = template();
         assert_eq!(parse(&template), (Vec::new(), Vec::new()));
-        for (name, _) in ACTIONS {
-            assert!(template.contains(name), "{name}");
+        for command in ALL {
+            assert!(template.contains(command.name()), "{command:?}");
         }
         // Its examples parse once uncommented.
         let examples: String = template

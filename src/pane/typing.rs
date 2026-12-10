@@ -16,49 +16,7 @@ impl Pane {
             && matches!(named, Some(Named::Left | Named::Right | Named::Backspace));
         // Command shortcuts work in every mode.
         if key.cmd() && !key.ctrl() && !line_edit {
-            let handled = match (named, key.base_char()) {
-                (Some(Named::Up), _) => {
-                    self.select_neighbor(-1);
-                    true
-                }
-                (Some(Named::Down), _) => {
-                    self.select_neighbor(1);
-                    true
-                }
-                (_, Some('c')) => {
-                    self.copy(ctx, key.shift());
-                    true
-                }
-                (_, Some('v')) => {
-                    self.paste_clipboard();
-                    true
-                }
-                (_, Some('k')) => {
-                    self.clear_blocks();
-                    true
-                }
-                (_, Some('f')) => {
-                    self.open_find();
-                    true
-                }
-                (_, Some('g')) => {
-                    // Find Next with the bar closed: the last search again.
-                    self.open_find();
-                    if let Some(find) = self.view.find.as_mut() {
-                        find.selected = false;
-                    }
-                    true
-                }
-                (_, Some('a')) if self.session.editor_active() => {
-                    self.editor.select_all();
-                    true
-                }
-                (_, Some('z')) if self.session.editor_active() => {
-                    self.editor.undo();
-                    true
-                }
-                _ => false,
-            };
+            let handled = bindings::default_command(&key).is_some_and(|command| self.command(ctx, command));
             // Off Haiku, Command is never Meta: an unbound shortcut does nothing.
             if handled || !cfg!(target_os = "haiku") {
                 return;
@@ -97,6 +55,30 @@ impl Pane {
             }
         }
     }
+    /// Runs one of the pane's commands (the rest are the window's); false
+    /// when it has nothing to do here.
+    pub fn command(&mut self, ctx: &mut Ctx, command: Command) -> bool {
+        match command {
+            Command::PreviousBlock => self.select_neighbor(-1),
+            Command::NextBlock => self.select_neighbor(1),
+            Command::Copy => self.copy(ctx, false),
+            Command::CopyCommand => self.copy(ctx, true),
+            Command::Paste => self.paste_clipboard(),
+            Command::Clear => self.clear_blocks(),
+            Command::Find => self.open_find(),
+            Command::FindNext | Command::FindPrevious => {
+                // Find Next with the bar closed: the last search again.
+                self.open_find();
+                if let Some(find) = self.view.find.as_mut() {
+                    find.selected = false;
+                }
+            }
+            Command::SelectAll if self.session.editor_active() => self.editor.select_all(),
+            Command::Undo if self.session.editor_active() => self.editor.undo(),
+            _ => return false,
+        }
+        true
+    }
     /// Command+F: the search bar, or its query selected if it's open.
     pub fn open_find(&mut self) {
         match &mut self.view.find {
@@ -128,10 +110,11 @@ impl Pane {
     pub(super) fn find_key(&mut self, key: &KeyEvent, named: Option<Named>) -> bool {
         let Some(find) = self.view.find.as_mut() else { return false };
         if key.cmd() && !key.ctrl() {
-            match key.base_char() {
-                Some('g') => find.step(!key.shift()),
-                Some('a') => find.selected = !find.query.is_empty(),
-                Some('v') => {
+            match bindings::default_command(key) {
+                Some(Command::FindNext) => find.step(true),
+                Some(Command::FindPrevious) => find.step(false),
+                Some(Command::SelectAll | Command::Find) => find.selected = !find.query.is_empty(),
+                Some(Command::Paste) => {
                     let pasted = platform::clipboard_get().unwrap_or_default();
                     if find.selected {
                         find.query.clear();
@@ -139,7 +122,6 @@ impl Pane {
                     find.query.push_str(pasted.lines().next().unwrap_or(""));
                     find.selected = false;
                 }
-                Some('f') => find.selected = !find.query.is_empty(),
                 _ => return false,
             }
             return true;
