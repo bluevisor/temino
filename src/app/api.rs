@@ -105,7 +105,7 @@ impl App {
                 let index = pane_at(self, pane_param()?)?;
                 let command = params.str_at("command").filter(|c| !c.trim().is_empty()).ok_or("what command?")?;
                 let pane = &mut self.panes[index];
-                if pane.session.phase != crate::session::Phase::Ready {
+                if pane.session.phase() != crate::session::Phase::Ready {
                     return Err("that pane is busy: a command is running, or its shell isn't at its prompt".into());
                 }
                 pane.session.submit(command);

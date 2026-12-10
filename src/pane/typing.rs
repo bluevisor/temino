@@ -41,7 +41,7 @@ impl Pane {
             return;
         }
 
-        match self.session.phase {
+        match self.session.phase() {
             Phase::Ready | Phase::Continuation => self.editor_key(ctx, key, named),
             Phase::Exited => {
                 if named == Some(Named::Enter) {
@@ -280,7 +280,7 @@ impl Pane {
             // Tab on an empty line switches between the shell and AI mode;
             // after text it completes, or takes a grey history suggestion
             // (see `tab_over_suggestion`).
-            Some(Named::Tab) if self.editor.text.is_empty() && self.session.phase == Phase::Ready => {
+            Some(Named::Tab) if self.editor.text.is_empty() && self.session.phase() == Phase::Ready => {
                 self.ai = !self.ai;
                 self.view.hint = None;
                 self.editor.stop_browsing();
@@ -306,7 +306,7 @@ impl Pane {
                 if key.ctrl() {
                     match key.base_char() {
                         Some('c') => {
-                            if self.session.phase == Phase::Continuation {
+                            if self.session.phase() == Phase::Continuation {
                                 self.session.interrupt();
                             }
                             self.editor.clear();
@@ -437,7 +437,7 @@ impl Pane {
     /// place, with Temino's integration, instead of nesting inside a block.
     /// Returns the shell's name and the line that does it.
     pub(super) fn shell_swap(&self, command: &str) -> Option<(String, String)> {
-        if self.session.phase == Phase::Continuation {
+        if self.session.phase() == Phase::Continuation {
             return None;
         }
         let words: Vec<&str> = command.split_whitespace().collect();

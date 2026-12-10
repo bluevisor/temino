@@ -513,7 +513,7 @@ impl Pane {
         let width = self.rect.w;
         let cell = ctx.text.cell;
         let blink = ctx.blink_on() && focused;
-        let phase = self.session.phase;
+        let phase = self.session.phase();
         let hint = if self.view.completion.is_none() { self.suggestion(ctx) } else { None };
         // Coming back to the pane, its recap takes the hint's place (an
         // agent's goes in its header instead).
@@ -573,7 +573,7 @@ impl Pane {
         match phase {
             Phase::Boot => status(scene, text, "Starting bash…", theme.text_faint),
             Phase::Exited => {
-                let code = session.exit_code.unwrap_or(0);
+                let code = session.exit_code().unwrap_or(0);
                 status(
                     scene,
                     text,

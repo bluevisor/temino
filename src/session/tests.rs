@@ -142,10 +142,10 @@ fn repaint_keeps_the_prompt() {
     let theme = Theme::dark();
     let mut session = Session::new(GridSize { columns: 80, lines: 24 });
     session.feed(b"\x1b]133;A\x07\x1b]133;B\x07", &theme);
-    assert_eq!(session.phase, Phase::Ready);
+    assert_eq!(session.phase(), Phase::Ready);
     session.feed(FISH_REPAINT, &theme);
-    assert_eq!(session.phase, Phase::Ready);
-    session.tick(Instant::now() + IDLE_OUTPUT_DELAY);
+    assert_eq!(session.phase(), Phase::Ready);
+    session.tick(Instant::now() + phase::IDLE_OUTPUT_DELAY);
     assert_eq!(session.deadline(), None);
 }
 
@@ -177,8 +177,13 @@ fn stale_timers_never_wake() {
     let mut session = Session::new(GridSize { columns: 80, lines: 24 });
     session.feed(b"\x1b]133;A\x07\x1b]133;B\x07", &theme);
     session.feed(b"background job output\r\n", &theme);
-    session.phase = Phase::Prompt;
+    assert!(session.deadline().is_some());
+    // The prompt moves on before the held output's wait is up: the wait
+    // goes with it (and the output is shown).
+    session.feed(b"\x1b]133;D;0\x07", &theme);
+    assert_eq!(session.phase(), Phase::Prompt);
     assert_eq!(session.deadline(), None);
+    assert_eq!(session.blocks.last().map(|block| block.kind), Some(BlockKind::Background));
 }
 
 /// A resize can make bash redraw its prompt, end mark and all, after a line
@@ -195,5 +200,5 @@ fn a_prompt_redrawn_after_a_line_is_sent_does_not_end_it() {
     session.feed(b"\x1b]133;C\x07\x1b]133;D;3\x07\x1b]133;A\x07$ \x1b]133;B\x07", &theme);
     let block = session.blocks.last().unwrap();
     assert_eq!((block.command.as_str(), block.exit), ("false", Some(3)));
-    assert_eq!(session.phase, Phase::Ready);
+    assert_eq!(session.phase(), Phase::Ready);
 }

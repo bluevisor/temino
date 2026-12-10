@@ -52,7 +52,9 @@ impl App {
     pub(super) fn tick(&mut self) {
         let now = Instant::now();
         // A whole minute of the window in use (analytics' gauge; the
-        // primary window only, and bump itself checks consent).
+        // primary window only, and bump itself checks consent). Not a
+        // timer on purpose: it counts minutes the loop was awake for
+        // something, so waking for it would count idle ones too.
         if self.primary && now.duration_since(self.active_at) >= Duration::from_secs(60) {
             self.active_at = now;
             crate::analytics::bump(crate::analytics::Counter::ActiveMinutes);
