@@ -129,6 +129,7 @@ impl Block {
         let rows = rows.clamp(1, 1000);
         let line = (grid.history_size() as i32 + point.line.0) as usize;
         self.pictures.push(Placement { picture, line, column: point.column.0, columns, rows });
+        keep_newest(&mut self.pictures, crate::limits::BLOCK_PICTURES);
         // The image's rows, then the cursor on the line under it.
         self.feed(&b"\r\n".repeat(rows));
     }
@@ -386,9 +387,53 @@ impl Block {
     }
 }
 
+/// Drops a block's oldest pictures until the rest (each image counted
+/// once, however often it's placed) fit `budget` bytes; the newest always
+/// stays. The oldest have scrolled furthest up, past the scrollback in the
+/// end, and a program printing images in a loop would otherwise have the
+/// block keep every one.
+fn keep_newest(pictures: &mut Vec<Placement>, budget: usize) {
+    let mut seen = std::collections::HashSet::new();
+    let mut total = 0usize;
+    let over = pictures.iter().rposition(|placement| {
+        if seen.insert(placement.picture.id) {
+            total = total.saturating_add(placement.picture.rgba.len());
+        }
+        total > budget
+    });
+    if let Some(over) = over {
+        pictures.drain(..(over + 1).min(pictures.len() - 1));
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_block_keeps_only_its_newest_pictures_within_the_budget() {
+        let place = |picture: &std::sync::Arc<crate::picture::Picture>| Placement {
+            picture: picture.clone(),
+            line: 0,
+            column: 0,
+            columns: 1,
+            rows: 1,
+        };
+        let picture = || crate::picture::Picture::new(2, 2, vec![0; 16]).unwrap();
+        let (a, b, c) = (picture(), picture(), picture());
+        // Before, every image printed stayed for the life of the block.
+        let mut pictures = vec![place(&a), place(&b), place(&c)];
+        keep_newest(&mut pictures, 32);
+        assert_eq!(pictures.iter().map(|p| p.picture.id).collect::<Vec<_>>(), [b.id, c.id]);
+        // One image placed again and again counts once.
+        let mut pictures = vec![place(&a), place(&b), place(&b), place(&b)];
+        keep_newest(&mut pictures, 32);
+        assert_eq!(pictures.len(), 4);
+        // The newest stays even alone over the budget.
+        let mut pictures = vec![place(&a), place(&b)];
+        keep_newest(&mut pictures, 8);
+        assert_eq!(pictures.iter().map(|p| p.picture.id).collect::<Vec<_>>(), [b.id]);
+    }
 
     fn block(kind: BlockKind, command: &str, columns: usize, lines: usize) -> Block {
         let listener = Listener(Rc::new(RefCell::new(Vec::new())));
