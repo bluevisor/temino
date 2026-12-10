@@ -154,7 +154,9 @@ pub fn git_branch(path: &str) -> Option<String> {
     loop {
         let git = dir.join(".git");
         if git.is_dir() {
-            let head = std::fs::read_to_string(git.join("HEAD")).ok()?;
+            // The directory is a program's to say (OSC 7), and so is what
+            // HEAD is: a link to /dev/zero or a FIFO is not read.
+            let head = crate::limits::read_file_text(git.join("HEAD"), crate::limits::SMALL_FILE).ok()?;
             let head = head.trim();
             return Some(match head.strip_prefix("ref: refs/heads/") {
                 Some(branch) => branch.to_owned(),
@@ -214,6 +216,21 @@ mod tests {
     fn path(text: &str, at: usize) -> Option<String> {
         let chars: Vec<char> = text.chars().collect();
         find_path(&chars, at).map(|(a, b)| chars[a..b].iter().collect())
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_git_head_that_is_not_a_file_is_not_read() {
+        let dir = std::env::temp_dir().join(format!("temino-head-{}", std::process::id()));
+        std::fs::create_dir_all(dir.join(".git")).unwrap();
+        std::fs::write(dir.join(".git/HEAD"), "ref: refs/heads/main\n").unwrap();
+        assert_eq!(git_branch(&dir.to_string_lossy()).as_deref(), Some("main"));
+        // A program names the directory (OSC 7) and makes HEAD whatever it
+        // likes: /dev/zero once read forever, on the core thread.
+        std::fs::remove_file(dir.join(".git/HEAD")).unwrap();
+        std::os::unix::fs::symlink("/dev/zero", dir.join(".git/HEAD")).unwrap();
+        assert_eq!(git_branch(&dir.to_string_lossy()), None);
+        let _ = std::fs::remove_dir_all(&dir);
     }
 
     #[test]

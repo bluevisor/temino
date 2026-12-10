@@ -8,7 +8,7 @@ use std::path::Path;
 pub use crate::platform::ViewerKind as Kind;
 
 /// Text files bigger than this open in the system's app.
-const MAX_TEXT: u64 = 16 << 20;
+const MAX_TEXT: u64 = crate::limits::VIEWER_TEXT;
 
 pub struct Viewer {
     pub id: crate::PaneId,
