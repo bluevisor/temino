@@ -51,6 +51,19 @@ jobs:
         if: runner.os == 'Linux'
         run: cargo run --locked -- --selftest "$RUNNER_TEMP/selftest.ppm"
 
+  # Haiku isn't built above, so code that compiles on macOS and Linux could
+  # still break it (a desktop-only platform function, `libc::` in shared
+  # code) and only fail at release. This type-checks the x86_64 Haiku build
+  # in Haiku's own cross-compiler image, the release build's, without
+  # linking or packaging.
+  haiku:
+    name: Haiku (x86_64 check)
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - name: Check
+        run: haiku/cross.sh x86_64 check
+
   # The self-hosted Mac Pro 2013 (Xeon, FirePro D500): x86_64 macOS with a
   # real Metal device, so the render self-test runs here too. Fork PRs never
   # reach it, since their code would execute on that machine.

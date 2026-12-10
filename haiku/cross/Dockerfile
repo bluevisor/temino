@@ -5,7 +5,9 @@
 #   BASE=ghcr.io/haiku/cross-compiler:x86_gcc2h-r1beta5 -> i686-unknown-haiku
 ARG BASE
 FROM ${BASE}
-ARG RUST_TOOLCHAIN=nightly
+# Pinned, so CI's Haiku check and release builds use one compiler and a new
+# nightly can't break them overnight. Bump on purpose.
+ARG RUST_TOOLCHAIN=nightly-2026-10-29
 ENV RUSTUP_HOME=/opt/rustup CARGO_HOME=/opt/cargo PATH=/opt/cargo/bin:$PATH
 RUN apt-get update && apt-get install -y --no-install-recommends curl ca-certificates \
  && rm -rf /var/lib/apt/lists/* \
