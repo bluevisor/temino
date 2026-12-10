@@ -10,6 +10,7 @@
 //! Each window has a core thread of its own (an `App`), numbered from 1:
 //! what a core thread asks for goes to its window, by `window_no`.
 
+use crate::units::{Point, Points};
 use crate::Locked;
 use std::cell::{Cell, RefCell};
 use std::io;
@@ -36,7 +37,10 @@ use crate::Msg;
 
 #[cfg(target_os = "linux")]
 mod cutefish;
+mod frame;
 mod window;
+
+use frame::Placement;
 use window::*;
 
 #[cfg(target_os = "macos")]
@@ -240,14 +244,9 @@ pub fn app_new(_signature: &str) {
     EVENT_LOOP.with(|slot| *slot.borrow_mut() = Some(event_loop));
 }
 
-/// The window's last position and size (logical x, y, width, height).
-fn saved_frame() -> Option<(f64, f64, f64, f64)> {
-    let frame = crate::setting("window")?;
-    let parts: Vec<f64> = frame.split(',').filter_map(|part| part.parse().ok()).collect();
-    match parts[..] {
-        [x, y, width, height] if width >= 200.0 && height >= 120.0 => Some((x, y, width, height)),
-        _ => None,
-    }
+/// The window's last place and size.
+fn saved_frame() -> Option<Placement> {
+    Placement::from_setting(&crate::setting("window")?)
 }
 
 pub fn window_new(title: &str, width: u32, height: u32, sender: Sender<Msg>) {

@@ -79,7 +79,7 @@ pub fn selftest(path: &str, width: u32, height: u32, frames: usize) -> i32 {
     let mut slowest = 0.0f64;
     for round in 0..frames {
         let frame = Instant::now();
-        scene.reset(width as f32, height as f32, 1.0, theme.background);
+        scene.reset(width as f32, height as f32, crate::units::Scale::new(1.0), theme.background);
         let card = Rect::new(16.0, 16.0, 448.0, 128.0);
         scene.shadow(card, theme.shadow(0.6), 10.0, 8.0);
         scene.quad(Quad::new(card, theme.surface).radius(10.0).border(1.0, theme.divider));

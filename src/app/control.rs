@@ -294,7 +294,8 @@ impl App {
     /// Where each viewer's native view goes (hidden when its tab isn't
     /// showing). It slides itself in, header and all.
     pub(super) fn draw_viewers(&mut self, visible: &[(PaneId, Rect)]) {
-        let zoom = self.size.zoom;
+        // The platform places native views in the window's points.
+        let zoom = self.size.unzoom().inverse();
         let placed: Vec<_> = self
             .viewers
             .iter()
@@ -302,7 +303,8 @@ impl App {
                 Some(&(_, r)) => {
                     // What shows around it while it slides in.
                     self.scene.fill(r, self.ctx.theme.background);
-                    (viewer.id.0, [r.x * zoom, r.y * zoom, r.w * zoom, r.h * zoom], true)
+                    let (at, size) = (zoom.to(Point::new(r.x, r.y)), zoom.to(Point::new(r.w, r.h)));
+                    (viewer.id.0, [at.x, at.y, size.x, size.y], true)
                 }
                 None => (viewer.id.0, [0.0; 4], false),
             })

@@ -292,8 +292,8 @@ impl App {
         self.size.zoom = zoom;
         self.size.width = self.size.window.0 / zoom;
         self.size.height = self.size.window.1 / zoom;
-        if self.ctx.text.scale != self.size.scale * zoom {
-            self.ctx.text.set_scale(self.size.scale * zoom);
+        if self.ctx.text.pixel_scale() != self.size.pixel_scale() {
+            self.ctx.text.set_scale(self.size.pixel_scale());
             for pane in &mut self.panes {
                 pane.cells_changed(&self.ctx.text);
             }

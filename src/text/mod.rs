@@ -8,6 +8,7 @@ use fontdue::{Font, FontSettings};
 
 use crate::scene::{Rect, Scene};
 use crate::theme::Color;
+use crate::units::{pieces, Cells, Layout, Pixels, Scale};
 
 mod builtin;
 use builtin::*;
@@ -219,7 +220,7 @@ pub struct TextSystem {
     /// In logical pixels, though each is a whole number of physical ones.
     pub cell: CellMetrics,
     /// Physical pixels per logical one: glyphs rasterize at this density.
-    pub scale: f32,
+    scale: f32,
     /// The mono faces for shaping, their ligatures on, and runs shaped
     /// already: the glyph each character becomes.
     shapers: Vec<rustybuzz::Face<'static>>,
@@ -384,16 +385,22 @@ impl TextSystem {
         self.leading
     }
 
-    pub fn set_scale(&mut self, scale: f32) {
+    pub fn set_scale(&mut self, scale: Scale<Layout, Pixels>) {
+        let scale = scale.factor();
         if scale > 0.0 && scale != self.scale {
             self.scale = scale;
             self.set_size(self.cell.size);
         }
     }
 
-    /// Rounds a logical coordinate to the nearest physical pixel.
+    /// The density glyphs rasterize at: physical pixels per layout point.
+    pub fn pixel_scale(&self) -> Scale<Layout, Pixels> {
+        Scale::new(self.scale)
+    }
+
+    /// Rounds a layout coordinate to the nearest physical pixel.
     fn snap(&self, v: f32) -> f32 {
-        (v * self.scale).round() / self.scale
+        self.pixel_scale().snap(v)
     }
 
     pub fn set_size(&mut self, size: f32) {
@@ -519,7 +526,7 @@ impl TextSystem {
 
     /// Draws one terminal cell's character with its top-left at (x, y).
     /// `span` is 2 for wide characters.
-    pub fn draw_cell(&mut self, scene: &mut Scene, c: char, x: f32, y: f32, style: Style, color: Color, span: usize) {
+    pub fn draw_cell(&mut self, scene: &mut Scene, c: char, x: f32, y: f32, style: Style, color: Color, span: Cells) {
         // alacritty_terminal leaves '\t' in the cell a tab starts from.
         if c == ' ' || c.is_control() {
             return;
@@ -537,7 +544,7 @@ impl TextSystem {
             return;
         }
         let mut gx = x + glyph.left;
-        let slot = cell.width * span as f32;
+        let slot = span.in_points(cell.width);
         if glyph.advance > slot + 0.5 || font >= 4 {
             // Center glyphs that don't share the mono advance.
             gx = x + ((slot - glyph.width) / 2.0).max(0.0);
@@ -661,9 +668,9 @@ impl TextSystem {
         y: f32,
         style: Style,
         color: Color,
-        span: usize,
+        span: Cells,
     ) {
-        let slot = self.cell.width * span as f32;
+        let slot = span.in_points(self.cell.width);
         if let Some((uv, w, h)) = self.color_emoji(c, marks, self.cell.size, slot, self.cell.height) {
             let rect = Rect::new(self.snap(x + (slot - w) / 2.0), self.snap(y + (self.cell.height - h) / 2.0), w, h);
             scene.color_glyph(rect, uv, color.a);
@@ -682,7 +689,7 @@ impl TextSystem {
     fn color_emoji(&mut self, c: char, marks: &[char], size: f32, max_w: f32, max_h: f32) -> Option<Emoji> {
         #[cfg(target_os = "macos")]
         {
-            let wide = crate::editor::width(c) == 2 && !is_cjk(c);
+            let wide = Cells::of_char(c).get() == 2 && !is_cjk(c);
             if !wide && !marks.contains(&'\u{fe0f}') {
                 return None;
             }
@@ -786,26 +793,49 @@ impl TextSystem {
         width
     }
 
-    /// Mono text on the cell grid (one cell per char); returns the width.
+    /// Mono text on the cell grid, each character in the cells
+    /// `Cells::of` gives it (an emoji sequence drawn as one); returns the
+    /// width.
     pub fn draw_mono(&mut self, scene: &mut Scene, text: &str, x: f32, y: f32, style: Style, color: Color) -> f32 {
         let mut pen = x;
-        let chars: Vec<char> = text.chars().collect();
-        let ligatures = if chars.iter().all(|&c| c.is_ascii_graphic() || c == ' ') {
-            self.ligatures(&chars, style)
-        } else {
-            vec![None; chars.len()]
-        };
-        for (c, ligature) in chars.into_iter().zip(ligatures) {
-            // CJK takes two cells.
-            let span = crate::editor::width(c);
-            if let Some(glyph) = ligature {
-                self.draw_mono_glyph(scene, glyph, pen, y, style, color);
-            } else if span > 0 {
-                self.draw_cluster(scene, c, &[], pen, y, style, color, span);
+        if text.chars().all(|c| c.is_ascii_graphic() || c == ' ') {
+            let chars: Vec<char> = text.chars().collect();
+            let ligatures = self.ligatures(&chars, style);
+            for (c, ligature) in chars.into_iter().zip(ligatures) {
+                match ligature {
+                    Some(glyph) => self.draw_mono_glyph(scene, glyph, pen, y, style, color),
+                    None => self.draw_cluster(scene, c, &[], pen, y, style, color, Cells::ONE),
+                }
+                pen += self.cell.width;
             }
-            pen += span as f32 * self.cell.width;
+            return pen - x;
+        }
+        for (piece, span) in pieces(text) {
+            self.draw_piece(scene, piece, pen, y, style, color, span);
+            pen += span.in_points(self.cell.width);
         }
         pen - x
+    }
+
+    /// One of `crate::units::pieces`: its character with the marks on it,
+    /// in `span` cells (nothing for a piece that takes none).
+    pub fn draw_piece(
+        &mut self,
+        scene: &mut Scene,
+        piece: &str,
+        x: f32,
+        y: f32,
+        style: Style,
+        color: Color,
+        span: Cells,
+    ) {
+        if span == Cells::ZERO {
+            return;
+        }
+        let mut chars = piece.chars();
+        let Some(c) = chars.next() else { return };
+        let marks: Vec<char> = chars.collect();
+        self.draw_cluster(scene, c, &marks, x, y, style, color, span);
     }
 
     /// Ascent of the UI font at `size`, for vertical centering.
@@ -850,10 +880,10 @@ mod picture_tests {
     fn a_picture_without_the_color_atlas_gets_a_square_per_pixel() {
         let mut text = TextSystem::new(14.0);
         text.color_atlas = Atlas::new(0, 4);
-        text.set_scale(2.0);
+        text.set_scale(Scale::new(2.0));
         let photo = crate::picture::Picture::new(96, 96, vec![255; 96 * 96 * 4]).expect("picture");
         let mut scene = Scene::new();
-        scene.reset(200.0, 200.0, 2.0, Color::hex(0x000000));
+        scene.reset(200.0, 200.0, Scale::new(2.0), Color::hex(0x000000));
         // Off the pixel grid on purpose.
         text.draw_picture(&mut scene, &photo, Rect::new(10.3, 10.1, 20.0, 20.0));
         let rects: Vec<_> = scene.layers.iter().flat_map(|layer| layer.rects.iter()).collect();
@@ -869,7 +899,7 @@ mod picture_tests {
         text.color_atlas = Atlas::new(COLOR_ATLAS_SIZE, 4);
         let photo = crate::picture::Picture::new(96, 96, vec![255; 96 * 96 * 4]).expect("picture");
         let mut scene = Scene::new();
-        scene.reset(200.0, 200.0, 2.0, Color::hex(0x000000));
+        scene.reset(200.0, 200.0, Scale::new(2.0), Color::hex(0x000000));
         text.draw_picture(&mut scene, &photo, Rect::new(0.0, 0.0, 20.0, 20.0));
         text.set_size(16.0);
         text.draw_picture(&mut scene, &photo, Rect::new(0.0, 0.0, 20.0, 20.0));

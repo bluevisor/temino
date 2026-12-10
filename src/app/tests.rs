@@ -80,12 +80,20 @@ impl Window {
         (rect.x + rect.w / 2.0, rect.y + rect.h / 2.0)
     }
 
-    fn press(&mut self, (x, y): (f32, f32), buttons: i32) {
-        self.ui(UiEvent::MouseDown { x, y, buttons, clicks: 1, mods: 0 });
+    /// A spot laid out in the frame, where the mouse reports it: in the
+    /// window's points, at the zoom.
+    fn at(&self, (x, y): (f32, f32)) -> Point<Points> {
+        self.size.unzoom().inverse().to(Point::new(x, y))
     }
 
-    fn drag_to(&mut self, (x, y): (f32, f32)) {
-        self.ui(UiEvent::MouseMoved { x, y, buttons: buttons::PRIMARY });
+    fn press(&mut self, spot: (f32, f32), buttons: i32) {
+        let at = self.at(spot);
+        self.ui(UiEvent::MouseDown { at, buttons, clicks: 1, mods: 0 });
+    }
+
+    fn drag_to(&mut self, spot: (f32, f32)) {
+        let at = self.at(spot);
+        self.ui(UiEvent::MouseMoved { at, buttons: buttons::PRIMARY });
     }
 }
 
@@ -126,7 +134,8 @@ fn a_tab_dragged_after_another_closed_under_the_press_moves_and_nothing_crashes(
     assert_eq!(window.shape(), [[3], [2]]);
     assert_eq!(window.tabs.index_of(held), Some(0));
     assert_eq!(window.tabs.active(), 0);
-    window.ui(UiEvent::MouseUp { x: top.0, y: top.1 });
+    let at = window.at(top);
+    window.ui(UiEvent::MouseUp { at });
     assert!(matches!(window.pointer, Pointer::Idle));
 }
 

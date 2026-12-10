@@ -317,7 +317,7 @@ impl App {
         if self.prefs.zen {
             0.0
         } else {
-            platform::TITLEBAR / self.size.zoom
+            self.size.unzoom().length(platform::TITLEBAR)
         }
     }
     /// The tab list's area, under the title bar; empty while it is hidden.

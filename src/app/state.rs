@@ -9,14 +9,29 @@ use super::*;
 
 /// The window's size and zoom.
 pub struct Size {
-    /// The window's size in logical pixels, and physical pixels per logical one.
+    /// The window's size in its points, and physical pixels per point.
     pub window: (f32, f32),
     pub scale: f32,
     /// Command+plus/minus: everything is drawn this much larger.
     pub zoom: f32,
-    /// The window's size in zoomed pixels, which everything is laid out in.
+    /// The window's size in layout points (zoomed), which everything is
+    /// laid out in.
     pub width: f32,
     pub height: f32,
+}
+
+impl Size {
+    /// The window's points to layout points: divided by the zoom. Mouse
+    /// events come in window points; the way back (`inverse`) is for what
+    /// the platform places, the input method's caret and native views.
+    pub fn unzoom(&self) -> Scale<Points, Layout> {
+        Scale::unzoom(self.zoom)
+    }
+
+    /// Layout points to the frame's physical pixels.
+    pub fn pixel_scale(&self) -> Scale<Layout, Pixels> {
+        Scale::new(self.scale * self.zoom)
+    }
 }
 
 /// The chrome's view state: none of it is saved, and all of it is

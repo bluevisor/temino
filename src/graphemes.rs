@@ -94,7 +94,7 @@ impl<T: EventListener> Handler for Graphemes<'_, T> {
     fn input(&mut self, c: char) {
         let last = self.last.replace(c);
         let joined = match c {
-            VS16 => last.is_some_and(|p| crate::editor::width(p) == 1) && self.widen(),
+            VS16 => last.is_some_and(|p| crate::units::Cells::of_char(p) == crate::units::Cells::ONE) && self.widen(),
             '\u{1f3fb}'..='\u{1f3ff}' => {
                 last.is_some() && self.previous_is_wide() && {
                     self.attach(c);
@@ -213,6 +213,31 @@ mod tests {
         assert_eq!(column_after("👨‍👩‍👧‍👦 ❤️ 👍🏽."), 9);
         // A skin tone on its own, or after a narrow character, still takes room.
         assert_eq!(column_after("a🏽"), 3);
+    }
+
+    /// `Cells::of`, which lays out Temino's own text (the command editor,
+    /// block commands, the completion menu), must agree with the grid.
+    #[test]
+    fn cells_of_matches_the_grid() {
+        use crate::units::{pieces, Cells};
+        for text in ["a", "ls 中文", "❤️x", "👍🏽x", "👨‍👩‍👧x", "👨‍👩‍👧‍👦 ❤️ 👍🏽.", "a🏽", "e\u{301}x", "🇺🇸", "1️⃣", "☝🏽"]
+        {
+            assert_eq!(Cells::of(text).get(), column_after(text), "{text}");
+            // And piece by piece: each piece is one cell's character and marks.
+            let mut term = Term::new(Config::default(), &TermSize::new(20, 2), VoidListener);
+            let mut last = None;
+            let mut parser = Processor::<StdSyncHandler>::new();
+            parser.advance(&mut Graphemes { term: &mut term, last: &mut last }, text.as_bytes());
+            let row = &term.grid()[Line(0)];
+            let mut column = 0;
+            for (piece, cells) in pieces(text).filter(|(_, cells)| *cells > Cells::ZERO) {
+                let cell = &row[Column(column)];
+                let on_grid: String =
+                    std::iter::once(cell.c).chain(cell.zerowidth().unwrap_or(&[]).iter().copied()).collect();
+                assert_eq!(on_grid, piece, "{text}: column {column}");
+                column += cells.get();
+            }
+        }
     }
 
     #[test]
