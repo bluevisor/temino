@@ -376,7 +376,7 @@ impl Pane {
         // Each block's last screenful at most; the client scrolls.
         let start = self.session.blocks.len().saturating_sub(12);
         let mut blocks = Vec::new();
-        let live = self.session.phase == crate::session::Phase::Running;
+        let live = self.session.phase() == crate::session::Phase::Running;
         let count = self.session.blocks.len();
         for (i, block) in self.session.blocks[start..].iter_mut().enumerate() {
             let n = block.output_lines();

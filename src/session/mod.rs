@@ -29,9 +29,12 @@ use crate::PaneId;
 
 mod block;
 mod links;
+mod phase;
 mod prose;
 mod scan;
 pub use links::*;
+pub use phase::Phase;
+use phase::{Cue, State};
 pub use scan::*;
 
 const BASH_INTEGRATION: &str = include_str!("../shell/temino.bash");
@@ -39,13 +42,6 @@ const ZSH_ENV: &str = include_str!("../shell/zshenv");
 const ZSH_INTEGRATION: &str = include_str!("../shell/temino.zsh");
 const FISH_INTEGRATION: &str = include_str!("../shell/temino.fish");
 const HISTORY_LINES: usize = 20_000;
-/// How long a PS2 continuation prompt must sit unanswered before the
-/// editor comes back for the rest of the command.
-const CONTINUATION_DELAY: Duration = Duration::from_millis(120);
-/// Output that shows up while the prompt is idle waits this long for a
-/// command start (typed-ahead input echoes) before it becomes a
-/// background-output block.
-const IDLE_OUTPUT_DELAY: Duration = Duration::from_millis(150);
 
 #[derive(Clone, Copy)]
 pub struct GridSize {
@@ -72,24 +68,6 @@ impl EventListener for Listener {
     fn send_event(&self, event: Event) {
         self.0.borrow_mut().push(event);
     }
-}
-
-#[derive(Clone, Copy, PartialEq, Eq, Debug)]
-pub enum Phase {
-    /// The shell is starting; no prompt yet.
-    Boot,
-    /// Between the end of a command and the prompt.
-    Prompt,
-    /// At the prompt: the editor owns the keyboard.
-    Ready,
-    /// A command was sent and its output hasn't started.
-    Submitted,
-    /// The shell asked for more input (PS2); the editor is back.
-    Continuation,
-    /// A command is running: keys go to the program.
-    Running,
-    /// The shell exited.
-    Exited,
 }
 
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
@@ -221,7 +199,8 @@ pub enum Notice {
 pub struct Session {
     shell: Option<Shell>,
     pub blocks: Vec<Block>,
-    pub phase: Phase,
+    /// The phase, with what only it carries (see `phase`).
+    state: State,
     pub cwd: String,
     pub branch: Option<String>,
     pub size: GridSize,
@@ -233,12 +212,6 @@ pub struct Session {
     kitty: crate::picture::Kitty,
     events: Rc<RefCell<Vec<Event>>>,
     next_id: u64,
-    /// Bytes seen at the idle prompt, held back until we know whether a
-    /// command starts (then they were its echo) or not (background output).
-    idle_output: Vec<u8>,
-    idle_since: Option<Instant>,
-    continuation_since: Option<Instant>,
-    pub exit_code: Option<i32>,
     pub boot_output: Vec<u8>,
     /// When a running program last printed, when we last wrote to it, and
     /// when what we wrote last had an Enter in it.
@@ -257,7 +230,7 @@ impl Session {
         Session {
             shell: None,
             blocks: Vec::new(),
-            phase: Phase::Boot,
+            state: State::Boot,
             cwd: home.clone(),
             branch: git_branch(&home),
             size,
@@ -268,10 +241,6 @@ impl Session {
             kitty: Default::default(),
             events: Rc::new(RefCell::new(Vec::new())),
             next_id: 1,
-            idle_output: Vec::new(),
-            idle_since: None,
-            continuation_since: None,
-            exit_code: None,
             boot_output: Vec::new(),
             output_at: None,
             input_at: Cell::new(None),
@@ -373,8 +342,7 @@ impl Session {
         })?;
 
         self.shell = Some(Shell { pid, master, writer });
-        self.phase = Phase::Boot;
-        self.exit_code = None;
+        self.apply(Cue::Started, &mut Vec::new());
         Ok(())
     }
 
@@ -385,8 +353,7 @@ impl Session {
     }
 
     pub fn shell_exited(&mut self, code: i32) {
-        self.exit_code = Some(code);
-        self.phase = Phase::Exited;
+        self.apply_with(Cue::Exited, Some(code), &mut Vec::new());
         self.shell = None;
         let now = Instant::now();
         for block in &mut self.blocks {
@@ -512,7 +479,7 @@ impl Session {
 
     /// The block whose program owns the keyboard, if any.
     pub fn active(&self) -> Option<&Block> {
-        if self.phase != Phase::Running {
+        if self.phase() != Phase::Running {
             return None;
         }
         self.blocks.iter().rev().find(|b| b.kind == BlockKind::Command && b.running())
@@ -524,14 +491,14 @@ impl Session {
     }
 
     pub fn active_mut(&mut self) -> Option<&mut Block> {
-        if self.phase != Phase::Running {
+        if self.phase() != Phase::Running {
             return None;
         }
         self.blocks.iter_mut().rev().find(|b| b.kind == BlockKind::Command && b.running())
     }
 
     pub fn editor_active(&self) -> bool {
-        matches!(self.phase, Phase::Ready | Phase::Continuation)
+        matches!(self.phase(), Phase::Ready | Phase::Continuation)
     }
 
     /// Sends a command line from the editor.
@@ -541,19 +508,21 @@ impl Session {
 
     /// Sends `line` to the shell in a block that shows `command`.
     pub fn submit_as(&mut self, command: &str, line: &str) {
-        let continuing = self.phase == Phase::Continuation;
+        let continuing = self.phase() == Phase::Continuation;
+        // On the way, output held at the prompt becomes a block of its own.
+        if !self.apply(Cue::Submit, &mut Vec::new()) {
+            // The shell is gone: nothing to send it to.
+            return;
+        }
         if continuing {
             if let Some(block) = self.blocks.iter_mut().rev().find(|b| b.kind == BlockKind::Command && b.running()) {
                 block.command.push('\n');
                 block.command.push_str(command);
             }
         } else {
-            self.flush_idle_output();
             self.new_block(BlockKind::Command, command.to_owned());
             crate::analytics::bump(crate::analytics::Counter::BlocksCreated);
         }
-        self.phase = Phase::Submitted;
-        self.continuation_since = None;
         let mut bytes = line.replace("\r\n", "\n").into_bytes();
         bytes.push(b'\r');
         // readline takes \r as accept-line; embedded newlines continue the
@@ -568,7 +537,7 @@ impl Session {
 
     /// A block for a request in AI mode, waiting on its answer.
     pub fn ask(&mut self, request: &str) -> u64 {
-        self.flush_idle_output();
+        self.release_held();
         self.new_block(BlockKind::Ai, request.to_owned()).id
     }
 
@@ -592,55 +561,17 @@ impl Session {
         for segment in self.scanner.scan(bytes) {
             match segment {
                 Segment::Data(data) => self.route(&data, theme),
-                // fish 4 marks a repaint's start again after the prompt's
-                // end when only the command line is redrawn: at the prompt,
-                // a start mark changes nothing.
-                Segment::PromptStart if self.phase == Phase::Ready => {}
-                Segment::PromptStart => {
-                    self.finish_running(None, &mut notices);
-                    self.phase = Phase::Prompt;
-                }
-                // bash and zsh carry the end mark in PS1, so readline or
-                // ZLE redrawing the prompt (on a resize) sends it again. A
-                // real next prompt comes with a start mark first (and the
-                // last line's status), so one now, while a line is on its
-                // way, is the old prompt redrawn: the line hasn't run yet.
-                Segment::PromptEnd if matches!(self.phase, Phase::Submitted | Phase::Continuation) => {}
-                Segment::PromptEnd => self.phase = Phase::Ready,
-                // fish 4 marks commands itself as well as through the
-                // integration: the second mark changes nothing.
-                Segment::OutputStart if self.phase == Phase::Running => {}
-                Segment::OutputStart => {
-                    let echo = std::mem::take(&mut self.idle_output);
-                    self.idle_since = None;
-                    if !matches!(self.phase, Phase::Submitted | Phase::Continuation) {
-                        // Typed-ahead input started a command on its own;
-                        // its echo is the best name we have.
-                        let command = last_visible_line(&echo);
-                        self.new_block(BlockKind::Command, command);
-                        crate::analytics::bump(crate::analytics::Counter::BlocksCreated);
-                    }
-                    if let Some(block) =
-                        self.blocks.iter_mut().rev().find(|b| b.kind == BlockKind::Command && b.running())
-                    {
-                        block.started = Instant::now();
-                    }
-                    self.phase = Phase::Running;
-                    self.continuation_since = None;
-                }
-                Segment::Done(code) => {
-                    self.finish_running(code.or(Some(0)), &mut notices);
-                    self.phase = Phase::Prompt;
-                }
+                // Where each mark takes the shell, and what it does on the
+                // way: `Phase::after` and `Session::apply`.
+                Segment::PromptStart => _ = self.apply(Cue::PromptStart, &mut notices),
+                Segment::PromptEnd => _ = self.apply(Cue::PromptEnd, &mut notices),
+                Segment::OutputStart => _ = self.apply(Cue::OutputStart, &mut notices),
+                Segment::Done(code) => _ = self.apply_with(Cue::Done, code, &mut notices),
+                Segment::Continuation => _ = self.apply(Cue::Continuation, &mut notices),
                 Segment::Cwd(path) => {
                     if path != self.cwd {
                         self.branch = git_branch(&path);
                         self.cwd = path;
-                    }
-                }
-                Segment::Continuation => {
-                    if self.phase == Phase::Submitted {
-                        self.continuation_since = Some(Instant::now());
                     }
                 }
                 Segment::Notify(title, body) => notices.push(Notice::Notify(title, body)),
@@ -665,7 +596,7 @@ impl Session {
         }
         let Some(request) = outcome.show else { return };
         let cell = (self.cell_width.max(1.0), self.cell_height.max(1.0));
-        if self.phase == Phase::Running {
+        if self.phase() == Phase::Running {
             if let Some(block) = self.active_mut() {
                 block.place_picture(request, cell);
             }
@@ -688,20 +619,17 @@ impl Session {
     }
 
     fn route(&mut self, data: &[u8], theme: &Theme) {
-        if self.phase != Phase::Running {
+        if self.phase() != Phase::Running {
             self.answer_queries(data, theme);
         }
-        match self.phase {
+        match self.phase() {
             Phase::Boot => {
                 self.boot_output.extend_from_slice(data);
                 if self.boot_output.len() > 64 * 1024 {
                     self.boot_output.drain(..32 * 1024);
                 }
             }
-            Phase::Ready => {
-                self.idle_output.extend_from_slice(data);
-                self.idle_since.get_or_insert_with(Instant::now);
-            }
+            Phase::Ready => self.hold(data),
             Phase::Running => {
                 self.output_at = Some(Instant::now());
                 if let Some(block) = self.active_mut() {
@@ -769,49 +697,6 @@ impl Session {
         block.exit = code;
         block.lines = None;
         notices.push(if block.clears { Notice::Clear } else { Notice::Finished });
-    }
-
-    fn flush_idle_output(&mut self) {
-        let output = std::mem::take(&mut self.idle_output);
-        self.idle_since = None;
-        if last_visible_line(&output).is_empty() {
-            return;
-        }
-        let block = self.new_block(BlockKind::Background, String::new());
-        block.feed(&output);
-        block.finished = Some(Instant::now());
-    }
-
-    /// Time-based transitions; returns true when something changed.
-    pub fn tick(&mut self, now: Instant) -> bool {
-        let mut changed = false;
-        if let Some(since) = self.continuation_since {
-            if self.phase == Phase::Submitted && now.duration_since(since) >= CONTINUATION_DELAY {
-                self.phase = Phase::Continuation;
-                self.continuation_since = None;
-                changed = true;
-            }
-        }
-        if let Some(since) = self.idle_since {
-            if self.phase == Phase::Ready && now.duration_since(since) >= IDLE_OUTPUT_DELAY {
-                self.flush_idle_output();
-                changed = true;
-            }
-        }
-        changed
-    }
-
-    /// The next instant `tick` needs to run, if any.
-    /// Each timer only counts in its own phase, so one left over from a
-    /// phase the shell moved on from never wakes the loop.
-    pub fn deadline(&self) -> Option<Instant> {
-        let continuation =
-            self.continuation_since.filter(|_| self.phase == Phase::Submitted).map(|t| t + CONTINUATION_DELAY);
-        let idle = self.idle_since.filter(|_| self.phase == Phase::Ready).map(|t| t + IDLE_OUTPUT_DELAY);
-        match (continuation, idle) {
-            (Some(a), Some(b)) => Some(a.min(b)),
-            (a, b) => a.or(b),
-        }
     }
 
     fn drain_events(&mut self, theme: &Theme, notices: &mut Vec<Notice>) {

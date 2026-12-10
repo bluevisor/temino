@@ -33,6 +33,7 @@ mod mouse;
 mod server;
 mod track;
 mod typing;
+mod wake;
 
 use draw::*;
 use mouse::*;
@@ -402,7 +403,7 @@ impl Pane {
         // A new shell can draw its prompt again (a resize as the window
         // lays out): a line sent before that closes its block at once and
         // runs in another. Wait until the prompt has been still a moment.
-        let ready = self.session.phase == Phase::Ready;
+        let ready = self.session.phase() == Phase::Ready;
         self.queued = match std::mem::take(&mut self.queued) {
             Queued::Waiting(command) | Queued::Settling(command, _) if ready => {
                 Queued::Settling(command, Instant::now() + PROMPT_SETTLE)
@@ -420,7 +421,7 @@ impl Pane {
             return false;
         }
         let Queued::Settling(command, _) = std::mem::take(&mut self.queued) else { return false };
-        if self.session.phase != Phase::Ready {
+        if self.session.phase() != Phase::Ready {
             self.queued = Queued::Waiting(command);
             return false;
         }
@@ -501,38 +502,6 @@ impl Pane {
         }
     }
 
-    /// Advances animations; true when the pane needs a new frame.
-    pub fn tick(&mut self, now: Instant) -> bool {
-        let mut dirty = self.session.tick(now) | self.take_answer() | self.release_queued(now);
-        if let Some(recap) = &mut self.recap {
-            if recap.summary_at.is_none() && recap.summary().is_some() {
-                recap.summary_at = Some(now);
-                dirty = true;
-            }
-            if recap.until().is_some_and(|until| now >= until) {
-                self.recap = None;
-                dirty = true;
-            }
-        }
-        if self.reflow_at.is_some_and(|at| now >= at) {
-            self.reflow_at = None;
-            self.session.reflow();
-            dirty = true;
-        }
-        if self.bell.is_some_and(|at| now.duration_since(at) > Duration::from_millis(180)) {
-            self.bell = None;
-            dirty = true;
-        }
-        if (self.view.scroll - self.view.scroll_target).abs() > 0.5 {
-            self.view.scroll += (self.view.scroll_target - self.view.scroll) * 0.35;
-            dirty = true;
-        } else if self.view.scroll != self.view.scroll_target {
-            self.view.scroll = self.view.scroll_target;
-            dirty = true;
-        }
-        dirty
-    }
-
     /// When the frame goes stale on its own: the caret blinks, a spinner turns.
     pub fn animation_deadline(&self, ctx: &Ctx, focused: bool) -> Option<Instant> {
         let now = Instant::now();
@@ -545,32 +514,12 @@ impl Pane {
             want(ctx.blink_epoch + Duration::from_millis((elapsed / period + 1) * period));
         }
         if self.session.active().is_some_and(|b| !b.alt_screen())
-            || self.session.phase == Phase::Boot
+            || self.session.phase() == Phase::Boot
             || self.asking.is_some()
         {
             want(now + Duration::from_millis(80));
         }
         next
-    }
-
-    pub fn next_wakeup(&self) -> Option<Instant> {
-        let mut times = vec![self.session.deadline(), self.reflow_at, self.queued.settles_at()];
-        times.push(self.bell.map(|at| at + Duration::from_millis(200)));
-        if self.asking.is_some() {
-            times.push(Some(Instant::now() + Duration::from_millis(100)));
-        }
-        if let Some(recap) = &self.recap {
-            // Going away, or waiting on its summary.
-            let until = recap.until();
-            times.push(match recap.summary_at {
-                None => until.map(|until| (Instant::now() + Duration::from_millis(250)).min(until)),
-                Some(_) => until,
-            });
-        }
-        if (self.view.scroll - self.view.scroll_target).abs() > 0.0 {
-            times.push(Some(Instant::now() + Duration::from_millis(16)));
-        }
-        times.into_iter().flatten().min()
     }
 
     /// A short summary: the folder, then what's running and the last few

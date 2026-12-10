@@ -473,6 +473,27 @@ fn the_window_wakes_for_every_timer_thats_running_and_no_later() {
     assert_eq!(window.timer_at(Timer::Toast), None);
 }
 
+/// The daily update check and usage ping were once checked in `tick` but
+/// left out of the wakeups, so an idle window never made them (#153). A
+/// window with nothing else to do wakes for them, at their time.
+#[test]
+fn an_idle_window_wakes_for_the_daily_checks() {
+    let mut window = window(1);
+    // Let the pane finish what it had left from opening (its reflow).
+    for _ in 0..20 {
+        let Some(at) = window.panes.iter().filter_map(Pane::next_wakeup).min() else { break };
+        std::thread::sleep(at.saturating_duration_since(Instant::now()));
+        window.tick();
+    }
+    assert!(window.panes.iter().all(|pane| pane.next_wakeup().is_none()), "the pane is idle");
+    window.primary = true;
+    window.view.animation_at = None;
+    window.ctx.toast = None;
+    let at = Instant::now() + Duration::from_secs(60 * 60);
+    window.daily_at = at;
+    assert_eq!(window.next_wakeup(), Some(at));
+}
+
 /// The theme in use was kept as its place in the list, and the list is
 /// read again from the folder: a file added before it (by another
 /// window) left the editor on the theme now at that place, and Delete
