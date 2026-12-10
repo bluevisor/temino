@@ -344,7 +344,8 @@ pub fn set_blur(on: bool) {
 mod menu {
     use std::ffi::{c_char, CString};
 
-    use super::{KeyEvent, UiEvent, MENU_SENDER};
+    use super::{UiEvent, MENU_SENDER};
+    use crate::bindings::{menu_char, Command};
     use crate::keys::Named;
     use crate::platform::mods;
     use crate::Locked;
@@ -367,86 +368,156 @@ mod menu {
     const OPTION: u32 = 1 << 19;
     const COMMAND: u32 = 1 << 20;
 
-    /// Menu, label, key equivalent, extra modifiers, and the key the item
-    /// sends, as if typed with Command: menus and shortcuts share one path.
-    /// A None label is a separator.
-    type MenuItem = (&'static str, Option<&'static str>, &'static str, u32, Option<Named>, char);
+    /// Menu, then label and command; None is a separator. Each item's key
+    /// is its command's default (bindings::Command), and a pick sends that
+    /// key, as if typed: menus and shortcuts share one path.
+    type MenuItem = (&'static str, Option<(&'static str, Command)>);
     const ITEMS: &[MenuItem] = &[
-        ("Temino", Some("Check for Updates…"), "u", 0, None, 'u'),
-        ("Temino", Some("Settings…"), ",", 0, None, ','),
-        ("Temino", None, "", 0, None, '\0'),
-        ("Temino", Some("Quit Temino"), "q", 0, None, 'q'),
-        ("Shell", Some("New Window"), "n", 0, None, 'n'),
-        ("Shell", Some("New Tab"), "t", 0, None, 't'),
-        ("Shell", Some("Split Right"), "d", 0, None, 'd'),
-        ("Shell", Some("Split Down"), "e", 0, None, 'e'),
-        ("Shell", Some("Split Up"), "e", SHIFT, None, 'e'),
-        ("Shell", None, "", 0, None, '\0'),
-        ("Shell", Some("New Browser Tab"), "t", OPTION, None, 't'),
-        ("Shell", Some("Open Browser Pane"), "b", OPTION, None, 'b'),
-        ("Shell", None, "", 0, None, '\0'),
-        ("Shell", Some("Close Pane"), "w", 0, None, 'w'),
-        ("Shell", None, "", 0, None, '\0'),
-        ("Shell", Some("Mark Tab Important"), "I", SHIFT, None, 'i'),
-        ("Shell", Some("Mark Tab Waiting"), "l", 0, None, 'l'),
-        ("Shell", Some("Mark Tab for Later"), "L", SHIFT, None, 'l'),
-        ("Edit", Some("Copy"), "c", 0, None, 'c'),
-        ("Edit", Some("Copy Command"), "c", SHIFT, None, 'c'),
-        ("Edit", Some("Paste"), "v", 0, None, 'v'),
-        ("Edit", Some("Select All"), "a", 0, None, 'a'),
-        ("Edit", None, "", 0, None, '\0'),
-        ("Edit", Some("Find…"), "f", 0, None, 'f'),
-        ("Edit", Some("Find Next"), "g", 0, None, 'g'),
-        ("Edit", Some("Find Previous"), "g", SHIFT, None, 'g'),
-        ("Edit", None, "", 0, None, '\0'),
-        ("Edit", Some("Clear"), "k", 0, None, 'k'),
-        ("View", Some("Show/Hide Tabs"), "b", 0, None, 'b'),
-        ("View", Some("Compact/Full Tabs"), "\\", 0, None, '\\'),
-        ("View", Some("Previous Tab"), "{", SHIFT, None, '['),
-        ("View", Some("Next Tab"), "}", SHIFT, None, ']'),
-        ("View", Some("Previous Pane"), "[", 0, None, '['),
-        ("View", Some("Next Pane"), "]", 0, None, ']'),
-        ("View", Some("Jump to What Needs You"), "`", 0, None, '`'),
-        ("View", Some("Jump to Newest Need"), "~", SHIFT, None, '`'),
-        ("View", Some("Zoom Pane"), "\r", 0, Some(Named::Enter), '\r'),
-        ("View", Some("Zen Mode"), "\r", SHIFT, Some(Named::Enter), '\r'),
-        ("View", None, "", 0, None, '\0'),
-        ("View", Some("Bigger Text"), "+", 0, None, '='),
-        ("View", Some("Smaller Text"), "-", 0, None, '-'),
-        ("View", Some("Default Text Size"), "0", 0, None, '0'),
+        ("Temino", Some(("Check for Updates…", Command::CheckForUpdates))),
+        ("Temino", Some(("Settings…", Command::Settings))),
+        ("Temino", None),
+        ("Temino", Some(("Quit Temino", Command::Quit))),
+        ("Shell", Some(("New Window", Command::NewWindow))),
+        ("Shell", Some(("New Tab", Command::NewTab))),
+        ("Shell", Some(("Split Right", Command::SplitRight))),
+        ("Shell", Some(("Split Down", Command::SplitDown))),
+        ("Shell", Some(("Split Up", Command::SplitUp))),
+        ("Shell", None),
+        ("Shell", Some(("New Browser Tab", Command::NewBrowserTab))),
+        ("Shell", Some(("Open Browser Pane", Command::BrowserPane))),
+        ("Shell", None),
+        ("Shell", Some(("Close Pane", Command::ClosePane))),
+        ("Shell", None),
+        ("Shell", Some(("Mark Tab Important", Command::MarkImportant))),
+        ("Shell", Some(("Mark Tab Waiting", Command::MarkWaiting))),
+        ("Shell", Some(("Mark Tab for Later", Command::MarkLater))),
+        ("Edit", Some(("Copy", Command::Copy))),
+        ("Edit", Some(("Copy Command", Command::CopyCommand))),
+        ("Edit", Some(("Paste", Command::Paste))),
+        ("Edit", Some(("Select All", Command::SelectAll))),
+        ("Edit", None),
+        ("Edit", Some(("Find…", Command::Find))),
+        ("Edit", Some(("Find Next", Command::FindNext))),
+        ("Edit", Some(("Find Previous", Command::FindPrevious))),
+        ("Edit", None),
+        ("Edit", Some(("Clear", Command::Clear))),
+        ("View", Some(("Show/Hide Tabs", Command::ToggleTabList))),
+        ("View", Some(("Compact/Full Tabs", Command::CompactTabList))),
+        ("View", Some(("Previous Tab", Command::PreviousTab))),
+        ("View", Some(("Next Tab", Command::NextTab))),
+        ("View", Some(("Previous Pane", Command::PreviousPane))),
+        ("View", Some(("Next Pane", Command::NextPane))),
+        ("View", Some(("Jump to What Needs You", Command::JumpToAgent))),
+        ("View", Some(("Jump to Newest Need", Command::JumpToNewestAgent))),
+        ("View", Some(("Zoom Pane", Command::ZoomPane))),
+        ("View", Some(("Zen Mode", Command::ZenMode))),
+        ("View", None),
+        ("View", Some(("Bigger Text", Command::BiggerText))),
+        ("View", Some(("Smaller Text", Command::SmallerText))),
+        ("View", Some(("Default Text Size", Command::DefaultTextSize))),
     ];
 
+    /// A command's key equivalent as AppKit takes it: the key's character
+    /// (Return for Enter) and the modifiers besides Command.
+    fn key_equivalent(command: Command) -> (String, u32) {
+        let Some(combo) = command.default_combo() else { return (String::new(), 0) };
+        let key = match combo.named {
+            Some(Named::Enter) => "\r".to_owned(),
+            Some(_) => String::new(),
+            None => menu_char(&combo).to_string(),
+        };
+        let mut extra = 0;
+        if combo.mods & mods::SHIFT != 0 {
+            extra |= SHIFT;
+        }
+        if combo.mods & mods::OPTION != 0 {
+            extra |= OPTION;
+        }
+        (key, extra)
+    }
+
     extern "C" fn pick(tag: i32) {
-        let Some(&(_, _, _, extra, named, c)) = ITEMS.get(tag as usize) else { return };
-        let shift = if extra & SHIFT != 0 { mods::SHIFT } else { 0 };
-        let option = if extra & OPTION != 0 { mods::OPTION } else { 0 };
-        let bytes = if named.is_some() { Vec::new() } else { c.to_string().into_bytes() };
-        let event = UiEvent::Key(KeyEvent { named, mods: mods::COMMAND | shift | option, raw_char: c as u32, bytes });
+        let Some(&(_, Some((_, command)))) = ITEMS.get(tag as usize) else { return };
+        let Some(event) = command.default_event() else { return };
         if let Some(sender) = MENU_SENDER.locked().as_ref() {
-            let _ = sender.send(Msg::Ui(event));
+            let _ = sender.send(Msg::Ui(UiEvent::Key(event)));
         }
     }
 
     pub fn install() {
         let strings: Vec<[CString; 3]> = ITEMS
             .iter()
-            .map(|(menu, label, key, ..)| [*menu, label.unwrap_or(""), *key].map(|s| CString::new(s).unwrap()))
+            .map(|&(menu, item)| {
+                let (label, key) =
+                    item.map_or(("", String::new()), |(label, command)| (label, key_equivalent(command).0));
+                [menu.to_owned(), label.to_owned(), key].map(|s| CString::new(s).unwrap())
+            })
             .collect();
         let items: Vec<Item> = strings
             .iter()
             .enumerate()
             .map(|(i, [menu, label, key])| {
-                let separator = ITEMS[i].1.is_none();
+                let command = ITEMS[i].1.map(|(_, command)| command);
                 Item {
                     menu: menu.as_ptr(),
-                    label: if separator { std::ptr::null() } else { label.as_ptr() },
+                    label: if command.is_none() { std::ptr::null() } else { label.as_ptr() },
                     key: key.as_ptr(),
-                    modifiers: COMMAND | ITEMS[i].3,
+                    modifiers: COMMAND | command.map_or(0, |command| key_equivalent(command).1),
                     tag: i as i32,
                 }
             })
             .collect();
         unsafe { temino_menu_install(items.as_ptr(), items.len(), pick) };
+    }
+
+    #[cfg(test)]
+    mod tests {
+        use super::*;
+        use crate::bindings::default_command;
+        use crate::platform::KeyEvent;
+
+        /// The key AppKit matches for an item: what its key equivalent and
+        /// modifiers say, read back the way a key press arrives.
+        fn pressed(key: &str, extra: u32) -> KeyEvent {
+            let mut held = mods::COMMAND;
+            if extra & SHIFT != 0 {
+                held |= mods::SHIFT;
+            }
+            if extra & OPTION != 0 {
+                held |= mods::OPTION;
+            }
+            match key {
+                "\r" => KeyEvent { named: Some(Named::Enter), mods: held, raw_char: 0, bytes: Vec::new() },
+                key => {
+                    let c = key.chars().next().unwrap();
+                    KeyEvent { named: None, mods: held, raw_char: c as u32, bytes: key.as_bytes().to_vec() }
+                }
+            }
+        }
+
+        #[test]
+        fn every_item_shows_the_key_that_runs_its_command() {
+            for &(menu, item) in ITEMS {
+                let Some((label, command)) = item else { continue };
+                let (key, extra) = key_equivalent(command);
+                assert!(!key.is_empty(), "{menu} ▸ {label} has no key");
+                assert_eq!(default_command(&pressed(&key, extra)), Some(command), "{menu} ▸ {label}: {key:?}");
+                // And a pick sends that same key.
+                let sent = command.default_event().unwrap();
+                assert_eq!(default_command(&sent), Some(command), "{menu} ▸ {label}");
+            }
+        }
+
+        #[test]
+        fn key_equivalents_read_as_before() {
+            // Shift's symbol for shifted keys, ⌘+ for bigger text.
+            assert_eq!(key_equivalent(Command::PreviousTab), ("{".to_owned(), SHIFT));
+            assert_eq!(key_equivalent(Command::JumpToNewestAgent), ("~".to_owned(), SHIFT));
+            assert_eq!(key_equivalent(Command::BiggerText), ("+".to_owned(), 0));
+            assert_eq!(key_equivalent(Command::ZenMode), ("\r".to_owned(), SHIFT));
+            assert_eq!(key_equivalent(Command::BrowserPane), ("b".to_owned(), OPTION));
+            assert_eq!(key_equivalent(Command::NewTab), ("t".to_owned(), 0));
+        }
     }
 }
 

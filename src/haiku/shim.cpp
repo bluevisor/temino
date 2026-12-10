@@ -42,6 +42,7 @@
 
 #include <algorithm>
 #include <atomic>
+#include <vector>
 
 #include "direct.h"
 
@@ -537,18 +538,33 @@ public:
 };
 
 
-// A menu item that sends Command+`shortcut` (plus `modifiers`) to the
+// The menu bar's items, from Rust (src/platform/haiku_menu.rs) before the
+// window opens: each runs a command by sending its shortcut's key. A null
+// label is a separator.
+struct MenuEntry {
+	BString menu;
+	BString label;
+	bool separator;
+	char shortcut;
+	uint32 modifiers;
+	int32 key;
+	int32 rawChar;
+};
+static std::vector<MenuEntry> sMenuEntries;
+
+
+// A menu item that sends Command+its key (plus `modifiers`) to the
 // terminal. Its shortcut is drawn in the menu; BWindow never matches it
 // because TeminoWindow hands every key to Rust first.
 static BMenuItem*
-menu_key(const char* label, char shortcut, uint32 modifiers = 0,
-	int32 key = 0, char bytes = 0)
+menu_key(const MenuEntry& entry)
 {
 	BMessage* message = new BMessage(kMsgMenuKey);
-	message->AddInt32("key", key);
-	message->AddInt32("modifiers", (int32)(B_COMMAND_KEY | modifiers));
-	message->AddInt32("raw_char", bytes != 0 ? bytes : shortcut);
-	return new BMenuItem(label, message, shortcut, modifiers);
+	message->AddInt32("key", entry.key);
+	message->AddInt32("modifiers", (int32)(B_COMMAND_KEY | entry.modifiers));
+	message->AddInt32("raw_char", entry.rawChar);
+	return new BMenuItem(entry.label.String(), message, entry.shortcut,
+		entry.modifiers);
 }
 
 
@@ -557,43 +573,18 @@ build_menu_bar()
 {
 	BMenuBar* bar = new BMenuBar(BRect(0, 0, 0, 0), "menu");
 
-	BMenu* app = new BMenu("Temino");
-	app->AddItem(menu_key("New tab", 'T'));
-	app->AddItem(menu_key("Split right", 'D'));
-	app->AddItem(menu_key("Split down", 'E'));
-	app->AddSeparatorItem();
-	app->AddItem(menu_key("Close pane", 'W'));
-	app->AddSeparatorItem();
-	app->AddItem(menu_key("Check for updates", 'U'));
-	app->AddItem(menu_key("Quit", 'Q'));
-	bar->AddItem(app);
-
-	BMenu* edit = new BMenu("Edit");
-	edit->AddItem(menu_key("Copy", 'C'));
-	edit->AddItem(menu_key("Copy command", 'C', B_SHIFT_KEY));
-	edit->AddItem(menu_key("Paste", 'V'));
-	edit->AddItem(menu_key("Select all", 'A'));
-	edit->AddSeparatorItem();
-	edit->AddItem(menu_key("Clear", 'K'));
-	bar->AddItem(edit);
-
-	BMenu* view = new BMenu("View");
-	view->AddItem(menu_key("Show/hide tabs", 'B'));
-	view->AddItem(menu_key("Previous tab", '{', B_SHIFT_KEY));
-	view->AddItem(menu_key("Next tab", '}', B_SHIFT_KEY));
-	view->AddItem(menu_key("Previous pane", '['));
-	view->AddItem(menu_key("Next pane", ']'));
-	// Enter has no shortcut character, so the label carries it.
-	BMessage* zoom = new BMessage(kMsgMenuKey);
-	zoom->AddInt32("key", 0x47);
-	zoom->AddInt32("modifiers", (int32)B_COMMAND_KEY);
-	zoom->AddInt32("raw_char", B_ENTER);
-	view->AddItem(new BMenuItem("Zoom pane (Alt+Enter)", zoom));
-	view->AddSeparatorItem();
-	view->AddItem(menu_key("Bigger text", '+'));
-	view->AddItem(menu_key("Smaller text", '-'));
-	view->AddItem(menu_key("Default text size", '0'));
-	bar->AddItem(view);
+	BMenu* menu = NULL;
+	for (size_t i = 0; i < sMenuEntries.size(); i++) {
+		const MenuEntry& entry = sMenuEntries[i];
+		if (menu == NULL || entry.menu != menu->Name()) {
+			menu = new BMenu(entry.menu.String());
+			bar->AddItem(menu);
+		}
+		if (entry.separator)
+			menu->AddSeparatorItem();
+		else
+			menu->AddItem(menu_key(entry));
+	}
 
 	BMenu* settings = new BMenu("Settings");
 	sBackgroundMenu = new BMenu("Background");
@@ -626,6 +617,22 @@ void
 temino_app_new(const char* signature)
 {
 	new TeminoApplication(signature);
+}
+
+
+void
+temino_menu_add(const char* menu, const char* label, char shortcut,
+	uint32_t modifiers, int32_t key, int32_t raw_char)
+{
+	MenuEntry entry;
+	entry.menu = menu;
+	entry.separator = label == NULL;
+	entry.label = label != NULL ? label : "";
+	entry.shortcut = shortcut;
+	entry.modifiers = modifiers;
+	entry.key = key;
+	entry.rawChar = raw_char;
+	sMenuEntries.push_back(entry);
 }
 
 

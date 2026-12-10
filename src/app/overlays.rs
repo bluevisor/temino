@@ -217,7 +217,7 @@ impl App {
             item(scene, text, menu_hits, "Sign In…", "", MenuAction::SignIn, row_y);
             row_y += MENU_ROW;
         }
-        item(scene, text, menu_hits, "Settings…", &platform::shortcut(","), MenuAction::Settings, row_y);
+        item(scene, text, menu_hits, "Settings…", &Command::Settings.shown(), MenuAction::Settings, row_y);
         row_y += MENU_ROW;
         if who.is_some() {
             divider(scene, row_y);
@@ -229,20 +229,19 @@ impl App {
     }
     pub(super) fn draw_pane_menu(&mut self) {
         let Some(menu) = self.open_menu() else { return };
-        let cmd = platform::shortcut;
         let mut rows: Vec<(&str, String, MenuAction)> = vec![
-            ("Copy", cmd("C"), MenuAction::Copy),
-            ("Paste", cmd("V"), MenuAction::Paste),
-            ("Clear", cmd("K"), MenuAction::Clear),
-            ("Split Right", cmd("D"), MenuAction::SplitRight),
-            ("Split Down", cmd("E"), MenuAction::SplitDown),
+            ("Copy", Command::Copy.shown(), MenuAction::Copy),
+            ("Paste", Command::Paste.shown(), MenuAction::Paste),
+            ("Clear", Command::Clear.shown(), MenuAction::Clear),
+            ("Split Right", Command::SplitRight.shown(), MenuAction::SplitRight),
+            ("Split Down", Command::SplitDown.shown(), MenuAction::SplitDown),
         ];
         // The built-in browser is macOS's (platform::VIEWERS); elsewhere
         // there's nothing to open.
         if platform::VIEWERS {
-            rows.push(("Open Browser Pane", "⌥⌘B".to_owned(), MenuAction::BrowserPane));
+            rows.push(("Open Browser Pane", Command::BrowserPane.shown(), MenuAction::BrowserPane));
         }
-        rows.push(("Close Pane", cmd("W"), MenuAction::ClosePane));
+        rows.push(("Close Pane", Command::ClosePane.shown(), MenuAction::ClosePane));
         let h = rows.len() as f32 * MENU_ROW + 12.0 + 2.0 * 9.0;
         let x = menu.x.min(self.size.width - MENU_WIDTH - 8.0).max(4.0);
         let y = menu.y.min(self.size.height - h - 8.0).max(4.0);

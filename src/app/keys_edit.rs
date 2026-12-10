@@ -51,16 +51,16 @@ impl App {
 
     /// `action` on `combo` alone (None: on no key), said in a toast when
     /// the key was another action's.
-    pub(super) fn rebind(&mut self, action: &'static str, combo: Option<Combo>) {
+    pub(super) fn rebind(&mut self, action: bindings::Command, combo: Option<Combo>) {
         self.prefs.bindings.refresh();
         let taken = combo.and_then(|c| bindings::owner(&self.prefs.bindings.list, &c)).filter(|&other| other != action);
         self.write_keys(&bindings::set(&App::keys_text(), action, combo));
-        let name = bindings::label(action);
+        let name = action.label();
         match (combo, taken) {
             (Some(combo), Some(other)) => self.ctx.show_toast(&format!(
                 "{} is {name} now · {} has no shortcut",
                 bindings::display(&combo),
-                bindings::label(other)
+                other.label()
             )),
             (None, _) => self.ctx.show_toast(&format!("{name} has no shortcut now")),
             _ => {}
@@ -72,8 +72,8 @@ impl App {
     pub(super) fn reset_keys(&mut self) {
         let mut text = App::keys_text();
         for (_, actions) in GROUPS {
-            for action in actions.iter() {
-                text = bindings::set(&text, action, bindings::default_combo(action));
+            for &action in actions.iter() {
+                text = bindings::set(&text, action, action.default_combo());
             }
         }
         self.write_keys(&text);

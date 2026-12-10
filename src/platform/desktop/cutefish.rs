@@ -2,10 +2,11 @@
 //! `cutefish_main_menu_manager_v1` (linux/protocols), spoken on winit's own
 //! Wayland connection. Only when the compositor offers it, i.e. on CuteFish.
 //!
-//! Each item sends the key its shortcut is, as the macOS menu does, so menu
-//! picks and keys share one path; the shortcut shown beside it is the one
-//! that reaches Temino there (Command arrives as Ctrl, so Temino's Ctrl+Shift
-//! shortcuts read ⇧⌘). The compositor only shows it: the key is Temino's.
+//! Each item runs a command of the command table (bindings::Command) by
+//! sending its key, as the macOS menu does, so menu picks and keys share
+//! one path; the shortcut shown beside it is the one that reaches Temino
+//! there (Command arrives as Ctrl, so Temino's Ctrl+Shift shortcuts read
+//! ⇧⌘). The compositor only shows it: the key is Temino's.
 
 use wayland_backend::client::{Backend, ObjectId};
 use wayland_client::globals::{registry_queue_init, GlobalListContents};
@@ -14,6 +15,7 @@ use wayland_client::{Connection, Dispatch, EventQueue, Proxy, QueueHandle};
 use winit::raw_window_handle::{HasDisplayHandle, HasWindowHandle, RawDisplayHandle, RawWindowHandle};
 use winit::window::Window;
 
+use crate::bindings::{parse_combo, Combo, Command};
 use crate::keys::Named;
 use crate::platform::{mods, KeyEvent};
 
@@ -53,101 +55,134 @@ impl Pick {
     }
 }
 
-const CMD: u32 = mods::COMMAND;
-const CMD_SHIFT: u32 = mods::COMMAND | mods::SHIFT;
-const CMD_OPTION: u32 = mods::COMMAND | mods::OPTION;
-
-/// The shortcut shown beside an item: the key (its character, or a name
-/// such as Return as XKB spells it; the shell shows a name as it is), held
-/// with Ctrl+Shift (which CuteFish writes Command+Shift), Ctrl alone, or none.
+/// Which key a command's item sends, and the shortcut shown beside it.
 #[derive(Clone, Copy)]
-enum Shown {
-    None,
-    CtrlShift(&'static str),
-    Ctrl(&'static str),
+enum Via {
+    /// The command's default key (bindings::Command), shown when it's ⌘
+    /// alone: Ctrl+Shift there, which CuteFish writes ⇧⌘. A shortcut
+    /// that needs more than that can't be shown.
+    Default,
+    /// The default key, with no shortcut shown.
+    Unshown,
+    /// Another key of the command's (bindings' ALIASES), sent and shown.
+    Alias(&'static str),
+    /// The default key, shown as this one: the desktop's own shortcut,
+    /// which does the same.
+    ShownAs(&'static str),
 }
 
 /// The menu bar's menus in order: title, and whether it's the one opened
 /// from the bold application name (else the window list's, or plain).
 const MENUS: [(&str, u32); 5] = [("Temino", 1), ("Shell", 0), ("Edit", 0), ("View", 0), ("Window", 2)];
 
-/// A line of a menu: an item (label, shortcut shown, what it does) or a
-/// separator.
+/// A line of a menu: a command's item, another item (label, what it
+/// does), or a separator.
 #[derive(Clone, Copy)]
 enum Line {
-    Item(&'static str, Shown, Pick),
+    Command(&'static str, Command, Via),
+    Item(&'static str, Pick),
     Separator,
 }
 
 const SEP: Line = Line::Separator;
 
-const fn it(label: &'static str, shown: Shown, pick: Pick) -> Line {
-    Line::Item(label, shown, pick)
+const fn cmd(label: &'static str, command: Command) -> Line {
+    Line::Command(label, command, Via::Default)
 }
 
 /// Each menu's lines. Labels follow the macOS menu
 /// (src/platform/desktop/mod.rs), regrouped as CuteFish's apps do:
 /// App · File · Edit · View · Window.
 const ENTRIES: &[(&str, Line)] = &[
-    ("Temino", it("About Temino", Shown::None, Pick::About)),
+    ("Temino", Line::Item("About Temino", Pick::About)),
     ("Temino", SEP),
-    ("Temino", it("Settings…", Shown::CtrlShift(","), Pick::Key(CMD, None, ','))),
-    ("Temino", it("Check for Updates…", Shown::None, Pick::Key(CMD, None, 'u'))),
+    ("Temino", cmd("Settings…", Command::Settings)),
+    ("Temino", Line::Command("Check for Updates…", Command::CheckForUpdates, Via::Unshown)),
     ("Temino", SEP),
     // ⌘Q is the compositor's: it quits Temino the same way.
-    ("Temino", it("Quit Temino", Shown::Ctrl("q"), Pick::Key(CMD, None, 'q'))),
-    ("Shell", it("New Tab", Shown::CtrlShift("t"), Pick::Key(CMD, None, 't'))),
-    ("Shell", it("New Window", Shown::CtrlShift("n"), Pick::Key(CMD, None, 'n'))),
+    ("Temino", Line::Command("Quit Temino", Command::Quit, Via::ShownAs("ctrl+q"))),
+    ("Shell", cmd("New Tab", Command::NewTab)),
+    ("Shell", cmd("New Window", Command::NewWindow)),
     ("Shell", SEP),
-    ("Shell", it("Split Right", Shown::CtrlShift("d"), Pick::Key(CMD, None, 'd'))),
-    ("Shell", it("Split Down", Shown::CtrlShift("e"), Pick::Key(CMD, None, 'e'))),
-    ("Shell", it("Split Up", Shown::None, Pick::Key(CMD_SHIFT, None, 'e'))),
+    ("Shell", cmd("Split Right", Command::SplitRight)),
+    ("Shell", cmd("Split Down", Command::SplitDown)),
+    ("Shell", cmd("Split Up", Command::SplitUp)),
     ("Shell", SEP),
-    ("Shell", it("Close Pane", Shown::CtrlShift("w"), Pick::Key(CMD, None, 'w'))),
+    ("Shell", cmd("Close Pane", Command::ClosePane)),
     ("Shell", SEP),
-    ("Shell", it("Mark Tab Important", Shown::None, Pick::Key(CMD_SHIFT, None, 'i'))),
-    ("Shell", it("Mark Tab Waiting", Shown::CtrlShift("l"), Pick::Key(CMD, None, 'l'))),
-    ("Shell", it("Mark Tab for Later", Shown::None, Pick::Key(CMD_SHIFT, None, 'l'))),
-    ("Edit", it("Copy", Shown::CtrlShift("c"), Pick::Key(CMD, None, 'c'))),
-    ("Edit", it("Copy Command", Shown::None, Pick::Key(CMD_SHIFT, None, 'c'))),
-    ("Edit", it("Paste", Shown::CtrlShift("v"), Pick::Key(CMD, None, 'v'))),
-    ("Edit", it("Select All", Shown::CtrlShift("a"), Pick::Key(CMD, None, 'a'))),
+    ("Shell", cmd("Mark Tab Important", Command::MarkImportant)),
+    ("Shell", cmd("Mark Tab Waiting", Command::MarkWaiting)),
+    ("Shell", cmd("Mark Tab for Later", Command::MarkLater)),
+    ("Edit", cmd("Copy", Command::Copy)),
+    ("Edit", cmd("Copy Command", Command::CopyCommand)),
+    ("Edit", cmd("Paste", Command::Paste)),
+    ("Edit", cmd("Select All", Command::SelectAll)),
     ("Edit", SEP),
-    ("Edit", it("Find…", Shown::CtrlShift("f"), Pick::Key(CMD, None, 'f'))),
-    ("Edit", it("Find Next", Shown::CtrlShift("g"), Pick::Key(CMD, None, 'g'))),
-    ("Edit", it("Find Previous", Shown::None, Pick::Key(CMD_SHIFT, None, 'g'))),
+    ("Edit", cmd("Find…", Command::Find)),
+    ("Edit", cmd("Find Next", Command::FindNext)),
+    ("Edit", cmd("Find Previous", Command::FindPrevious)),
     ("Edit", SEP),
-    ("Edit", it("Clear", Shown::CtrlShift("k"), Pick::Key(CMD, None, 'k'))),
-    ("View", it("Show/Hide Tabs", Shown::CtrlShift("b"), Pick::Key(CMD, None, 'b'))),
-    ("View", it("Compact/Full Tabs", Shown::CtrlShift("\\"), Pick::Key(CMD, None, '\\'))),
-    ("View", it("Extended Tab List", Shown::None, Pick::Key(CMD_SHIFT, None, 'b'))),
+    ("Edit", cmd("Clear", Command::Clear)),
+    ("View", cmd("Show/Hide Tabs", Command::ToggleTabList)),
+    ("View", cmd("Compact/Full Tabs", Command::CompactTabList)),
+    ("View", cmd("Extended Tab List", Command::ExtendTabList)),
     ("View", SEP),
-    ("View", it("Zoom Pane", Shown::CtrlShift("Return"), Pick::Key(CMD, Some(Named::Enter), '\r'))),
-    ("View", it("Zen Mode", Shown::None, Pick::Key(CMD_SHIFT, Some(Named::Enter), '\r'))),
+    ("View", cmd("Zoom Pane", Command::ZoomPane)),
+    ("View", cmd("Zen Mode", Command::ZenMode)),
     ("View", SEP),
-    ("View", it("Bigger Text", Shown::CtrlShift("="), Pick::Key(CMD, None, '='))),
-    ("View", it("Smaller Text", Shown::CtrlShift("-"), Pick::Key(CMD, None, '-'))),
-    ("View", it("Default Text Size", Shown::CtrlShift("0"), Pick::Key(CMD, None, '0'))),
+    ("View", cmd("Bigger Text", Command::BiggerText)),
+    ("View", cmd("Smaller Text", Command::SmallerText)),
+    ("View", cmd("Default Text Size", Command::DefaultTextSize)),
     ("View", SEP),
-    ("View", it("Full Screen", Shown::None, Pick::FullScreen)),
-    ("Window", it("Minimize", Shown::None, Pick::Minimize)),
+    ("View", Line::Item("Full Screen", Pick::FullScreen)),
+    ("Window", Line::Item("Minimize", Pick::Minimize)),
     ("Window", SEP),
     // ⌘Tab is the compositor's app switcher, so the shell shows these as ⌃⇥.
-    ("Window", it("Next Tab", Shown::Ctrl("Tab"), Pick::Key(mods::CONTROL, Some(Named::Tab), '\t'))),
-    (
-        "Window",
-        it("Previous Tab", Shown::CtrlShift("Tab"), Pick::Key(mods::CONTROL | mods::SHIFT, Some(Named::Tab), '\t')),
-    ),
-    ("Window", it("Next Pane", Shown::CtrlShift("]"), Pick::Key(CMD, None, ']'))),
-    ("Window", it("Previous Pane", Shown::CtrlShift("["), Pick::Key(CMD, None, '['))),
-    ("Window", it("Pane Left", Shown::None, Pick::Key(CMD_OPTION, Some(Named::Left), '\0'))),
-    ("Window", it("Pane Right", Shown::None, Pick::Key(CMD_OPTION, Some(Named::Right), '\0'))),
-    ("Window", it("Pane Above", Shown::None, Pick::Key(CMD_OPTION, Some(Named::Up), '\0'))),
-    ("Window", it("Pane Below", Shown::None, Pick::Key(CMD_OPTION, Some(Named::Down), '\0'))),
+    ("Window", Line::Command("Next Tab", Command::NextTab, Via::Alias("ctrl+tab"))),
+    ("Window", Line::Command("Previous Tab", Command::PreviousTab, Via::Alias("ctrl+shift+tab"))),
+    ("Window", cmd("Next Pane", Command::NextPane)),
+    ("Window", cmd("Previous Pane", Command::PreviousPane)),
+    ("Window", cmd("Pane Left", Command::PaneLeft)),
+    ("Window", cmd("Pane Right", Command::PaneRight)),
+    ("Window", cmd("Pane Above", Command::PaneUp)),
+    ("Window", cmd("Pane Below", Command::PaneDown)),
     ("Window", SEP),
-    ("Window", it("Jump to What Needs You", Shown::CtrlShift("`"), Pick::Key(CMD, None, '`'))),
-    ("Window", it("Jump to Newest Need", Shown::None, Pick::Key(CMD_SHIFT, None, '`'))),
+    ("Window", cmd("Jump to What Needs You", Command::JumpToAgent)),
+    ("Window", cmd("Jump to Newest Need", Command::JumpToNewestAgent)),
 ];
+
+/// The key a command's item sends.
+fn sent(command: Command, via: Via) -> Option<Combo> {
+    match via {
+        Via::Alias(keys) => parse_combo(keys),
+        _ => command.default_combo(),
+    }
+}
+
+/// The shortcut shown beside a command's item: the key (its character, or
+/// a name such as Return as XKB spells it; the shell shows a name as it
+/// is) and whether Shift is shown with Ctrl. None shows no shortcut.
+fn shown(command: Command, via: Via) -> Option<(String, bool)> {
+    let combo = match via {
+        Via::Default => command.default_combo()?,
+        Via::Unshown => return None,
+        Via::Alias(keys) | Via::ShownAs(keys) => parse_combo(keys)?,
+    };
+    // Temino's command modifier is Ctrl+Shift here.
+    let shift = match combo.mods {
+        mods::COMMAND => true,
+        mods::CONTROL => false,
+        held if held == mods::CONTROL | mods::SHIFT => true,
+        _ => return None,
+    };
+    let key = match combo.named {
+        Some(Named::Enter) => "Return".to_owned(),
+        Some(Named::Tab) => "Tab".to_owned(),
+        Some(_) => return None,
+        None => combo.c.to_string(),
+    };
+    Some((key, shift))
+}
 
 /// The menu bar, once the compositor offered it: Temino's main menu, set
 /// on each window, and the picks heard since they were last taken.
@@ -187,15 +222,19 @@ impl Menus {
             for (index, &(_, line)) in lines.enumerate() {
                 let entry = match line {
                     Line::Separator => manager.create_item(item::Kind::Separator, &qh, None),
-                    Line::Item(label, shown, pick) => {
+                    Line::Item(label, pick) => {
                         let entry = manager.create_item(item::Kind::Normal, &qh, Some(pick));
                         entry.set_title(label.to_owned());
-                        match shown {
-                            Shown::CtrlShift(key) => {
-                                entry.set_key_equivalent(key.to_owned(), Modifier::Control | Modifier::Shift)
-                            }
-                            Shown::Ctrl(key) => entry.set_key_equivalent(key.to_owned(), Modifier::Control),
-                            Shown::None => {}
+                        entry
+                    }
+                    Line::Command(label, command, via) => {
+                        let pick = sent(command, via).map(|combo| Pick::Key(combo.mods, combo.named, combo.c));
+                        let entry = manager.create_item(item::Kind::Normal, &qh, pick);
+                        entry.set_title(label.to_owned());
+                        match shown(command, via) {
+                            Some((key, true)) => entry.set_key_equivalent(key, Modifier::Control | Modifier::Shift),
+                            Some((key, false)) => entry.set_key_equivalent(key, Modifier::Control),
+                            None => {}
                         }
                         entry
                     }
@@ -275,12 +314,12 @@ impl Dispatch<Item, Option<Pick>> for Picks {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::bindings::parse_combo;
+    use crate::bindings::{default_command, file_keys};
 
     #[test]
     fn every_menu_has_entries_and_every_entry_a_menu() {
         for (title, _) in MENUS {
-            assert!(ENTRIES.iter().any(|entry| entry.0 == title && matches!(entry.1, Line::Item(..))), "{title}");
+            assert!(ENTRIES.iter().any(|entry| entry.0 == title && !matches!(entry.1, Line::Separator)), "{title}");
         }
         for (title, _) in ENTRIES {
             assert!(MENUS.iter().any(|menu| menu.0 == *title), "{title}");
@@ -288,17 +327,35 @@ mod tests {
     }
 
     #[test]
-    fn shortcuts_shown_are_the_keys_the_items_send() {
-        // Ctrl+Shift+key is Temino's command shortcut on Linux.
+    fn items_send_and_show_keys_that_run_their_command() {
         for &(_, line) in ENTRIES {
-            let Line::Item(label, Shown::CtrlShift(key), pick @ Pick::Key(held, named, c)) = line else { continue };
-            if named == Some(Named::Tab) {
-                continue;
-            }
-            assert_eq!(held, CMD, "{label:?}");
-            let key = if key == "Return" { "enter" } else { key };
-            let combo = parse_combo(&format!("cmd+{key}")).unwrap();
-            assert!(combo.matches(&pick.event().unwrap()), "{label:?}: {c:?}");
+            let Line::Command(label, command, via) = line else { continue };
+            let combo = sent(command, via).unwrap_or_else(|| panic!("{label:?} sends no key"));
+            assert_eq!(default_command(&combo.event()), Some(command), "{label:?} sends {}", file_keys(&combo));
+            // The shortcut shown, as it reaches Temino: Ctrl+Shift is ⌘
+            // (but Ctrl+Shift+Tab stays as it is). The desktop's own
+            // shortcut (ShownAs) is the desktop's to turn into the key.
+            let Some((key, shift)) = shown(command, via).filter(|_| !matches!(via, Via::ShownAs(_))) else { continue };
+            let key = if key == "Return" { "enter" } else { key.as_str() };
+            let keys = match (shift, key) {
+                (true, "Tab") => "ctrl+shift+tab".to_owned(),
+                (true, key) => format!("cmd+{key}"),
+                (false, key) => format!("ctrl+{key}"),
+            };
+            let pressed = parse_combo(&keys).unwrap().event();
+            assert_eq!(default_command(&pressed), Some(command), "{label:?} shows {keys}");
         }
+    }
+
+    #[test]
+    fn shortcuts_show_as_before() {
+        assert_eq!(shown(Command::NewTab, Via::Default), Some(("t".to_owned(), true)));
+        assert_eq!(shown(Command::ZoomPane, Via::Default), Some(("Return".to_owned(), true)));
+        assert_eq!(shown(Command::SplitUp, Via::Default), None);
+        assert_eq!(shown(Command::PaneLeft, Via::Default), None);
+        assert_eq!(shown(Command::Quit, Via::ShownAs("ctrl+q")), Some(("q".to_owned(), false)));
+        assert_eq!(shown(Command::NextTab, Via::Alias("ctrl+tab")), Some(("Tab".to_owned(), false)));
+        assert_eq!(shown(Command::PreviousTab, Via::Alias("ctrl+shift+tab")), Some(("Tab".to_owned(), true)));
+        assert_eq!(shown(Command::CheckForUpdates, Via::Unshown), None);
     }
 }

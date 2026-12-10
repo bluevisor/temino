@@ -9,7 +9,7 @@ use std::sync::Arc;
 use std::time::{Duration, Instant};
 
 use crate::agent::{self, AgentState};
-use crate::bindings::{self, Bind, Bindings};
+use crate::bindings::{self, Bind, Bindings, Command};
 use crate::complete::Commands;
 use crate::editor::History;
 use crate::fetch::{self, FETCHES};
@@ -265,7 +265,7 @@ enum Modal {
     /// selected.
     Field(Field, String, bool),
     /// Settings ▸ Keys waiting for the keys to bind this action to.
-    Recording(&'static str),
+    Recording(bindings::Command),
     /// A tab's menu, the focused pane's or the account's.
     Menu(TabMenu),
 }
@@ -690,7 +690,7 @@ impl App {
         matches!(self.modal, Modal::Field(..))
     }
 
-    fn recording_action(&self) -> Option<&'static str> {
+    fn recording_action(&self) -> Option<bindings::Command> {
         match self.modal {
             Modal::Recording(action) => Some(action),
             _ => None,

@@ -432,18 +432,18 @@ fn a_settings_field_takes_typing_until_enter_saves_it() {
 fn settings_waiting_for_a_shortcut_takes_the_next_key_and_escape_stops_it() {
     let mut window = window(2);
     window.open_settings();
-    window.settings_action(Action::RecordKey("new_tab"));
-    assert_eq!(window.recording_action(), Some("new_tab"));
+    window.settings_action(Action::RecordKey(Command::NewTab));
+    assert_eq!(window.recording_action(), Some(Command::NewTab));
     // The same shortcut clicked again stops waiting.
-    window.settings_action(Action::RecordKey("new_tab"));
+    window.settings_action(Action::RecordKey(Command::NewTab));
     assert_eq!(window.recording_action(), None);
-    window.settings_action(Action::RecordKey("new_tab"));
+    window.settings_action(Action::RecordKey(Command::NewTab));
     window.key(Named::Escape);
     assert_eq!(window.recording_action(), None);
     // Escape went to the wait, not on to close anything.
     assert_eq!(window.tabs.len(), 3);
     // A click anywhere but a shortcut stops waiting too.
-    window.settings_action(Action::RecordKey("new_tab"));
+    window.settings_action(Action::RecordKey(Command::NewTab));
     window.render();
     let at = window.row(window.tabs[0].id);
     window.press(at, buttons::PRIMARY);
