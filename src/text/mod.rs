@@ -306,6 +306,9 @@ impl TextSystem {
             EMOJI,
             "Apple Symbols.ttf",
             "Arial Unicode.ttf",
+            // macOS: the Apple logo (U+F8FF, private use) is only in Apple's
+            // own faces; SF Mono matches the terminal's look.
+            "SFNSMono.ttf",
         ] {
             // Monochrome Noto Emoji is bundled: fontdue can't draw color
             // emoji fonts, and macOS has only Apple Color Emoji.
@@ -904,5 +907,18 @@ mod picture_tests {
         text.set_size(16.0);
         text.draw_picture(&mut scene, &photo, Rect::new(0.0, 0.0, 20.0, 20.0));
         assert!(text.color_atlas.pixels.iter().any(|&p| p != 0), "the photo is back in the atlas");
+    }
+}
+
+#[cfg(all(test, target_os = "macos"))]
+mod fallback_tests {
+    use super::*;
+
+    /// The Apple logo (U+F8FF) is private use, drawn only by Apple's own
+    /// faces: it came out blank until SF Mono joined the fallbacks.
+    #[test]
+    fn the_apple_logo_finds_a_face_on_macos() {
+        let mut text = TextSystem::new(14.0);
+        assert!(text.has_glyph('\u{f8ff}', 0));
     }
 }
