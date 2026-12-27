@@ -48,6 +48,8 @@ pub struct View {
     pub cursor: Cursor,
     /// When the frame on screen goes stale on its own (spinner, blink).
     pub animation_at: Option<Instant>,
+    /// The frames the GPU couldn't draw, and when it's tried again.
+    pub lost: Lost,
     /// What the last frame laid out for the pointer to land on.
     pub hits: Hits,
     /// The agent header under the pointer, and the pane whose server
@@ -131,4 +133,8 @@ pub struct Demos {
     /// a second apart, for screenshots. A last one left without `|` after it
     /// stays in the input, unsent.
     pub typing: Option<(Instant, Vec<String>)>,
+    /// `TEMINO_LOSE_FRAME_TEST=<n>`: the nth frame counts as one the GPU
+    /// couldn't draw (lost_frame.rs), to check the window draws on. The
+    /// frames still to go, the lost one among them; 0 with none to lose.
+    pub lose_frame: u32,
 }

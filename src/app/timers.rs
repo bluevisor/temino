@@ -17,6 +17,8 @@ pub(super) enum Timer {
     Toast,
     /// The frame on screen goes stale on its own (spinner, blink, slide).
     Animation,
+    /// A frame the GPU couldn't draw is tried again (lost_frame.rs).
+    Redraw,
     /// The window's state is built again for the remotes watching it.
     Remote,
     /// The `TEMINO_*_TEST` hooks, for screenshots.
@@ -33,7 +35,8 @@ impl Timer {
         match self {
             Timer::Daily => Some(Timer::Toast),
             Timer::Toast => Some(Timer::Animation),
-            Timer::Animation => Some(Timer::Remote),
+            Timer::Animation => Some(Timer::Redraw),
+            Timer::Redraw => Some(Timer::Remote),
             Timer::Remote => Some(Timer::OpenTest),
             Timer::OpenTest => Some(Timer::TypeTest),
             Timer::TypeTest => Some(Timer::AskTest),
@@ -80,6 +83,7 @@ impl App {
             Timer::Daily => self.primary.then_some(self.daily_at),
             Timer::Toast => self.ctx.toast.as_ref().map(|(_, at)| *at),
             Timer::Animation => self.view.animation_at,
+            Timer::Redraw => self.view.lost.retry_at,
             Timer::Remote => remote::watched().then_some(self.remote_at),
             Timer::OpenTest => self.demos.open.as_ref().map(|(at, _)| *at),
             Timer::TypeTest => self.demos.typing.as_ref().map(|(at, _)| *at),
@@ -102,6 +106,7 @@ impl App {
                 self.dirty = true;
             }
             Timer::Animation => self.dirty = true,
+            Timer::Redraw => self.try_again(),
             Timer::Remote => {
                 self.remote_at = now + REMOTE_EVERY;
                 let (state, lines) = self.remote_state();
@@ -195,7 +200,7 @@ mod tests {
     #[test]
     fn every_timer_is_in_the_list_once() {
         let all: Vec<Timer> = Timer::all().collect();
-        assert_eq!(all.len(), 8);
+        assert_eq!(all.len(), 9);
         for (index, timer) in all.iter().enumerate() {
             assert!(!all[..index].contains(timer), "{timer:?} twice");
         }

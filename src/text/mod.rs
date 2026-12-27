@@ -164,6 +164,11 @@ impl Atlas {
         }
     }
 
+    /// Has the renderer upload all of it again: its texture was made anew.
+    pub fn resend(&mut self) {
+        self.dirty = Some((0, self.size));
+    }
+
     fn clear(&mut self) {
         self.pixels.fill(0);
         self.dirty = Some((0, self.size));
