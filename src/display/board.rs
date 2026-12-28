@@ -1,0 +1,175 @@
+//! Every active session, side by side. The model panel is about the one whose
+//! pane you are in; its totals need the whole transcript. The others are read near
+//! the end first and whole when there is time, so that a switch shows at once.
+
+use super::agents::Agents;
+use super::focus::{self, Focus};
+use super::open::{self, Open};
+use super::pick;
+use super::session::Session;
+use serde_json::{json, Value};
+use std::collections::{HashMap, HashSet};
+use std::path::{Path, PathBuf};
+use std::sync::mpsc::{channel, Receiver, TryRecvError};
+
+const CARDS: usize = 12;
+const AGENTS: usize = 8;
+
+#[derive(Default)]
+pub struct Board {
+    cards: Vec<(PathBuf, Option<Open>)>,
+    focus: Option<PathBuf>,
+    open: usize,
+    active: usize,
+    sessions: HashMap<PathBuf, Session>,
+    agents: HashMap<PathBuf, Agents>,
+    /// By process, for every open session.
+    procs: HashMap<i64, Proc>,
+    here: Focus,
+    /// The process whose pane has the focus, or had it last.
+    pane: Option<i64>,
+    /// A transcript being read from the start, off to the side: some are hundreds
+    /// of MB, and the display must not stand still for that.
+    loading: Option<(PathBuf, Receiver<Session>)>,
+}
+
+/// What cannot change while a process runs.
+struct Proc {
+    /// Started with an API key.
+    api: bool,
+    tty: Option<PathBuf>,
+}
+
+impl Board {
+    /// Which sessions there are.
+    pub fn find(&mut self, claude: &Path, now: i64) {
+        let files = pick::transcripts(claude);
+        let mut open = open::list(claude);
+        // A session without a transcript has not been used yet.
+        open.retain(|o| files.contains_key(&o.id));
+        self.open = open.len();
+        self.procs.retain(|pid, _| open.iter().any(|o| o.pid == *pid));
+        for o in &open {
+            self.procs.entry(o.pid).or_insert_with(|| Proc { api: open::has_api_key(o.pid), tty: focus::tty(o.pid) });
+        }
+        self.moved(now);
+        let (shown, active) = open::active(open, now, CARDS, self.pane);
+        self.active = active;
+        self.cards = shown.into_iter().map(|o| (files[&o.id].1.clone(), Some(o))).collect();
+
+        // No terminal to go by (another kind of front end): the last one typed in.
+        let typed = self
+            .pane
+            .and_then(|p| self.cards.iter().find(|c| c.1.as_ref().is_some_and(|o| o.pid == p)))
+            .map(|c| c.0.clone())
+            .or_else(|| pick::current(claude, &files));
+        self.focus = match typed {
+            Some(t) if self.cards.is_empty() || self.cards.iter().any(|c| c.0 == t) => Some(t),
+            _ => self.cards.first().map(|c| c.0.clone()),
+        };
+        if let (true, Some(f)) = (self.cards.is_empty(), &self.focus) {
+            self.cards.push((f.clone(), None));
+        }
+
+        let keep: HashSet<&PathBuf> = self.cards.iter().map(|c| &c.0).collect();
+        self.sessions.retain(|p, _| keep.contains(p));
+        self.agents.retain(|p, _| keep.contains(p));
+    }
+
+    /// Whether the focus went to another session's pane, or a session ended, since
+    /// the last look.
+    pub fn moved(&mut self, now: i64) -> bool {
+        let panes: Vec<(i64, i64)> =
+            self.procs.iter().filter_map(|(pid, p)| Some((*pid, focus::last_read(p.tty.as_ref()?)?))).collect();
+        let pane = self.here.update(&panes, now);
+        // A closed pane takes its session with it.
+        let moved = pane != self.pane || self.procs.keys().any(|pid| !open::alive(*pid));
+        self.pane = pane;
+        moved
+    }
+
+    /// What is new in them. With `wait`, everything there is.
+    pub fn poll(&mut self, wait: bool) {
+        self.load(wait);
+        for (path, _) in &self.cards {
+            let s = self.sessions.entry(path.clone()).or_default();
+            s.follow(path.clone(), wait);
+            s.poll();
+            self.agents.entry(path.clone()).or_default().refresh(path);
+        }
+    }
+
+    /// The transcripts so far read only near the end, whole, one at a time and the
+    /// focused one first.
+    fn load(&mut self, wait: bool) {
+        if let Some((path, done)) = &self.loading {
+            match done.try_recv() {
+                Ok(s) => {
+                    if let Some(old) = self.sessions.get_mut(path) {
+                        *old = s;
+                    }
+                }
+                Err(TryRecvError::Empty) => return,
+                Err(TryRecvError::Disconnected) => {}
+            }
+            self.loading = None;
+        }
+        let part = |p: &&PathBuf| self.sessions.get(*p).is_some_and(|s| !s.is_whole());
+        let next = self.focus.iter().chain(self.cards.iter().map(|c| &c.0)).find(part).cloned();
+        let Some(path) = next.filter(|_| !wait) else { return };
+        let (send, done) = channel();
+        let from = path.clone();
+        std::thread::spawn(move || {
+            let mut s = Session::default();
+            s.follow(from, true);
+            s.poll();
+            let _ = send.send(s);
+        });
+        self.loading = Some((path, done));
+    }
+
+    pub fn json(&self, now: i64) -> Value {
+        let Some(focus) = self.focus.as_ref().and_then(|f| self.sessions.get(f)) else {
+            return json!({ "v": 1, "session": null });
+        };
+        let mut v = focus.json(now);
+        let open = self.cards.iter().find(|c| Some(&c.0) == self.focus.as_ref()).and_then(|c| c.1.as_ref());
+        v["session"]["ultracode"] = focus.ultracode(open.map_or(0, |o| o.started)).into();
+        let (mut cards, mut agents) = (Vec::new(), Vec::new());
+        let (mut running, mut total) = (0, 0);
+        for (i, (path, open)) in self.cards.iter().enumerate() {
+            let Some(s) = self.sessions.get(path) else { continue };
+            let n = i + 1;
+            let mut card = s.card(now, open.as_ref());
+            let a = self.agents.get(path).map(|a| a.list(now)).unwrap_or_default();
+            // Its own turn is on hold while subagents work.
+            if a.running > 0 && card["status"] == "THINKING" {
+                card["status"] = "DELEGATING".into();
+            }
+            let key = open.as_ref().and_then(|o| self.procs.get(&o.pid));
+            card["api"] = key.is_some_and(|p| p.api).into();
+            card["n"] = n.into();
+            card["agents"] = a.running.into();
+            card["focus"] = (self.focus.as_ref() == Some(path)).into();
+            if self.focus.as_ref() == Some(path) {
+                for k in ["status", "detail", "since"] {
+                    v["session"][k] = card[k].clone();
+                }
+            }
+            cards.push(card);
+            running += a.running;
+            total += a.total;
+            agents.extend(a.list.into_iter().map(|mut x| {
+                x["n"] = n.into();
+                x
+            }));
+        }
+        agents.sort_by_key(|a| (a["state"] != "running", -a["last"].as_i64().unwrap_or(0)));
+        agents.truncate(AGENTS);
+        v["agents"] = json!({ "running": running, "total": total, "list": agents });
+        v["sessions"] = cards.into();
+        v["active"] = self.active.into();
+        v["open"] = self.open.into();
+        v
+    }
+}

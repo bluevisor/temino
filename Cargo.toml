@@ -45,6 +45,11 @@ wayland-backend = { version = "0.3", features = ["client_system"] }
 wayland-scanner = "0.31"
 bitflags = "2"
 
+# The wall display reads Claude Code's transcripts, hundreds of MB of JSON.
+[target.'cfg(target_os = "macos")'.dependencies]
+memchr = "2"
+serde_json = "1"
+
 [build-dependencies]
 cc = "1"
 

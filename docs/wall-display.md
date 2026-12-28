@@ -1,0 +1,35 @@
+# The wall display
+
+`temino display user@host` (or `display=user@host` in the settings file) sends
+the state of this Mac's Claude Code sessions to another machine over ssh, for a
+screen on the wall. macOS only, off unless set, and only while Temino runs.
+`temino display off` stops it.
+
+On the other side, ssh runs a program called `temino-display`, which you provide:
+it gets one line of JSON on stdin whenever something changes, and at least every
+3 seconds, and keeps the newest. Treat a line as data, never as shell text. Best
+is a key that can do only that (`command="…"` and `restrict` in
+`authorized_keys`). See a line with `temino display-feed --once`;
+`display-feed --send` sends without a window.
+
+| Setting | |
+|---|---|
+| `display` | `user@host`; empty or `off` for none |
+| `display_key` | a private key used for this alone, e.g. `~/.ssh/wall`; else ssh's own setup |
+| `display_github` | a GitHub account `gh` is signed in to: its year of squares, asked hourly |
+| `display_ci` | a GitHub account whose self-hosted runners to show, asked every minute |
+| `display_ci_boxes` | `NAME=prefix,…`: the machines, by how their runners' names start |
+| `display_ci_vm` | `NAME=key file,user@host,port`: a machine that is on when that port is open |
+| `display_ci_load` | `NAME=key file,user@host,command;…`: how to ask those machines for their CPU, memory and disk |
+
+**Sent:** session titles, project names, tool names, short descriptions, file
+names, model and effort, token counts, an estimated API cost, plan limits, a
+GitHub count per day, whether CI machines are up and the repositories they are
+busy with, and the Mac's CPU and memory. **Never sent:** prompts,
+commands, tool output, full paths or keys.
+
+**How it works:** `src/display/mod.rs` watches the setting and starts
+`temino display-feed` (`feed.rs`) and ssh; a dropped connection is tried again
+after 10 seconds, and `display.lock` keeps a second Temino from sending too.
+Transcripts are read from `~/.claude/projects`, only what was appended.
+API prices are in `price.rs`: update them when they change.

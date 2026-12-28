@@ -12,9 +12,24 @@ use crate::json::{self, Value};
 use crate::remote::quote;
 
 /// The words that make `temino` a client instead of the app.
-pub const COMMANDS: [&str; 15] = [
-    "list", "new-tab", "split", "focus", "close", "send", "keys", "run", "read", "notify", "api", "mcp", "hook",
-    "hooks", "help",
+pub const COMMANDS: [&str; 17] = [
+    "list",
+    "new-tab",
+    "split",
+    "focus",
+    "close",
+    "send",
+    "keys",
+    "run",
+    "read",
+    "notify",
+    "api",
+    "mcp",
+    "hook",
+    "hooks",
+    "help",
+    "display",
+    "display-feed",
 ];
 
 const HELP: &str = "\
@@ -37,6 +52,8 @@ temino: drive the running Temino from a shell, a script or an agent
   temino hooks [install|uninstall] [AGENT…]
                                            let Claude Code, Codex, Gemini CLI and
                                            Cursor tell Temino what they're doing
+  temino display [USER@HOST | off]         send your Claude Code sessions to a wall
+                                           display over ssh (macOS)
 
   --pane N, --window N pick the pane (default: the one this runs in, from
   TEMINO_PANE and TEMINO_WINDOW). TEMINO_SOCKET points at another Temino.
@@ -48,6 +65,13 @@ pub fn run(args: &[String]) -> i32 {
         Some("mcp") => mcp(),
         Some("hook") => crate::hooks::hook(&args[1..]),
         Some("hooks") => crate::hooks::install::run(&args[1..]),
+        #[cfg(target_os = "macos")]
+        Some(name @ ("display" | "display-feed")) => crate::display::command(name, &args[1..]),
+        #[cfg(not(target_os = "macos"))]
+        Some("display" | "display-feed") => {
+            eprintln!("temino display: macOS only");
+            1
+        }
         Some("help") | None => {
             print!("{HELP}");
             0

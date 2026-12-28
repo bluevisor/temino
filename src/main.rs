@@ -16,6 +16,8 @@ mod cli;
 mod complete;
 mod crash;
 mod cursor;
+#[cfg(target_os = "macos")]
+mod display;
 mod e2e;
 mod editor;
 mod fetch;
