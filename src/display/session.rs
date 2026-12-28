@@ -31,6 +31,9 @@ pub struct Session {
     /// The newest reply came through an API gateway: Anthropic's own service
     /// gives each one a request id.
     gateway: bool,
+    /// Whether the newest request was paid by the account signed in to, as Claude
+    /// Code notes with each one; None before the first (or from an old version).
+    login: Option<bool>,
     started: i64,
     last_event: i64,
     /// Tools running now: id, name, detail, start.
@@ -114,6 +117,10 @@ impl Session {
         self.gateway
     }
 
+    pub fn login(&self) -> Option<bool> {
+        self.login
+    }
+
     pub fn turn_over(&self) -> bool {
         self.turn_over
     }
@@ -168,6 +175,7 @@ impl Session {
         let ts = time::parse(s("timestamp")).unwrap_or(0);
         match s("type") {
             "ai-title" => self.title = s("aiTitle").to_string(),
+            "api-request-route" => self.login = v["credential"].as_str().map(|c| c == "login"),
             "api-request" if s("querySource") == "repl_main_thread" => self.asked = Some(ts),
             // Switched some other way than by typing the command (its picker, say),
             // which only the next prompt tells.

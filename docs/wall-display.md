@@ -52,14 +52,14 @@ yourself; an address you type in has to be one `ssh` already knows.
 names, model and effort, your plan's name, token counts, an estimated API cost, plan limits, a
 GitHub count per day, whether CI machines are up and the repositories they are
 busy with, and the Mac's CPU, memory, disk, network
-speed, temperature and fans, and the Wi-Fi network's name if you turn that on. **Never sent:** prompts,
+speed, temperature and fans, with an hour of history, and the Wi-Fi network's name if you turn that on. **Never sent:** prompts,
 commands, tool output, full paths or keys.
 
-**Plan or API:** a session counts as billed by use when its process has an API key
-or a cloud provider's switch in its environment, its replies come through a
-gateway, or the account has no plan; when that can't be told, nothing is claimed.
-Not noticed: an Anthropic key that comes from a settings file or `apiKeyHelper`, a
-key you declined in Claude Code, and use paid for beyond the plan's limits.
+**Plan or API:** Claude Code notes with each request whether it went by the account
+you signed in to or by a key or token; the newest one decides, and an account
+without a plan counts as billed by use. Before a session's first request, a key or a
+cloud provider's switch in its environment decides. When it can't be told, nothing
+is claimed. Use paid for beyond the plan's limits still shows as the plan.
 
 **How it works:** `src/display/mod.rs` watches the setting and starts
 `temino display-feed` (`feed.rs`) and ssh; a dropped connection is tried again

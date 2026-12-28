@@ -134,18 +134,21 @@ impl Board {
         self.loading = Some((path, done));
     }
 
-    /// Whether a session is billed by use: it goes through a gateway, has its own
-    /// key, or the account has no plan. None when that can't be told, which must
+    /// Whether a session is billed by use: with something else than the account
+    /// signed in to, or that account has no plan. What its last request went by
+    /// says so; before there is one, a key it was started with does. None when that can't be told, which must
     /// not read as "the plan covers it".
     fn by_use(&self, s: &Session, open: Option<&Open>) -> Option<bool> {
         let p = self.procs.get(&open?.pid)?;
-        if s.gateway() {
-            return Some(true);
+        let own = match s.login() {
+            Some(login) => !login,
+            None => s.gateway() || p.api?,
+        };
+        if own {
+            Some(true)
+        } else {
+            self.plan.account().api
         }
-        if p.api? {
-            return Some(true);
-        }
-        self.plan.account().api
     }
 
     /// The sessions billed by use, and since when.
@@ -205,5 +208,41 @@ impl Board {
         v["active"] = self.active.into();
         v["open"] = self.open.into();
         v
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn the_last_request_says_who_pays_and_a_key_only_before_it() {
+        let dir = std::env::temp_dir().join(format!("temino-board-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let mut b = Board::default();
+        let open = Open { pid: 7, ..Default::default() };
+        let session = |credential: Option<&str>| {
+            let mut s = Session::default();
+            if let Some(c) = credential {
+                s.event(&json!({"type": "api-request-route", "provider": "anthropic", "credential": c}));
+            }
+            s
+        };
+        let mut pays = |key, credential| {
+            b.procs.insert(7, Proc { api: key, tty: None });
+            b.by_use(&session(credential), Some(&open))
+        };
+        // Nothing is known of the account here.
+        assert_eq!(pays(Some(true), None), Some(true));
+        assert_eq!(pays(Some(false), None), None);
+        assert_eq!(pays(None, None), None);
+        assert_eq!(pays(Some(false), Some("token")), Some(true), "a key from a settings file");
+        assert_eq!(pays(Some(true), Some("login")), None, "a key that was declined");
+        std::fs::write(dir.join(".claude.json"), r#"{"oauthAccount":{"planDisplayName":"Pro"}}"#).unwrap();
+        b.plan.refresh(&dir.join(".claude"));
+        let s = session(Some("login"));
+        assert_eq!(b.by_use(&s, Some(&open)), Some(false));
+        assert_eq!(b.by_use(&s, None), None);
+        std::fs::remove_dir_all(&dir).unwrap();
     }
 }

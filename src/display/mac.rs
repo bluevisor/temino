@@ -5,9 +5,13 @@
 //! calls the known monitoring tools make. Where they answer nothing, the
 //! display shows nothing.
 
+use super::{keep, time};
 use serde_json::{json, Value};
+use std::collections::BTreeMap;
 use std::ffi::{c_char, c_int, c_void, CStr, CString};
-use std::time::Instant;
+use std::time::{Duration, Instant};
+
+const MINUTES: i64 = 60;
 
 /// Bytes since the Mac started.
 #[derive(Clone, Copy, Default, PartialEq, Debug)]
@@ -18,16 +22,64 @@ struct Moved {
     up: u64,
 }
 
+/// What went through, minute by minute for an hour: the sum of the speeds (read,
+/// write, down, up) and how many there are.
+#[derive(Default)]
+struct Hour(BTreeMap<i64, ([f64; 4], f64)>);
+
+impl Hour {
+    fn restore(&mut self, old: &Value) {
+        for m in old.as_array().into_iter().flatten() {
+            let all: [Option<f64>; 4] = std::array::from_fn(|i| m[i + 1].as_f64());
+            if let (Some(at), [Some(a), Some(b), Some(c), Some(d)]) = (m[0].as_i64(), all) {
+                self.0.insert(at, ([a, b, c, d], 1.0));
+            }
+        }
+    }
+
+    /// The minutes that are done, when a new one begins.
+    fn add(&mut self, now: i64, s: Moved) -> Option<Value> {
+        let at = now / 60_000;
+        let new = !self.0.contains_key(&at);
+        let (sum, n) = self.0.entry(at).or_default();
+        for (sum, v) in sum.iter_mut().zip([s.read, s.write, s.down, s.up]) {
+            *sum += v as f64;
+        }
+        *n += 1.0;
+        if !new {
+            return None;
+        }
+        self.0.retain(|k, _| *k > at - MINUTES);
+        Some(self.0.range(..at).map(|(k, (s, n))| json!([k, s[0] / n, s[1] / n, s[2] / n, s[3] / n])).collect())
+    }
+
+    /// In KB a second, oldest first; -1 for a minute nobody measured.
+    fn json(&self, now: i64) -> Value {
+        let at = now / 60_000;
+        let line = |i: usize| -> Vec<i64> {
+            (at - MINUTES + 1..=at)
+                .map(|k| self.0.get(&k).map_or(-1, |(sum, n)| (sum[i] / n / 1000.0).round() as i64))
+                .collect()
+        };
+        json!({ "read": line(0), "write": line(1), "down": line(2), "up": line(3) })
+    }
+}
+
 pub struct Mac {
     sensors: Option<Sensors>,
     fans: Option<Fans>,
     before: Option<(Instant, Moved)>,
+    hour: Hour,
     now: Value,
 }
 
 impl Mac {
     pub fn new() -> Self {
-        Mac { sensors: Sensors::open(), fans: Fans::open(), before: None, now: Value::Null }
+        let mut hour = Hour::default();
+        if let Some((old, _)) = keep::load("moved.json", Duration::from_secs(60 * 60)) {
+            hour.restore(&old);
+        }
+        Mac { sensors: Sensors::open(), fans: Fans::open(), before: None, hour, now: Value::Null }
     }
 
     /// Call every couple of seconds: speeds are since the call before.
@@ -38,6 +90,10 @@ impl Mac {
         let moved = Moved { read, write, down, up };
         let before = self.before.replace((at, moved));
         let speed = before.map(|(then, old)| speed(old, moved, (at - then).as_secs_f64()));
+        let now = time::now_ms();
+        if let Some(done) = speed.and_then(|s| self.hour.add(now, s)) {
+            keep::save("moved.json", &done);
+        }
         let disk = storage(c"/System/Volumes/Data");
         self.now = json!({
             "disk_used": disk.map(|(total, free)| ((1.0 - free as f64 / total as f64) * 100.0).round() as i64),
@@ -46,6 +102,8 @@ impl Mac {
             "down": speed.map(|s| s.down), "up": speed.map(|s| s.up),
             "temp": self.sensors.as_ref().and_then(Sensors::chip).map(|t| t.round() as i64),
             "fans": self.fans.as_ref().map_or(vec![], Fans::speeds),
+            "fan_max": self.fans.as_ref().and_then(Fans::fastest),
+            "hour": self.hour.json(now),
         });
     }
 
@@ -361,17 +419,23 @@ impl Fans {
 
     /// Turns a minute; none on a Mac without fans.
     fn speeds(&self) -> Vec<i64> {
-        let speed = |fan: u8| {
-            let (kind, b) = self.read([b'F', b'0' + fan, b'A', b'c'])?;
-            let turns = match &kind {
-                b"flt " => f32::from_le_bytes([b[0], b[1], b[2], b[3]]),
-                // An Intel Mac's: big-endian, in quarters.
-                b"fpe2" => u16::from_be_bytes([b[0], b[1]]) as f32 / 4.0,
-                _ => return None,
-            };
-            (0.0..20_000.0).contains(&turns).then(|| turns.round() as i64)
+        (0..self.1).filter_map(|fan| self.turns([b'F', b'0' + fan, b'A', b'c'])).collect()
+    }
+
+    /// The most they are made for.
+    fn fastest(&self) -> Option<i64> {
+        (0..self.1).filter_map(|fan| self.turns([b'F', b'0' + fan, b'M', b'x'])).max().filter(|most| *most > 0)
+    }
+
+    fn turns(&self, key: [u8; 4]) -> Option<i64> {
+        let (kind, b) = self.read(key)?;
+        let turns = match &kind {
+            b"flt " => f32::from_le_bytes([b[0], b[1], b[2], b[3]]),
+            // An Intel Mac's: big-endian, in quarters.
+            b"fpe2" => u16::from_be_bytes([b[0], b[1]]) as f32 / 4.0,
+            _ => return None,
         };
-        (0..self.1).filter_map(speed).collect()
+        (0.0..20_000.0).contains(&turns).then(|| turns.round() as i64)
     }
 
     /// A key's type and value.
@@ -422,6 +486,19 @@ mod tests {
         let old = Moved { read: 100, write: 500, down: 0, up: 0 };
         let new = Moved { read: 300, write: 100, down: 50, up: 0 };
         assert_eq!(speed(old, new, 2.0), Moved { read: 100, write: 0, down: 25, up: 0 });
+    }
+
+    #[test]
+    fn an_hour_of_what_went_through_with_gaps() {
+        let mut h = Hour::default();
+        h.restore(&json!([[940, 1, 1, 1, 1], [998, 5000.0, 0.0, 2000.0, 0.0], [999, "?"]]));
+        let speed = |read| Moved { read, up: 3000, ..Default::default() };
+        let done = h.add(1000 * 60_000, speed(1000)).unwrap();
+        assert_eq!(done, json!([[998, 5000.0, 0.0, 2000.0, 0.0]]));
+        assert_eq!(h.add(1000 * 60_000 + 2000, speed(3000)), None);
+        let v = h.json(1000 * 60_000);
+        assert_eq!(v["read"].as_array().unwrap()[57..], [json!(5), json!(-1), json!(2)]);
+        assert_eq!((v["read"].as_array().unwrap().len(), &v["up"][59]), (60, &json!(3)));
     }
 
     #[test]
