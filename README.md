@@ -53,6 +53,11 @@ Download the latest from [Releases](https://github.com/bluevisor/temino/releases
 - **Red when it costs.** The bar over a coding agent's pane is red while the
   agent pays per use with an API key instead of from a plan (Claude Code,
   Codex and Gemini CLI).
+- **Titles that say what's going on.** With an AI provider on, each tab and
+  each pane of a split is titled by what it's doing now, kept current as an
+  agent or a long command moves along. Double-click a tab or a pane's row (or
+  right-click ▸ Rename) to name it yourself: your name stays, restarts
+  included, until you clear it.
 - **Any monospaced font.** Settings ▸ Text ▸ Font steps through the ones
   installed; JetBrains Mono is built in.
 - **Tabs and splits.** Each tab holds a tree of panes split side by side or

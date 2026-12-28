@@ -18,7 +18,7 @@ impl App {
     fn update(&mut self, now: Instant) -> Vec<Option<AgentState>> {
         self.preview();
         let agents = self.refresh_agents();
-        if self.tab_list_visible() {
+        if !self.prefs.zen {
             self.refresh_titles(now);
         }
         self.sync_zen();
@@ -222,6 +222,9 @@ impl App {
             return;
         }
         let summary = self.titles.get(&self.tabs.active_id()).and_then(|title| title.summary.clone());
+        // A name you gave the tab leads; what's going on follows it.
+        let name = self.tabs.get(self.tabs.active()).and_then(|tab| tab.name.as_deref());
+        let line = title_line(name, summary.as_deref());
         let sidebar = self.prefs.strip == TabStrip::Left && self.tab_list_visible();
         let menu_open = self.open_menu().is_some_and(|menu| menu.kind == MenuKind::Account);
         let (mx, my) = self.mouse;
@@ -256,7 +259,6 @@ impl App {
         let lights = 116.0 * pt;
         let font = self.size.unzoom().length(14.0);
         let room = (self.size.width - 2.0 * lights).max(0.0);
-        let line = summary.map(|summary| format!("✦ {summary}"));
         let (label, face) = match &line {
             Some(line) => (line.as_str(), UI),
             None => (title.as_str(), UI_BOLD),
@@ -334,7 +336,7 @@ impl App {
                     mark: self.tabs[index].mark,
                     editing: self
                         .renaming()
-                        .filter(|rename| rename.tab == self.tabs[index].id)
+                        .filter(|rename| rename.tab == self.tabs[index].id && rename.pane.is_none())
                         .map(|rename| (rename.name.clone(), rename.selected)),
                 }
             })
@@ -365,7 +367,9 @@ impl App {
             Some((AgentState::Done, at)) => now.duration_since(at).as_secs_f32(),
             _ => f32::MAX,
         };
-        PaneRow { id, title, agent: pane.and_then(|pane| pane.agent_now), done_for, line }
+        let editing = self.renaming().filter(|rename| rename.pane == Some(id));
+        let editing = editing.map(|rename| (rename.name.clone(), rename.selected));
+        PaneRow { id, title, editing, agent: pane.and_then(|pane| pane.agent_now), done_for, line }
     }
     /// What each of `leaves` is doing, a line apiece: an agent's state, turn
     /// and last prompt; a shell's running command, or its folder.
@@ -473,25 +477,10 @@ impl App {
             right = chip.x - 6.0;
         }
         if let Some((name, selected)) = &tab.editing {
-            // Just taller than the text, centered on it.
-            let h = (font + 6.0).round();
-            let top = (baseline - ascent * 0.36 - h / 2.0).round();
             // To `right`, not to the close button: no × is drawn while
             // editing (closable is false), and `right` already stops
             // short of any badge or mark chip on the row.
-            let field = Rect::new(x - 3.0, top, (right - x + 3.0).max(0.0), h);
-            *rename_field = field;
-            scene.quad(Quad::new(field, theme.background).radius(3.0).border(1.0, theme.accent));
-            scene.push_clip(field.inset(1.0, 0.0));
-            let w = text.measure(name, UI, font);
-            if *selected && !name.is_empty() {
-                scene.quad(
-                    Quad::new(Rect::new(x - 1.0, field.y + 2.0, w + 2.0, field.h - 4.0), theme.selection).radius(2.0),
-                );
-            }
-            text.draw_text(scene, name, x, baseline, UI, font, theme.text);
-            scene.fill(Rect::new(x + w + 1.0, field.y + 3.0, 1.0, field.h - 6.0), theme.cursor);
-            scene.pop_clip();
+            *rename_field = draw_name_field(scene, text, theme, x, right, baseline, font, name, *selected);
         } else {
             scene.push_clip(Rect::new(x, rect.y, (right - x).max(0.0), rect.h));
             let color = if tab.mark.is_some_and(Mark::aside) || (header && !current) {
@@ -826,7 +815,7 @@ impl App {
         let (mx, my) = self.mouse;
         let t = self.ctx.blink_epoch.elapsed().as_secs_f32();
         let Self { scene, ctx, view: View { hits, .. }, .. } = self;
-        let Hits { pane_hits, .. } = hits;
+        let Hits { pane_hits, rename_field, .. } = hits;
         let Ctx { text, theme, .. } = ctx;
         let mut y = card.y + 2.0;
         for (pane, row) in tab.rows.iter().enumerate() {
@@ -851,8 +840,13 @@ impl App {
             let room = (rect.right() - 10.0 - x).max(0.0);
             let baseline = (rect.y + (title_h + text.ui_ascent(SIDEBAR_FONT) * 0.72) / 2.0).round();
             let ink = if lit { theme.text } else { theme.text_dim };
-            let shown = text.elide(&row.title, UI, SIDEBAR_FONT, room);
-            text.draw_text(scene, &shown, x, baseline, UI, SIDEBAR_FONT, ink);
+            if let Some((name, selected)) = &row.editing {
+                *rename_field =
+                    draw_name_field(scene, text, theme, x, x + room, baseline, SIDEBAR_FONT, name, *selected);
+            } else {
+                let shown = text.elide(&row.title, UI, SIDEBAR_FONT, room);
+                text.draw_text(scene, &shown, x, baseline, UI, SIDEBAR_FONT, ink);
+            }
             if let Some(line) = &row.line {
                 let font = 11.5;
                 let cy = rect.y + title_h - 4.0 + SIDEBAR_LINE / 2.0;

@@ -48,7 +48,9 @@ impl App {
         let first = if self.held & platform::mods::OPTION != 0 { SWATCHES } else { 0 };
         let marked = tab.mark;
         let several = self.tabs.len() > 1;
-        let rows = if several { 5.0 } else { 4.0 };
+        // A split tab's panes have rows of their own, with names to change.
+        let split = self.lists_panes() && matches!(tab.root, Node::Split { .. });
+        let rows = 4.0 + f32::from(u8::from(several)) + f32::from(u8::from(split));
         let h = rows * MENU_ROW + 12.0 + 9.0;
         let x = menu.x.min(self.size.width - MENU_WIDTH - 8.0).max(4.0);
         let y = menu.y.min(self.size.height - h - 8.0).max(4.0);
@@ -73,6 +75,10 @@ impl App {
         };
         item(scene, "Rename Tab…", MenuAction::Rename, row_y);
         row_y += MENU_ROW;
+        if split {
+            item(scene, "Rename Pane…", MenuAction::RenamePane, row_y);
+            row_y += MENU_ROW;
+        }
         // The colors: none, then a row of TAB_COLORS (the alternates with Option).
         let size = 16.0;
         let step = (MENU_WIDTH - 28.0 - size) / SWATCHES as f32;

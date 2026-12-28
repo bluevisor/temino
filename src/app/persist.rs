@@ -10,10 +10,11 @@ impl App {
         // The panes that came back under the key they were saved with.
         let mut keyed: Vec<PaneId> = Vec::new();
         for line in saved.lines() {
-            // active?, color, panes, name, mark — separated by tabs.
-            let mut fields = line.splitn(5, '\t');
-            let (Some(current), Some(color), Some(layout), name, mark) =
-                (fields.next(), fields.next(), fields.next(), fields.next(), fields.next())
+            // active?, color, panes, name, mark, panes' names — separated
+            // by tabs.
+            let mut fields = line.splitn(6, '\t');
+            let (Some(current), Some(color), Some(layout), name, mark, names) =
+                (fields.next(), fields.next(), fields.next(), fields.next(), fields.next(), fields.next())
             else {
                 continue;
             };
@@ -25,6 +26,12 @@ impl App {
             tab.name = name.filter(|n| !n.is_empty()).map(str::to_owned);
             tab.color = color.parse().ok().filter(|&c: &usize| c < TAB_COLORS.len());
             tab.mark = mark.and_then(Mark::from_code);
+            for (key, name) in read_names(names.unwrap_or_default()) {
+                let pane = self.panes.iter_mut().find(|pane| pane.key == key && leaves.contains(&pane.id));
+                if let Some(pane) = pane {
+                    pane.name = Some(name);
+                }
+            }
             let index = self.tabs.add(tab);
             if current == "*" {
                 active = index;
@@ -166,7 +173,11 @@ impl App {
                 let color = tab.color.map(|c| c.to_string()).unwrap_or_default();
                 let name = tab.name.as_deref().unwrap_or("");
                 let mark = tab.mark.map_or("", Mark::code);
-                format!("{current}\t{color}\t{layout}\t{name}\t{mark}\n")
+                let mut leaves = Vec::new();
+                tab.root.leaves(&mut leaves);
+                let panes = self.panes.iter().filter(|pane| leaves.contains(&pane.id));
+                let names = write_names(panes.filter_map(|pane| Some((pane.key, pane.name.as_deref()?))));
+                format!("{current}\t{color}\t{layout}\t{name}\t{mark}\t{names}\n")
             })
             .collect();
         crate::create_private_dir(&crate::settings_dir());
@@ -214,6 +225,17 @@ fn split_key(token: &str) -> (Option<u64>, &str) {
         }
         _ => (None, token),
     }
+}
+
+/// The names you gave a tab's panes, each after its pane's key.
+fn write_names<'a>(names: impl Iterator<Item = (u64, &'a str)>) -> String {
+    let names: Vec<String> = names.map(|(key, name)| format!("{}:{name}", key_name(key))).collect();
+    names.join(&LAYOUT_SEPARATOR.to_string())
+}
+
+fn read_names(field: &str) -> Vec<(u64, String)> {
+    let names = field.split(LAYOUT_SEPARATOR).map(split_key);
+    names.filter_map(|(key, name)| Some((key?, name.to_owned()))).filter(|(_, name)| !name.is_empty()).collect()
 }
 
 /// Rebuilds one node written by `write_node`, opening each pane with
@@ -377,6 +399,15 @@ mod tests {
                 dir.to_str().unwrap().to_owned()
             })
             .collect()
+    }
+
+    #[test]
+    fn panes_names_come_back_by_key() {
+        let names = [(7, "api: logs"), (0xc0ffee, "tests")];
+        let field = write_names(names.into_iter());
+        assert_eq!(read_names(&field), [(7, "api: logs".to_owned()), (0xc0ffee, "tests".to_owned())]);
+        // A tabs file from before panes had names.
+        assert_eq!(read_names(""), []);
     }
 
     #[test]
