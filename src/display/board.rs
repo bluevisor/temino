@@ -6,6 +6,7 @@ use super::agents::Agents;
 use super::focus::{self, Focus};
 use super::open::{self, Open};
 use super::pick;
+use super::plan::Plan;
 use super::session::Session;
 use serde_json::{json, Value};
 use std::collections::{HashMap, HashSet};
@@ -26,6 +27,7 @@ pub struct Board {
     /// By process, for every open session.
     procs: HashMap<i64, Proc>,
     here: Focus,
+    plan: Plan,
     /// The process whose pane has the focus, or had it last.
     pane: Option<i64>,
     /// A transcript being read from the start, off to the side: some are hundreds
@@ -52,6 +54,7 @@ impl Board {
         for o in &open {
             self.procs.entry(o.pid).or_insert_with(|| Proc { api: open::has_api_key(o.pid), tty: focus::tty(o.pid) });
         }
+        self.plan.refresh(claude);
         self.moved(now);
         let (shown, active) = open::active(open, now, CARDS, self.pane);
         self.active = active;
@@ -128,6 +131,11 @@ impl Board {
         self.loading = Some((path, done));
     }
 
+    /// Billed by use: its own key, or an account without a plan.
+    fn by_use(&self, p: &Proc) -> bool {
+        p.api || self.plan.account().api
+    }
+
     pub fn json(&self, now: i64) -> Value {
         let Some(focus) = self.focus.as_ref().and_then(|f| self.sessions.get(f)) else {
             return json!({ "v": 1, "session": null });
@@ -135,6 +143,12 @@ impl Board {
         let mut v = focus.json(now);
         let open = self.cards.iter().find(|c| Some(&c.0) == self.focus.as_ref()).and_then(|c| c.1.as_ref());
         v["session"]["ultracode"] = focus.ultracode(open.map_or(0, |o| o.started)).into();
+        // Who pays for it; a session that has ended doesn't say.
+        if let Some(p) = open.and_then(|o| self.procs.get(&o.pid)) {
+            let api = self.by_use(p);
+            v["session"]["api"] = api.into();
+            v["session"]["plan"] = if api { "" } else { &self.plan.account().plan }.into();
+        }
         let (mut cards, mut agents) = (Vec::new(), Vec::new());
         let (mut running, mut total) = (0, 0);
         for (i, (path, open)) in self.cards.iter().enumerate() {
@@ -147,7 +161,7 @@ impl Board {
                 card["status"] = "DELEGATING".into();
             }
             let key = open.as_ref().and_then(|o| self.procs.get(&o.pid));
-            card["api"] = key.is_some_and(|p| p.api).into();
+            card["api"] = key.is_some_and(|p| self.by_use(p)).into();
             card["n"] = n.into();
             card["agents"] = a.running.into();
             card["focus"] = (self.focus.as_ref() == Some(path)).into();

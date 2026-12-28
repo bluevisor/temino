@@ -81,6 +81,9 @@ pub const SMALL_FILE: usize = 1 << 20;
 /// How much of an agent's transcript is read at a time; a line longer than
 /// this (none is) is skipped.
 pub const TRANSCRIPT_READ: usize = 16 << 20;
+/// Claude Code's own settings file, which grows with every project.
+#[cfg(target_os = "macos")]
+pub const CLAUDE_CONFIG: usize = 32 << 20;
 /// One line of a transcript, for the wall display: a longer one is passed over.
 #[cfg(target_os = "macos")]
 pub const TRANSCRIPT_LINE: usize = 64 << 20;
