@@ -32,6 +32,10 @@ use std::time::Duration;
 const AGAIN: Duration = Duration::from_secs(10);
 const LOOK: Duration = Duration::from_secs(2);
 
+/// The program the other side runs. Always named: with none, a login shell would
+/// read the lines as commands, and a session's title could hold one.
+const RECEIVER: &str = "temino-display";
+
 /// Where to send, as set.
 #[derive(Clone, PartialEq, Debug)]
 struct Target {
@@ -94,7 +98,7 @@ fn ssh(target: &Target) -> Command {
         ssh.args(["-F", "/dev/null", "-i", key, "-o", "IdentitiesOnly=yes", "-o", "IdentityAgent=none"]);
     }
     // `--`: a host is never taken for an option.
-    ssh.args(["--", &target.host]);
+    ssh.args(["--", &target.host, RECEIVER]);
     ssh
 }
 
@@ -161,7 +165,7 @@ mod tests {
             ssh(target).get_args().map(|arg| arg.to_string_lossy().into_owned()).collect()
         };
         let plain = words(&Target { host: "-oProxyCommand=x".into(), key: None });
-        assert_eq!(plain[plain.len() - 2..], ["--", "-oProxyCommand=x"]);
+        assert_eq!(plain[plain.len() - 3..], ["--", "-oProxyCommand=x", RECEIVER]);
         assert!(!plain.contains(&"-i".to_owned()));
         let keyed = words(&Target { host: "me@wall".into(), key: Some("/k".into()) });
         assert!(keyed.windows(2).any(|w| w == ["-i", "/k"]) && keyed.contains(&"IdentityAgent=none".to_owned()));

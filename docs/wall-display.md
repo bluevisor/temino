@@ -5,10 +5,12 @@ the state of this Mac's Claude Code sessions to another machine over ssh, for a
 screen on the wall. macOS only, off unless set, and only while Temino runs.
 `temino display off` stops it.
 
-On the other side, ssh gets one line of JSON whenever something changes, and at
-least every 3 seconds, on the stdin of the login shell or of the key's forced
-command (`command="…"` in `authorized_keys`), which keeps the newest. See a line
-with `temino display-feed --once`; `display-feed --send` sends without a window.
+On the other side, ssh runs a program called `temino-display`, which you provide:
+it gets one line of JSON on stdin whenever something changes, and at least every
+3 seconds, and keeps the newest. Treat a line as data, never as shell text. Best
+is a key that can do only that (`command="…"` and `restrict` in
+`authorized_keys`). See a line with `temino display-feed --once`;
+`display-feed --send` sends without a window.
 
 | Setting | |
 |---|---|
