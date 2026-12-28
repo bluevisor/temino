@@ -50,6 +50,9 @@ Download the latest from [Releases](https://github.com/bluevisor/temino/releases
 - **Desktop notifications.** When an agent starts waiting on you or
   finishes, or a program asks (OSC 9, 777 or 99), in a tab you can't see,
   the desktop says so. Settings ▸ Tabs turns them off.
+- **Red when it costs.** The bar over a coding agent's pane is red while the
+  agent pays per use with an API key instead of from a plan (Claude Code,
+  Codex and Gemini CLI).
 - **Any monospaced font.** Settings ▸ Text ▸ Font steps through the ones
   installed; JetBrains Mono is built in.
 - **Tabs and splits.** Each tab holds a tree of panes split side by side or

@@ -1,4 +1,5 @@
 use super::*;
+use crate::agent::billing::{self, Billing};
 use crate::Locked;
 
 impl Recap {
@@ -46,12 +47,21 @@ impl Pane {
             busy,
         };
         let session = &mut self.session;
-        let state = self.track.read(seen, now, || screen_tail(session).as_deref().and_then(agent::screen_state));
+        // Claude Code's banner scrolls out of the screen's tail: it's looked
+        // for at the top of its output, until it's there.
+        let mut banner = self.track.banner;
+        let state = self.track.read(seen, now, || {
+            if banner.is_none() {
+                banner = screen_head(session).as_deref().and_then(billing::claude_banner);
+            }
+            screen_tail(session).as_deref().and_then(agent::screen_state)
+        });
+        self.track.banner = banner.filter(|_| state.is_some());
         if state.is_none() {
             self.view.header_open = false;
             self.watcher = None;
         } else if let Some(group) = self.session.foreground_group() {
-            self.watcher.get_or_insert_with(agent::Watcher::new).set_group(group);
+            self.watcher.get_or_insert_with(agent::Watcher::new).follow(group, self.track.program);
         }
         state
     }
@@ -94,7 +104,10 @@ impl Pane {
         let state = self.agent_now?;
         let report = self.watcher.as_ref().and_then(agent::Watcher::report).unwrap_or_default();
         let started = self.session.active().map_or(now, |block| block.started);
+        let signed_in = self.watcher.as_ref().and_then(agent::Watcher::signed_in);
+        let billing = billing::settle(report.paid, self.track.banner).or(signed_in);
         Some(AgentInfo {
+            billed: billing == Some(Billing::Api),
             program: self.track.program,
             state,
             prompt: report.prompt.or_else(|| self.track.typed_prompt.clone()),
@@ -456,6 +469,13 @@ impl Pane {
         };
         format!(r#"{{"mode":"blocks","columns":{columns},"blocks":[{}],"editor":{editor}}}"#, blocks.join(","))
     }
+}
+
+/// The first few lines the running program printed.
+fn screen_head(session: &mut Session) -> Option<String> {
+    let block = session.active_mut()?;
+    let last = block.output_lines().min(AGENT_SCAN_LINES).checked_sub(1)?;
+    Some(block.text_between((0, 0), (last, usize::MAX)))
 }
 
 /// The last few lines the running program left on screen.

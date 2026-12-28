@@ -52,6 +52,8 @@ pub(super) struct AgentTrack {
     /// only named by its resting `✳` title, which its spinner replaces
     /// while it works.
     pub program: Option<&'static str>,
+    /// How Claude Code said it pays, in the banner it starts with.
+    pub banner: Option<agent::billing::Billing>,
     /// The bottom of its screen as last read, and when.
     screen: Option<(Instant, Option<AgentState>)>,
     /// It finished a turn you haven't seen.
@@ -95,6 +97,7 @@ impl AgentTrack {
         let block = running.filter(|_| is_agent).map(|run| run.block);
         if block != self.block {
             self.program = None;
+            self.banner = None;
         }
         self.block = block;
         if !is_agent {
