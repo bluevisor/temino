@@ -17,32 +17,36 @@ env:
 # (refuse-forks.sh beside it, before every job), whatever the PR does to this file. The `if` only skips it earlier.
 jobs:
   rust:
-    name: Rust (Linux)
+    name: Rust (${{ matrix.name }})
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - { name: Linux, label: linux-x64 }
+          - { name: ARM Linux, label: orin }
     if: github.event_name == 'push' || github.event.pull_request.head.repo.full_name == github.repository
-    # An Ubuntu VM on the Mac Pro; zsh, fish and Mesa's Vulkan driver are installed there.
-    runs-on: [self-hosted, linux-x64]
+    # An Ubuntu VM on the Mac Pro, and the Jetson Orin. zsh, fish and a Vulkan driver are installed there.
+    runs-on: [self-hosted, "${{ matrix.label }}"]
     steps:
       - uses: actions/checkout@v4
       # Pinned: a new Rust release brings new lints, which with -D warnings
       # would fail every open PR at once. Bump on purpose.
-      - uses: dtolnay/rust-toolchain@master
-        with:
-          toolchain: 1.99.1
-          components: rustfmt, clippy
+      - name: Toolchain
+        run: rustup toolchain install 1.99.1 --profile minimal --component rustfmt,clippy --no-self-update
       - name: Format
-        run: cargo fmt --check
+        run: cargo +1.99.1 fmt --check
       - name: Lint
-        run: cargo clippy --locked --all-targets
+        run: cargo +1.99.1 clippy --locked --all-targets
       - name: Test
-        run: cargo test --locked
+        run: cargo +1.99.1 test --locked
       - uses: actions/setup-node@v4
         with:
           node-version: 22
       - name: Noise interop with the web client
-        run: cargo test --locked -- --ignored interop_with_the_web_client
+        run: cargo +1.99.1 test --locked -- --ignored interop_with_the_web_client
       # Renders frames on the GPU and reads them back (here with Mesa's lavapipe).
       - name: Render self-test
-        run: cargo run --locked -- --selftest "$RUNNER_TEMP/selftest.ppm"
+        run: cargo +1.99.1 run --locked -- --selftest "$RUNNER_TEMP/selftest.ppm"
 
   # Haiku isn't built above, so code that compiles on macOS and Linux could
   # still break it (a desktop-only platform function, `libc::` in shared
