@@ -21,7 +21,9 @@ pub use editor::ThemeEdit;
 pub use lists::List;
 pub use preview::Preview;
 pub use sections::Section;
-pub use wall::{Found, Wall};
+#[cfg(any(test, target_os = "macos"))]
+pub use wall::Found;
+pub use wall::Wall;
 
 /// The page's column, at most this wide, centered in the tab.
 const COLUMN: f32 = 640.0;
