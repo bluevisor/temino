@@ -25,9 +25,10 @@ const LOAD_EVERY: Duration = Duration::from_secs(20);
 /// Older than this it says nothing about now.
 const LOAD_GOOD: Duration = Duration::from_secs(90);
 
-/// Linux answers in percent and KB; a Mac with its idle share and page counts. No
+/// Linux answers in percent and KB; a Mac with its idle share and page counts. Then
+/// a line per disk of 10 GB or more: KB used, and that plus what is free. No
 /// single quotes: it travels inside them.
-const PROBE: &str = r#"if [ -r /proc/stat ]; then t() { read -r _ a b c d e f g h _ < /proc/stat; echo $((a+b+c+d+e+f+g+h)) $((d+e)); }; set -- $(t); sleep 2; set -- $* $(t); echo cpu $(( 100 - 100 * ($4 - $2) / ($3 - $1) )); while read -r k v _; do case $k in MemTotal:) m=$v;; MemAvailable:) echo ram $((m - v)) $m;; esac; done < /proc/meminfo; else top -l 2 -n 0 -s 2 | sed -n "s/^CPU usage.* \([0-9]*\)[.0-9]*% idle.*/idle \1/p" | tail -1; sysctl hw.memsize hw.pagesize; vm_stat; fi"#;
+const PROBE: &str = r#"if [ -r /proc/stat ]; then t() { read -r _ a b c d e f g h _ < /proc/stat; echo $((a+b+c+d+e+f+g+h)) $((d+e)); }; set -- $(t); sleep 2; set -- $* $(t); echo cpu $(( 100 - 100 * ($4 - $2) / ($3 - $1) )); while read -r k v _; do case $k in MemTotal:) m=$v;; MemAvailable:) echo ram $((m - v)) $m;; esac; done < /proc/meminfo; else top -l 2 -n 0 -s 2 | sed -n "s/^CPU usage.* \([0-9]*\)[.0-9]*% idle.*/idle \1/p" | tail -1; sysctl hw.memsize hw.pagesize; vm_stat; fi; if [ -d /System/Volumes/Data ]; then df -Pk /System/Volumes/Data; else df -Pk; fi | while read -r f s u a p at; do case $f in /dev/loop*) ;; /dev/*) [ $s -gt 10000000 ] && echo disk $u $((u + a));; esac; done; true"#;
 
 /// Name on the display and runner name prefix.
 type Boxes = Vec<(String, String)>;
@@ -44,6 +45,8 @@ struct Usage {
     cpu: u64,
     used: f64,
     total: f64,
+    /// Percent of the fullest disk, the one that stops a build.
+    disk: Option<u64>,
 }
 
 #[derive(Debug, PartialEq)]
@@ -110,6 +113,7 @@ impl Ci {
                 b["cpu"] = json!(l.cpu);
                 b["ram_used"] = json!(l.used);
                 b["ram_total"] = json!(l.total);
+                b["disk"] = json!(l.disk);
             }
         }
         v
@@ -148,7 +152,14 @@ fn usage(out: &str) -> Option<Usage> {
         }
     };
     let gb = |b: u64| (b as f64 / (1u64 << 30) as f64 * 10.0).round() / 10.0;
-    (total > 0).then(|| Usage { cpu: cpu.min(100), used: gb(used), total: gb(total) })
+    let disks = out.lines().filter_map(|l| {
+        let (used, all) = l.strip_prefix("disk ")?.split_once(' ')?;
+        let (used, all): (u64, u64) = (used.parse().ok()?, all.trim().parse().ok()?);
+        // Rounded up, as df does.
+        (all > 0).then(|| (used * 100).div_ceil(all))
+    });
+    let disk = disks.max();
+    (total > 0).then(|| Usage { cpu: cpu.min(100), used: gb(used), total: gb(total), disk })
 }
 
 /// ssh with only that key, and nothing that could ask a person.
@@ -320,11 +331,11 @@ mod tests {
 
     #[test]
     fn usage_from_linux_and_from_a_mac() {
-        let got = usage("cpu 37\nram 4194304 16777216\n").unwrap();
-        assert_eq!(got, Usage { cpu: 37, used: 4.0, total: 16.0 });
+        let got = usage("cpu 37\nram 4194304 16777216\ndisk 60 100\ndisk 98 100\ndisk 0 0\n").unwrap();
+        assert_eq!(got, Usage { cpu: 37, used: 4.0, total: 16.0, disk: Some(98) });
         let mac = "idle 90\nhw.memsize: 8589934592\nhw.pagesize: 4096\nPages wired down:   262144.\n\
             Pages purgeable:  10.\nAnonymous pages: 524298.\nPages occupied by compressor:  262144.\n";
-        assert_eq!(usage(mac).unwrap(), Usage { cpu: 10, used: 4.0, total: 8.0 });
+        assert_eq!(usage(mac).unwrap(), Usage { cpu: 10, used: 4.0, total: 8.0, disk: None });
         assert_eq!(usage(""), None);
         assert_eq!(usage("cpu 5\nram 1 0\n"), None);
         assert!(!PROBE.contains('\''));

@@ -100,6 +100,8 @@ impl Board {
             return json!({ "v": 1, "session": null });
         };
         let mut v = focus.json(now);
+        let open = self.cards.iter().find(|c| Some(&c.0) == self.focus.as_ref()).and_then(|c| c.1.as_ref());
+        v["session"]["ultracode"] = focus.ultracode(open.map_or(0, |o| o.started)).into();
         let (mut cards, mut agents) = (Vec::new(), Vec::new());
         let (mut running, mut total) = (0, 0);
         for (i, (path, open)) in self.cards.iter().enumerate() {

@@ -26,6 +26,8 @@ pub struct Session {
     branch: String,
     model: String,
     effort: String,
+    /// When ultracode was switched on, or 0. It ends with the process.
+    ultracode: i64,
     started: i64,
     last_event: i64,
     /// Tools running now: id, name, detail, start.
@@ -196,7 +198,7 @@ impl Session {
                 self.place(v);
                 self.turn_over = false;
                 if let Some(said) = v["message"]["content"].as_str() {
-                    self.switched(said);
+                    self.switched(said, time::parse(s("timestamp")).unwrap_or(0));
                 }
                 let mut results = false;
                 for b in v["message"]["content"].as_array().into_iter().flatten() {
@@ -220,7 +222,7 @@ impl Session {
     }
 
     /// `/model` and `/effort` say what they did, long before the next reply does.
-    fn switched(&mut self, said: &str) {
+    fn switched(&mut self, said: &str, at: i64) {
         let Some(said) = said.trim_start().strip_prefix("<local-command-stdout>") else { return };
         let word =
             |s: &str| s.split(|c: char| !c.is_ascii_alphanumeric()).find(|w| !w.is_empty()).map(str::to_lowercase);
@@ -236,8 +238,19 @@ impl Session {
         {
             if let Some(level) = word(rest) {
                 self.effort = level;
+                // Picking a level ends ultracode.
+                self.ultracode = 0;
             }
+        } else if said.starts_with("Ultracode on") {
+            self.ultracode = at;
+        } else if said.starts_with("Ultracode off") {
+            self.ultracode = 0;
         }
+    }
+
+    /// Whether ultracode is on in a process that began at `started`.
+    pub fn ultracode(&self, started: i64) -> bool {
+        self.ultracode > started
     }
 
     fn seen(&mut self, ts: i64) {
@@ -568,6 +581,13 @@ mod tests {
         let v = s.json(0);
         assert_eq!((&v["session"]["model"], &v["session"]["version"]), (&json!("FABLE"), &json!("5.2")));
         assert_eq!(v["session"]["effort"], "xhigh");
+        assert!(!s.ultracode(0));
+        s.event(&say("Ultracode on (this session only): SECRET. Effort stays max."));
+        assert!(s.ultracode(0) && s.json(0)["session"]["effort"] == "xhigh");
+        // Resumed later, in a new process.
+        assert!(!s.ultracode(i64::MAX));
+        s.event(&say("Set effort level to max (this session only)"));
+        assert!(!s.ultracode(0));
         s.event(&say("Set model to something else entirely"));
         assert_eq!(s.json(0)["session"]["model"], "FABLE");
     }

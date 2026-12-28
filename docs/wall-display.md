@@ -20,7 +20,7 @@ is a key that can do only that (`command="…"` and `restrict` in
 | `display_ci` | a GitHub account whose self-hosted runners to show, asked every minute |
 | `display_ci_boxes` | `NAME=prefix,…`: the machines, by how their runners' names start |
 | `display_ci_vm` | `NAME=key file,user@host,port`: a machine that is on when that port is open |
-| `display_ci_load` | `NAME=key file,user@host,command;…`: how to ask those machines for their CPU and memory |
+| `display_ci_load` | `NAME=key file,user@host,command;…`: how to ask those machines for their CPU, memory and disk |
 
 **Sent:** session titles, project names, tool names, short descriptions, file
 names, model and effort, token counts, an estimated API cost, plan limits, a

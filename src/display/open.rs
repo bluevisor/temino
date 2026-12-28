@@ -17,6 +17,7 @@ pub struct Open {
     pub since: i64,
     pub prompted: i64,
     pub pid: i64,
+    pub started: i64,
 }
 
 impl Open {
@@ -30,6 +31,7 @@ impl Open {
             since: v["statusUpdatedAt"].as_i64().unwrap_or(0),
             prompted: v["promptedAt"].as_i64().unwrap_or(0),
             pid: v["pid"].as_i64().unwrap_or(0),
+            started: v["startedAt"].as_i64().unwrap_or(0),
         })
     }
 
