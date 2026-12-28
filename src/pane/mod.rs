@@ -212,6 +212,10 @@ pub struct Pane {
     track: track::AgentTrack,
     /// The agent's state this frame, read once by the window.
     pub agent_now: Option<AgentState>,
+    /// The name you gave it: it stays until you change or clear it.
+    pub name: Option<String>,
+    /// What the model last said it's doing, in a few words.
+    pub topic: Option<String>,
     /// Since when the agent has been waiting on you or done unseen, and which.
     pub needs_since: Option<(AgentState, Instant)>,
     /// The listed program running here this frame, and since when.
@@ -384,6 +388,8 @@ impl Pane {
             program_now: None,
             server: None,
             agent_now: None,
+            name: None,
+            topic: None,
             needs_since: None,
             git_changes: None,
             git_asked: None,
@@ -531,14 +537,23 @@ impl Pane {
         next
     }
 
-    /// A short summary: the folder, then what's running and the last few
-    /// distinct commands, newest first. Just the path in a fresh pane.
+    /// Its name if you gave it one, else what the model says it's doing;
+    /// else the folder, then what's running and the last few distinct
+    /// commands, newest first. Just the path in a fresh pane.
     pub fn title(&self) -> String {
+        if let Some(label) = self.label() {
+            return label.to_owned();
+        }
         let recent = self.recent_commands();
         if recent.is_empty() {
             return self.folder();
         }
         format!("{} · {}", self.folder(), recent.join(", "))
+    }
+
+    /// The name you gave it, or what the model says it's doing.
+    pub fn label(&self) -> Option<&str> {
+        self.name.as_deref().or(self.topic.as_deref())
     }
 
     /// The name of the folder it's in.

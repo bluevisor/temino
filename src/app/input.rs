@@ -435,6 +435,15 @@ impl App {
                 return;
             }
             if self.tab_area().contains(x, y) {
+                if on_rename {
+                    return;
+                }
+                // Twice on a pane's row renames it, as on a tab's.
+                let row = self.lists_panes() && matches!(self.tabs[tab].root, Node::Split { .. });
+                if clicks == 2 && row {
+                    self.start_pane_rename(tab, id);
+                    return;
+                }
                 self.pointer = Pointer::Tab { tab: tab_id, x, y, dragging: false };
             }
             return;

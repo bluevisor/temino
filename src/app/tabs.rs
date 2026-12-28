@@ -1,22 +1,4 @@
 use super::*;
-use crate::Locked;
-
-/// A tab's AI title and summary: asked once what its panes do has held
-/// still this long, and at most this often.
-const TITLE_SETTLE: Duration = Duration::from_secs(3);
-const TITLE_EVERY: Duration = Duration::from_secs(20);
-const TITLE_SYSTEM: &str = "You see what is going on in the panes of one terminal tab: their folders, \
-the coding agents and what they were asked, the commands run and the end of their output. Answer with \
-exactly two lines. Line 1: a title for the tab in 2 to 5 words, the way a person would label it \
-(for example: Temino tab colors, API deploy logs, Haiku VM build). Line 2: at most 18 words: the \
-project being worked on, then a colon, then what is being done in this tab and where it stands, naming \
-no person (for example: Temino: fixing the login redirect bug; tests passing, PR not opened yet). The \
-project is the repository or project folder's name, written the way a person would say it; leave it and \
-the colon out only when the work belongs to no project, as in a home folder. Plain text, no labels, no \
-quotes.";
-/// How much of each pane's history a tab's summary is written from, in
-/// all.
-const TITLE_CHARS: usize = 8000;
 
 /// What a tab is waiting on you for, set by hand so a glance at the list
 /// says what to do with it.
@@ -271,66 +253,6 @@ impl App {
         }
         self.switch_tab(at);
     }
-    pub(super) fn start_rename(&mut self, index: usize) {
-        let Some(tab) = self.tabs.get(index) else { return };
-        let name = tab.name.clone().unwrap_or_else(|| self.tab_title(index));
-        let rename = Rename { tab: tab.id, name, selected: true };
-        self.open_modal(Modal::Rename(rename));
-    }
-    /// Ends renaming, keeping the name typed; an empty name goes back to the
-    /// pane's title.
-    pub(super) fn finish_rename(&mut self) {
-        let Modal::Rename(_) = self.modal else { return };
-        let Modal::Rename(rename) = std::mem::replace(&mut self.modal, Modal::None) else { return };
-        if let Some(index) = self.tabs.index_of(rename.tab) {
-            let tab = &self.tabs[index];
-            let name = rename.name.trim().to_owned();
-            // Left as it was, the title keeps following the panes.
-            let typed = !name.is_empty() && tab.name.as_deref() != Some(&name);
-            if typed || name.is_empty() {
-                let auto = self.auto_title(index);
-                let tab = &mut self.tabs[index];
-                tab.name = (typed && name != auto).then_some(name);
-            }
-        }
-        self.save_tabs();
-    }
-    /// A key while renaming a tab; false lets it through.
-    pub(super) fn rename_key(&mut self, key: &KeyEvent) -> bool {
-        let Some(rename) = self.renaming_mut() else { return false };
-        if key.cmd() {
-            if key.base_char() == Some('a') {
-                rename.selected = true;
-                return true;
-            }
-            self.finish_rename();
-            return false;
-        }
-        match key.named {
-            Some(Named::Enter) => self.finish_rename(),
-            Some(Named::Escape) => self.modal = Modal::None,
-            Some(Named::Backspace | Named::Delete) if rename.selected => rename.name.clear(),
-            Some(Named::Backspace) => {
-                crate::editor::pop_grapheme(&mut rename.name);
-            }
-            Some(_) => {}
-            None if !key.ctrl() => {
-                let typed: String = String::from_utf8_lossy(&key.bytes).chars().filter(|c| !c.is_control()).collect();
-                if typed.is_empty() {
-                    return true;
-                }
-                if rename.selected {
-                    rename.name.clear();
-                }
-                rename.name.push_str(&typed);
-            }
-            None => {}
-        }
-        if let Some(rename) = self.renaming_mut() {
-            rename.selected = false;
-        }
-        true
-    }
     pub(super) fn open_tab_menu(&mut self, tab: usize, x: f32, y: f32) {
         self.finish_rename();
         let Some(id) = self.tabs.get(tab).map(|tab| tab.id) else { return };
@@ -344,6 +266,9 @@ impl App {
         let on_tab = matches!(
             action,
             MenuAction::Rename
+                | MenuAction::RenamePane
+                | MenuAction::AutoName
+                | MenuAction::AutoPaneName
                 | MenuAction::Color(_)
                 | MenuAction::Mark(_)
                 | MenuAction::Close
@@ -356,6 +281,9 @@ impl App {
         let index = index.unwrap_or(self.tabs.active());
         match action {
             MenuAction::Rename => self.start_rename(index),
+            MenuAction::RenamePane => self.start_pane_rename(index, self.tabs[index].focus),
+            MenuAction::AutoName => self.set_name(tab, None, None),
+            MenuAction::AutoPaneName => self.set_name(tab, Some(self.tabs[index].focus), None),
             MenuAction::Color(color) => {
                 if let Some(tab) = self.tabs.get_mut(index) {
                     tab.color = color;
@@ -401,156 +329,6 @@ impl App {
                     _ => pane.clear(),
                 }
             }
-        }
-    }
-    /// A tab's name, or its focused pane's title.
-    pub(super) fn tab_title(&self, index: usize) -> String {
-        let tab = &self.tabs[index];
-        if tab.focus == SETTINGS {
-            return "Settings".to_owned();
-        }
-        tab.name
-            .clone()
-            .or_else(|| self.viewers.iter().find(|v| v.id == tab.focus).map(|v| v.title.clone()))
-            .or_else(|| self.titles.get(&tab.id).and_then(|title| title.title.clone()))
-            .unwrap_or_else(|| self.auto_title(index))
-    }
-    /// What the model titles tab `index` from: each terminal pane's folder
-    /// and branch, its agent's task, and what it has been running.
-    pub(super) fn title_context(&self, index: usize, now: Instant) -> String {
-        let mut leaves = Vec::new();
-        self.tabs[index].root.leaves(&mut leaves);
-        let mut parts = Vec::new();
-        for pane in leaves.iter().filter_map(|id| self.panes.iter().find(|p| p.id == *id)) {
-            let mut part = format!("Pane in {}", ui::short_path(&pane.session.cwd));
-            if let Some(branch) = &pane.session.branch {
-                part += &format!(" (git branch {branch})");
-            }
-            if let Some(info) = pane.agent_info(now) {
-                let name = info.program.map_or("A coding agent", |p| agent::agent_brand(p).0);
-                match &info.prompt {
-                    Some(prompt) => part += &format!(". {name} was asked: {}", agent::one_line(prompt)),
-                    None => part += &format!(". {name} runs here"),
-                }
-            } else {
-                let recent = pane.recent_commands();
-                if !recent.is_empty() {
-                    part += &format!(". Recent commands: {}", recent.join(", "));
-                }
-            }
-            parts.push(part);
-        }
-        parts.join("\n")
-    }
-    /// What the model writes a tab's title and summary from: the summary
-    /// before, the tab's folder, then each pane's folder, agent and prompt, and its last few
-    /// commands with the end of their output.
-    pub(super) fn summary_context(&mut self, index: usize, now: Instant) -> String {
-        let mut leaves = Vec::new();
-        self.tabs[index].root.leaves(&mut leaves);
-        let mut parts = Vec::new();
-        if let Some(before) = self.titles.get(&self.tabs[index].id).and_then(|title| title.summary.as_ref()) {
-            parts.push(format!("Before, the summary was: {before}"));
-        }
-        // Said apart from the panes: a long history is cut from its start,
-        // which is where a pane says its folder.
-        let focus = self.tabs[index].focus;
-        if let Some(pane) = self.panes.iter().find(|pane| pane.id == focus) {
-            parts.push(format!("The tab's folder: {}", pane.session.cwd));
-        }
-        let panes: Vec<&mut Pane> = self.panes.iter_mut().filter(|p| leaves.contains(&p.id)).collect();
-        let each = TITLE_CHARS / panes.len().max(1);
-        for (i, pane) in panes.into_iter().enumerate() {
-            let context = pane.recap_context(now);
-            // Keep the end: it's the most recent.
-            let skip = context.chars().count().saturating_sub(each);
-            parts.push(format!("Pane {}:\n{}", i + 1, context.chars().skip(skip).collect::<String>()));
-        }
-        parts.join("\n\n")
-    }
-    /// Keeps tabs' AI titles and summaries current: takes in answers, and
-    /// asks again for a tab whose panes have settled on something new.
-    pub(super) fn refresh_titles(&mut self, now: Instant) {
-        if !crate::llm::enabled() {
-            return;
-        }
-        // A closed tab's title goes with it.
-        let Self { titles, tabs, .. } = self;
-        titles.retain(|id, _| tabs.index_of(*id).is_some());
-        let mut wake: Option<Instant> = None;
-        for index in 0..self.tabs.len() {
-            let tab = &self.tabs[index];
-            if tab.focus == SETTINGS || self.viewers.iter().any(|v| v.id == tab.focus) {
-                continue;
-            }
-            let context = self.title_context(index, now);
-            let title = self.titles.entry(tab.id).or_default();
-            if let Some(answer) = &title.answer {
-                let Some(answer) = answer.locked().clone() else {
-                    wake = Some(now + Duration::from_millis(250));
-                    continue;
-                };
-                title.answer = None;
-                if let Some((name, summary)) = answer {
-                    title.title = Some(name);
-                    title.summary = summary.or(title.summary.take());
-                    self.dirty = true;
-                }
-            }
-            // Switched to with nothing new since the title was written: it
-            // still applies.
-            let recheck = std::mem::take(&mut title.recheck);
-            if context.is_empty() || context == title.asked_for {
-                continue;
-            }
-            if context != title.seen {
-                title.seen = context.clone();
-                title.seen_at = Some(now);
-            }
-            let due = [title.seen_at.map(|at| at + TITLE_SETTLE), title.asked_at.map(|at| at + TITLE_EVERY)]
-                .into_iter()
-                .flatten()
-                .max()
-                .filter(|_| !recheck)
-                .unwrap_or(now);
-            if now < due {
-                wake = Some(wake.map_or(due, |w| w.min(due)));
-                continue;
-            }
-            title.asked_for = context;
-            title.asked_at = Some(now);
-            let answer = Arc::new(std::sync::Mutex::new(None));
-            title.answer = Some(answer.clone());
-            let prompt = self.summary_context(index, now);
-            let _ = std::thread::Builder::new().name("tab title".into()).spawn(move || {
-                let reply = crate::llm::complete(TITLE_SYSTEM, &prompt, 90).ok();
-                *answer.locked() = Some(reply.as_deref().and_then(title_and_summary));
-            });
-            wake = Some(wake.map_or(now + Duration::from_millis(250), |w| w.min(now + Duration::from_millis(250))));
-        }
-        if let Some(at) = wake {
-            self.view.animation_at = Some(self.view.animation_at.map_or(at, |a| a.min(at)));
-        }
-    }
-    /// A tab's title when it isn't named: its panes' folders, in layout
-    /// order and each once, then what the focused pane has been running.
-    pub(super) fn auto_title(&self, index: usize) -> String {
-        let tab = &self.tabs[index];
-        let mut leaves = Vec::new();
-        tab.root.leaves(&mut leaves);
-        let mut folders: Vec<String> = Vec::new();
-        for pane in leaves.iter().filter_map(|id| self.panes.iter().find(|p| p.id == *id)) {
-            let folder = pane.folder();
-            if !folders.contains(&folder) {
-                folders.push(folder);
-            }
-        }
-        let recent = self.panes.iter().find(|p| p.id == tab.focus).map(Pane::recent_commands).unwrap_or_default();
-        let folders = folders.join(" + ");
-        if recent.is_empty() {
-            folders
-        } else {
-            format!("{folders} · {}", recent.join(", "))
         }
     }
     /// The tab holding pane `id`, by index.
@@ -664,36 +442,6 @@ pub(super) fn recap_idle() -> Duration {
     Duration::from_secs_f32(minutes.max(0.0) * 60.0)
 }
 
-/// `line` without list numbering (`1.`, `2)`) or a bullet (`-`, `*`) in
-/// front; a number that's part of the text (`404 errors`) stays.
-fn strip_list_marker(line: &str) -> &str {
-    let rest = line.trim_start_matches(|c: char| c.is_ascii_digit());
-    let rest = match rest.strip_prefix(['.', ')']) {
-        Some(rest) if rest.len() < line.len() - 1 => rest,
-        _ => line,
-    };
-    rest.trim_start_matches(['-', '*', ' '])
-}
-
-/// The model's two lines: a tab's title and its summary. Labels it may
-/// add anyway ("Title:", "2.") come off; a title too long isn't one.
-pub(super) fn title_and_summary(reply: &str) -> Option<(String, Option<String>)> {
-    let mut lines = reply.lines().map(str::trim).filter(|line| !line.is_empty()).map(|line| {
-        let line = strip_list_marker(line);
-        let line = ["Title:", "Summary:", "Line 1:", "Line 2:"]
-            .iter()
-            .find_map(|label| line.strip_prefix(label))
-            .unwrap_or(line);
-        line.trim().trim_matches(['"', '*', ' '])
-    });
-    let title = lines.next()?.trim_end_matches('.').to_owned();
-    if title.is_empty() || title.chars().count() > 60 {
-        return None;
-    }
-    let summary = lines.next().filter(|s| !s.is_empty() && s.chars().count() <= 200).map(str::to_owned);
-    Some((title, summary))
-}
-
 #[cfg(test)]
 mod tests {
     #[test]
@@ -749,41 +497,6 @@ mod tests {
     }
 
     #[test]
-    fn the_models_title_loses_its_trimmings() {
-        let title = |reply: &str| title_and_summary(reply).map(|(title, _)| title);
-        assert_eq!(title("**Deploy logs.**").as_deref(), Some("Deploy logs"));
-        assert_eq!(title("- \"Release notes\"").as_deref(), Some("Release notes"));
-        assert_eq!(title("Line 1: Fixing CI\nLine 2: Retrying the flaky test").as_deref(), Some("Fixing CI"));
-        assert_eq!(title("1) Haiku build").as_deref(), Some("Haiku build"));
-        // A title of 60 characters is fine; 61 isn't a title.
-        assert_eq!(title(&"x".repeat(60)).map(|t| t.len()), Some(60));
-        assert_eq!(title(&"x".repeat(61)), None);
-        // Characters, not bytes: 60 CJK characters still count as 60.
-        assert_eq!(title(&"终".repeat(60)).map(|t| t.chars().count()), Some(60));
-        // A title that's only trimmings isn't one.
-        assert_eq!(title("Title:"), None);
-        assert_eq!(title("\"\"\n"), None);
-    }
-
-    #[test]
-    fn a_summary_too_long_is_dropped_but_the_title_kept() {
-        let long = "y".repeat(201);
-        assert_eq!(title_and_summary(&format!("Logs\n{long}")), Some(("Logs".to_owned(), None)));
-        let fits = "y".repeat(200);
-        assert_eq!(title_and_summary(&format!("Logs\n{fits}")), Some(("Logs".to_owned(), Some(fits))));
-        // Blank lines between them don't matter; a third line is ignored.
-        let reply = "\n\nLogs\n\n\nTailing prod\nextra words";
-        assert_eq!(title_and_summary(reply), Some(("Logs".to_owned(), Some("Tailing prod".to_owned()))));
-    }
-
-    #[test]
-    fn titles_that_start_with_a_number_keep_it() {
-        let (title, summary) = title_and_summary("404 errors in the API\n3 tests still failing").unwrap();
-        assert_eq!(title, "404 errors in the API");
-        assert_eq!(summary.as_deref(), Some("3 tests still failing"));
-    }
-
-    #[test]
     fn the_recap_waits_as_long_as_the_environment_says() {
         // Only this test sets TEMINO_RECAP_MINUTES, and while it's set the
         // settings file is never read.
@@ -799,20 +512,5 @@ mod tests {
         assert_eq!(idle("soon"), Duration::from_secs(600));
         assert_eq!(idle(""), Duration::from_secs(600));
         std::env::remove_var("TEMINO_RECAP_MINUTES");
-    }
-
-    #[test]
-    fn reads_the_title_and_summary_lines() {
-        let (title, summary) = title_and_summary("Temino tab colors\nTuning the tab palette; PR open.\n").unwrap();
-        assert_eq!(title, "Temino tab colors");
-        assert_eq!(summary.as_deref(), Some("Tuning the tab palette; PR open."));
-        // Labels and numbering the model adds anyway come off.
-        let (title, summary) = title_and_summary("1. Title: \"API logs\"\n\n2. Summary: Tailing the deploy").unwrap();
-        assert_eq!(title, "API logs");
-        assert_eq!(summary.as_deref(), Some("Tailing the deploy"));
-        // One line is a title alone; nothing, or a paragraph, isn't one.
-        assert_eq!(title_and_summary("Haiku VM build"), Some(("Haiku VM build".to_owned(), None)));
-        assert_eq!(title_and_summary("  \n"), None);
-        assert_eq!(title_and_summary(&"word ".repeat(20)), None);
     }
 }

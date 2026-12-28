@@ -91,6 +91,12 @@ impl Window {
         self.ui(UiEvent::MouseDown { at, buttons, clicks: 1, mods: 0 });
     }
 
+    fn double_click(&mut self, spot: (f32, f32)) {
+        self.press(spot, buttons::PRIMARY);
+        let at = self.at(spot);
+        self.ui(UiEvent::MouseDown { at, buttons: buttons::PRIMARY, clicks: 2, mods: 0 });
+    }
+
     fn drag_to(&mut self, spot: (f32, f32)) {
         let at = self.at(spot);
         self.ui(UiEvent::MouseMoved { at, buttons: buttons::PRIMARY });
@@ -287,12 +293,17 @@ fn a_panes_saved_history_comes_back_to_that_pane_after_a_tab_closed_and_a_crash(
     second.close_tab(0);
     second.move_tab(0, 1);
     second.new_tab().unwrap();
+    let two = second.saved_panes()[2];
+    second.pane(two).unwrap().name = Some("pinned".to_owned());
     second.save_tabs();
     drop(second);
 
     // What comes back is each pane's own, and nothing for the new pane.
     let mut third = first_window();
     assert_eq!(third.histories(), [vec!["three"], vec![], vec!["two"]]);
+    // So does the name you gave one.
+    let names: Vec<_> = third.saved_panes().into_iter().map(|id| third.pane(id).unwrap().name.clone()).collect();
+    assert_eq!(names, [None, None, Some("pinned".to_owned())]);
     third.shut_down();
     drop(third);
 
@@ -620,4 +631,89 @@ fn a_command_queued_on_a_new_pane_runs_at_the_prompt_and_reports_how_it_ended() 
     assert_eq!(window.pane(PaneId(1)).unwrap().take_queued_exit(), None);
     let pane = window.pane(PaneId(1)).unwrap();
     assert!(pane.session.blocks.iter().any(|block| block.command == "echo queued; (exit 3)"));
+}
+
+#[test]
+fn a_title_left_as_it_was_is_not_pinned_and_a_typed_one_is() {
+    let mut window = window(1);
+    let id = window.tabs[0].id;
+    window.titles.entry(id).or_default().title = Some("Relay tests".to_owned());
+    // Double-clicked, looked at, left: it goes on following the panes.
+    window.start_rename(0);
+    window.key(Named::Enter);
+    assert_eq!(window.names(), [None]);
+    window.titles.entry(id).or_default().title = Some("Relay deploy".to_owned());
+    assert_eq!(window.tab_title(0), "Relay deploy");
+    // Typed: no title the model writes changes it.
+    window.start_rename(0);
+    window.keys("mine");
+    window.key(Named::Enter);
+    window.titles.entry(id).or_default().title = Some("Something else".to_owned());
+    assert_eq!(window.tab_title(0), "mine");
+}
+
+#[test]
+fn a_split_tabs_pane_is_renamed_on_its_row_and_keeps_its_name() {
+    let mut window = window(2);
+    window.split(Axis::Row, false);
+    window.pane(PaneId(2)).unwrap().topic = Some("running tests".to_owned());
+    window.render();
+    let title = |window: &mut Window| window.pane(PaneId(2)).unwrap().row_title();
+    assert_eq!(title(&mut window), "running tests");
+    let (row, ..) = *window
+        .view
+        .hits
+        .pane_hits
+        .iter()
+        .find(|(row, _, id)| *id == PaneId(2) && window.tab_area().contains(row.x + 1.0, row.y + 1.0))
+        .expect("the pane's row");
+    let at = (row.x + row.w / 2.0, row.y + row.h / 2.0);
+    window.double_click(at);
+    assert!(window.is_renaming());
+    window.render();
+    assert!(window.view.hits.rename_field.w > 0.0);
+    window.keys("server");
+    window.key(Named::Enter);
+    // The pane's, not the tab's; and the model's next label doesn't show.
+    assert_eq!(window.names(), [None, None]);
+    window.pane(PaneId(2)).unwrap().topic = Some("idle".to_owned());
+    assert_eq!(title(&mut window), "server");
+    // Cleared, it follows the work again.
+    window.start_pane_rename(1, PaneId(2));
+    window.key(Named::Backspace);
+    window.key(Named::Enter);
+    assert_eq!(title(&mut window), "idle");
+}
+
+#[test]
+fn a_name_you_gave_goes_back_to_automatic_from_the_tabs_menu() {
+    let mut window = window(2);
+    window.split(Axis::Row, false);
+    let index = window.tabs.active();
+    let (id, focus) = (window.tabs[index].id, window.tabs[index].focus);
+    window.titles.entry(id).or_default().title = Some("Relay tests".to_owned());
+    window.pane(focus).unwrap().topic = Some("running tests".to_owned());
+    // Opens the tab's menu and clicks `action`; false when it isn't there.
+    let click = |window: &mut Window, action: fn(&MenuAction) -> bool| {
+        window.open_tab_menu(index, 20.0, 60.0);
+        window.render();
+        let hit = window.view.hits.menu_hits.iter().find(|(_, a)| action(a)).map(|(row, _)| *row);
+        let Some(row) = hit else { return false };
+        window.press((row.x + row.w / 2.0, row.y + row.h / 2.0), buttons::PRIMARY);
+        true
+    };
+    let auto: fn(&MenuAction) -> bool = |a| matches!(a, MenuAction::AutoName);
+    let auto_pane: fn(&MenuAction) -> bool = |a| matches!(a, MenuAction::AutoPaneName);
+    // Nothing named: nothing to go back from.
+    assert!(!click(&mut window, auto));
+    assert!(!click(&mut window, auto_pane));
+    window.set_name(id, None, Some("mine".to_owned()));
+    window.set_name(id, Some(focus), Some("server".to_owned()));
+    assert_eq!(window.tab_title(index), "mine");
+    // The tab's alone, then the pane's.
+    assert!(click(&mut window, auto));
+    assert_eq!(window.tab_title(index), "Relay tests");
+    assert_eq!(window.pane(focus).unwrap().row_title(), "server");
+    assert!(click(&mut window, auto_pane));
+    assert_eq!(window.pane(focus).unwrap().row_title(), "running tests");
 }

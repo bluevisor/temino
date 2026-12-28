@@ -231,21 +231,65 @@ impl Pane {
         let skip = context.chars().count().saturating_sub(RECAP_CHARS);
         context.chars().skip(skip).collect()
     }
-    /// The pane's name on its row in a split tab's group: an agent's topic
-    /// (its title without the state mark), a running program's own title,
-    /// or the folder and its recent commands.
+    /// The pane's name on its row in a split tab's group: the one you gave
+    /// it or the model's; else an agent's topic, a running program's own
+    /// title, or the folder and its recent commands.
     pub fn row_title(&self) -> String {
         let title = agent::one_line(&self.track.title);
-        if self.session.active().is_some() && !title.is_empty() {
-            if agent::title_state(&title).is_some() {
-                let topic = title.chars().skip(1).collect::<String>().trim().to_owned();
-                if !topic.is_empty() {
-                    return topic;
-                }
-            }
-            return title;
+        if self.label().is_none() && self.session.active().is_some() && !title.is_empty() {
+            return self.agent_topic().unwrap_or(title);
         }
         self.title()
+    }
+    /// What the agent here titles its work: its title without the state
+    /// mark in front.
+    pub fn agent_topic(&self) -> Option<String> {
+        let title = agent::one_line(&self.track.title);
+        agent::title_state(&title)?;
+        self.session.active()?;
+        let topic = title.chars().skip(1).collect::<String>().trim().to_owned();
+        (!topic.is_empty()).then_some(topic)
+    }
+    /// What the pane is doing at this moment, for the model to label it
+    /// by: an agent's state, work and prompt; the command running; or, at
+    /// the prompt, the last command and how it ended. It changes when what
+    /// it's doing does, not with every line printed.
+    pub fn doing(&self, now: Instant) -> String {
+        if let Some(info) = self.agent_info(now) {
+            let name = info.program.map_or("A coding agent", |program| agent::agent_brand(program).0);
+            let mut text = match info.state {
+                AgentState::Running => format!("{name} is working"),
+                AgentState::Waiting => format!("{name} waits for the user's answer"),
+                AgentState::Done | AgentState::Idle if info.prompt.is_some() => format!("{name} finished its turn"),
+                AgentState::Done | AgentState::Idle => format!("{name} was opened and not asked anything yet"),
+            };
+            if let Some(topic) = self.agent_topic() {
+                text += &format!("; its session is about: {topic}");
+            }
+            if let Some(prompt) = &info.prompt {
+                text += &format!("; last asked: {}", agent::one_line(prompt));
+            }
+            if !info.subagent_tasks.is_empty() {
+                text += &format!("; its subagents: {}", info.subagent_tasks.join(", "));
+            }
+            return text;
+        }
+        if let Some(block) = self.session.active() {
+            return format!("running: {}", agent::one_line(&block.command));
+        }
+        match self.session.last_finished() {
+            Some(block) => {
+                let how = if block.failed() { "failed" } else { "finished" };
+                format!("nothing running; last command, {how}: {}", agent::one_line(&block.command))
+            }
+            None => String::new(),
+        }
+    }
+    /// When what's running here last printed, while it's at work: an agent
+    /// at rest repaints too, and that's no progress.
+    pub fn progress_at(&self) -> Option<Instant> {
+        self.session.active()?;
+        self.session.output_at.filter(|_| self.agent_now.is_none_or(|state| state == AgentState::Running))
     }
     /// One line on what the pane is doing: the running command, or the
     /// folder at rest; and whether something runs.

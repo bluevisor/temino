@@ -53,6 +53,7 @@ mod tabs;
 mod tests;
 mod theme_edit;
 mod timers;
+mod titles;
 mod zen;
 use chrome::*;
 use layout::*;
@@ -63,6 +64,7 @@ use pane_drag::HeaderDrag;
 use prefs::*;
 pub use start::*;
 use tabs::*;
+use titles::*;
 
 /// The terminal font size at zoom 1, which every UI size is designed at.
 const BASE_FONT_SIZE: f32 = 14.0;
@@ -157,30 +159,6 @@ struct Divider {
     path: Vec<bool>,
 }
 
-/// A tab title request's reply: none yet, then the title and summary (or
-/// nothing usable).
-type TitleAnswer = Arc<std::sync::Mutex<Option<Option<(String, Option<String>)>>>>;
-
-/// A tab's title (used while it has no name) and one-line summary,
-/// written by the model from what its panes are doing. Asked again once
-/// what they're doing has changed and settled, and not more often than
-/// TITLE_EVERY; the old ones stay meanwhile.
-#[derive(Default)]
-struct AiTitle {
-    title: Option<String>,
-    summary: Option<String>,
-    /// What the last ask was written from, and its answer on the way.
-    asked_for: String,
-    asked_at: Option<Instant>,
-    answer: Option<TitleAnswer>,
-    /// What the panes are doing now, and since when.
-    seen: String,
-    seen_at: Option<Instant>,
-    /// Switched to: the title is checked against what the panes are doing
-    /// now, without the usual waits.
-    recheck: bool,
-}
-
 /// Where a tab's row was last drawn, and where it slides from after the
 /// tabs are reordered: the tab list's own, not the tab's.
 #[derive(Default)]
@@ -193,6 +171,12 @@ struct Slide {
 #[derive(Clone, Copy)]
 enum MenuAction {
     Rename,
+    /// The tab's focused pane.
+    RenamePane,
+    /// Drops the name you gave the tab, or its focused pane: back to the
+    /// one that follows the work.
+    AutoName,
+    AutoPaneName,
     Color(Option<usize>),
     Mark(Mark),
     Close,
@@ -251,9 +235,14 @@ enum UpdateAction {
     Notes,
 }
 
-/// A tab being renamed in place.
+/// A tab, or a pane on its row in a split tab's group, being renamed in
+/// place.
 struct Rename {
     tab: TabId,
+    /// The pane, when it's not the tab.
+    pane: Option<PaneId>,
+    /// What it was called when renaming began: left so, nothing is pinned.
+    was: String,
     name: String,
     /// The whole name is selected: typing replaces it.
     selected: bool,
@@ -303,6 +292,8 @@ struct TabView {
 struct PaneRow {
     id: PaneId,
     title: String,
+    /// Being renamed: the name so far, and whether it's all selected.
+    editing: Option<(String, bool)>,
     agent: Option<AgentState>,
     /// How long ago its unseen finish came in, for the green to pop.
     done_for: f32,
