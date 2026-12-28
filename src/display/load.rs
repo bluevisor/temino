@@ -15,7 +15,7 @@ extern "C" {
     fn host_statistics64(host: u32, flavor: i32, out: *mut u32, count: *mut u32) -> i32;
     fn sysctlbyname(
         name: *const std::ffi::c_char,
-        old: *mut u64,
+        old: *mut std::ffi::c_void,
         len: *mut usize,
         new: *const u8,
         new_len: usize,
@@ -37,7 +37,9 @@ pub struct Load {
     ticks: Option<[u32; 4]>,
     read: i64,
     cpu: f64,
+    /// Bytes in memory, and in the swap files because they didn't fit.
     used: u64,
+    swap: u64,
     minutes: BTreeMap<i64, Minute>,
 }
 
@@ -45,7 +47,9 @@ impl Load {
     pub fn new() -> Self {
         let (mut total, mut len) = (0u64, 8);
         // SAFETY: hw.memsize is a u64 and `len` says so.
-        let ok = unsafe { sysctlbyname(c"hw.memsize".as_ptr(), &mut total, &mut len, std::ptr::null(), 0) } == 0;
+        let ok =
+            unsafe { sysctlbyname(c"hw.memsize".as_ptr(), (&raw mut total).cast(), &mut len, std::ptr::null(), 0) }
+                == 0;
         let mut l = Load {
             // SAFETY: takes nothing; asked once, because each call adds a reference.
             host: unsafe { mach_host_self() },
@@ -54,6 +58,7 @@ impl Load {
             read: 0,
             cpu: 0.0,
             used: 0,
+            swap: 0,
             minutes: BTreeMap::new(),
         };
         let hour = std::time::Duration::from_secs(60 * 60);
@@ -78,9 +83,10 @@ impl Load {
         let (Some(ticks), Some(used)) = (cpu_ticks(self.host), ram_used(self.host)) else { return };
         let busy = self.ticks.replace(ticks).and_then(|old| busy(old, ticks));
         self.used = used;
+        self.swap = swap_used().unwrap_or(0);
         // The first look has nothing to compare with.
         if let Some(busy) = busy {
-            self.add(now, busy, used as f64 / self.total.max(1) as f64);
+            self.add(now, busy, (used + self.swap) as f64 / self.total.max(1) as f64);
         }
     }
 
@@ -98,7 +104,7 @@ impl Load {
         }
     }
 
-    /// Whole percents, oldest first; -1 for a minute nobody measured.
+    /// Memory is with swap, so it can pass 100. Whole percents, oldest first; -1 for a minute nobody measured.
     pub fn json(&self, now: i64) -> Value {
         if self.minutes.is_empty() {
             return Value::Null;
@@ -112,7 +118,7 @@ impl Load {
         let gb = |b: u64| (b as f64 / (1u64 << 30) as f64 * 10.0).round() / 10.0;
         json!({
             "cpu": (self.cpu * 100.0).round() as i64,
-            "ram_used": gb(self.used), "ram_total": gb(self.total),
+            "ram_used": gb(self.used + self.swap), "swap": gb(self.swap), "ram_total": gb(self.total),
             "cpu_hour": line(|m| m.cpu), "ram_hour": line(|m| m.ram),
         })
     }
@@ -150,6 +156,15 @@ fn ram_used(host: u32) -> Option<u64> {
     Some(pages * unsafe { vm_page_size } as u64)
 }
 
+fn swap_used() -> Option<u64> {
+    // struct xsw_usage: total, available and used bytes, then the page size and a flag.
+    let (mut swap, mut len) = ([0u64; 4], 32);
+    // SAFETY: `len` is the room in `swap`, in bytes.
+    let got =
+        unsafe { sysctlbyname(c"vm.swapusage".as_ptr(), swap.as_mut_ptr().cast(), &mut len, std::ptr::null(), 0) };
+    (got == 0 && len == 32).then_some(swap[2])
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -163,8 +178,16 @@ mod tests {
 
     #[test]
     fn an_hour_with_gaps() {
-        let mut l =
-            Load { host: 0, total: 1 << 36, ticks: None, read: 0, cpu: 0.0, used: 1 << 35, minutes: BTreeMap::new() };
+        let mut l = Load {
+            host: 0,
+            total: 1 << 36,
+            ticks: None,
+            read: 0,
+            cpu: 0.0,
+            used: 1 << 35,
+            swap: 1 << 33,
+            minutes: BTreeMap::new(),
+        };
         assert_eq!(l.json(0), Value::Null);
         l.restore(json!([[940, 0.5, 0.25], [998, 0.4, 0.5]]));
         l.minutes.insert(1000, Minute { cpu: 0.5, ram: 1.0, n: 2.0 });
@@ -172,7 +195,7 @@ mod tests {
         assert_eq!(v["cpu_hour"].as_array().unwrap().len(), 60);
         assert_eq!(v["cpu_hour"].as_array().unwrap()[57..], [json!(40), json!(-1), json!(25)]);
         assert_eq!(v["ram_hour"][59], 50);
-        assert_eq!((&v["ram_used"], &v["ram_total"]), (&json!(32.0), &json!(64.0)));
+        assert_eq!((&v["ram_used"], &v["ram_total"]), (&json!(40.0), &json!(64.0)));
     }
 
     #[test]
@@ -180,6 +203,7 @@ mod tests {
         let l = Load::new();
         let used = ram_used(l.host).unwrap();
         assert!(used > 1 << 30 && used < l.total, "{used} of {}", l.total);
+        assert!(swap_used().is_some());
         assert!(cpu_ticks(l.host).unwrap()[2] > 0);
     }
 }
