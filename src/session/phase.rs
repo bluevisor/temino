@@ -147,6 +147,9 @@ pub(super) enum State {
     /// (background output, after `IDLE_OUTPUT_DELAY`).
     Ready {
         held: Option<(Instant, Vec<u8>)>,
+        /// When to ask the shell for keys it was typed ahead, if that has
+        /// to wait (see `typed`).
+        ask_at: Option<Instant>,
     },
     /// When a PS2 prompt came, if one did: unanswered for
     /// `CONTINUATION_DELAY`, the editor comes back.
@@ -167,7 +170,7 @@ impl State {
         match phase {
             Phase::Boot => State::Boot,
             Phase::Prompt => State::Prompt,
-            Phase::Ready => State::Ready { held: None },
+            Phase::Ready => State::Ready { held: None, ask_at: None },
             Phase::Submitted => State::Submitted { ps2_at: (cue == Cue::Continuation).then_some(now) },
             Phase::Continuation => State::Continuation,
             Phase::Running => State::Running,
@@ -190,7 +193,7 @@ impl State {
     /// When this phase's own timer comes due (`Cue::Due`), if one runs.
     pub(super) fn due(&self) -> Option<Instant> {
         match self {
-            State::Ready { held } => held.as_ref().map(|(since, _)| *since + IDLE_OUTPUT_DELAY),
+            State::Ready { held, ask_at } => ask_at.or(held.as_ref().map(|(since, _)| *since + IDLE_OUTPUT_DELAY)),
             State::Submitted { ps2_at } => ps2_at.map(|at| at + CONTINUATION_DELAY),
             State::Boot | State::Prompt | State::Continuation | State::Running | State::Exited { .. } => None,
         }
@@ -225,7 +228,7 @@ impl Session {
         let now = Instant::now();
         let old = std::mem::replace(&mut self.state, State::enter(to, cue, now, code.unwrap_or(0)));
         let held = match old {
-            State::Ready { held } => held.map(|(_, bytes)| bytes).unwrap_or_default(),
+            State::Ready { held, .. } => held.map(|(_, bytes)| bytes).unwrap_or_default(),
             _ => Vec::new(),
         };
         match cue {
@@ -242,6 +245,9 @@ impl Session {
             | Cue::OutputStart
             | Cue::Due
             | Cue::Exited => {}
+        }
+        if from != to && matches!(to, Phase::Ready | Phase::Continuation) {
+            self.collect_typed(now);
         }
         true
     }
@@ -273,7 +279,7 @@ impl Session {
     /// Output held at the prompt becomes a block now, ahead of one about
     /// to be added after it; the prompt stays.
     pub(super) fn release_held(&mut self) {
-        if let State::Ready { held } = &mut self.state {
+        if let State::Ready { held, .. } = &mut self.state {
             if let Some((_, output)) = held.take() {
                 self.flush_held(output);
             }
@@ -283,13 +289,16 @@ impl Session {
     /// Output at the idle prompt: held, and the wait for a command start
     /// begins with the first of it.
     pub(super) fn hold(&mut self, data: &[u8]) {
-        if let State::Ready { held } = &mut self.state {
+        if let State::Ready { held, .. } = &mut self.state {
             held.get_or_insert_with(|| (Instant::now(), Vec::new())).1.extend_from_slice(data);
         }
     }
 
     /// Time-based transitions; returns true when something changed.
     pub fn tick(&mut self, now: Instant) -> bool {
+        if self.ask_when_due(now) {
+            return false;
+        }
         if self.state.due().is_some_and(|at| now >= at) {
             return self.apply(Cue::Due, &mut Vec::new());
         }

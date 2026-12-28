@@ -120,6 +120,15 @@ impl Editor {
         self.cursor += s.len();
     }
 
+    /// Puts `s` ahead of what's here: keys typed before the editor had the
+    /// keyboard. The caret and selection stay on the text they were on.
+    pub fn insert_before(&mut self, s: &str) {
+        self.snapshot();
+        self.text.insert_str(0, s);
+        self.cursor += s.len();
+        self.anchor = self.anchor.map(|anchor| anchor + s.len());
+    }
+
     pub fn backspace(&mut self) {
         self.snapshot();
         if !self.delete_selection() && self.cursor > 0 {

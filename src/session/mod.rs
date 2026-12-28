@@ -32,10 +32,12 @@ mod links;
 mod phase;
 mod prose;
 mod scan;
+mod typed;
 pub use links::*;
 pub use phase::Phase;
 use phase::{Cue, State};
 pub use scan::*;
+use typed::Ahead;
 
 const BASH_INTEGRATION: &str = include_str!("../shell/temino.bash");
 const ZSH_ENV: &str = include_str!("../shell/zshenv");
@@ -132,6 +134,8 @@ enum Segment {
     Progress(bool),
     /// The shell's $PATH, reported at each prompt.
     Path(String),
+    /// The shell's own unsent line, which it has now let go of (see `typed`).
+    Typed(String),
     /// An inline image: iTerm2's OSC 1337 File= (its body), or a Kitty
     /// graphics command (the APC body after `G`).
     Iterm(String),
@@ -195,6 +199,8 @@ pub enum Notice {
     Progress(bool),
     /// A command finished and wants the block list cleared (`clear`).
     Clear,
+    /// Keys the command didn't read, for the editor (see `typed`).
+    Typed(String),
     Finished,
 }
 
@@ -220,6 +226,10 @@ pub struct Session {
     pub output_at: Option<Instant>,
     input_at: Cell<Option<Instant>>,
     submitted_at: Cell<Option<Instant>>,
+    /// Keys written that the shell may be left holding, and whether it was
+    /// asked for them (see `typed`).
+    ahead: Cell<Ahead>,
+    asked: bool,
     /// The shell's own $PATH, which a Dock-launched Temino's lacks.
     pub path: Option<String>,
     /// The shell's file name: "zsh".
@@ -247,6 +257,8 @@ impl Session {
             output_at: None,
             input_at: Cell::new(None),
             submitted_at: Cell::new(None),
+            ahead: Cell::new(Ahead::Nothing),
+            asked: false,
             path: None,
             shell_name: String::new(),
         }
@@ -371,6 +383,7 @@ impl Session {
         if bytes.contains(&b'\r') {
             self.submitted_at.set(self.input_at.get());
         }
+        self.ahead.set(self.ahead.get().and(bytes));
         self.reply(bytes);
     }
 
@@ -525,6 +538,7 @@ impl Session {
             self.new_block(BlockKind::Command, command.to_owned());
             crate::analytics::bump(crate::analytics::Counter::BlocksCreated);
         }
+        self.drop_typed();
         let mut bytes = line.replace("\r\n", "\n").into_bytes();
         bytes.push(b'\r');
         // readline takes \r as accept-line; embedded newlines continue the
@@ -535,6 +549,7 @@ impl Session {
             }
         }
         self.write(&bytes);
+        self.ahead.set(Ahead::Nothing);
     }
 
     /// A block for a request in AI mode, waiting on its answer.
@@ -578,6 +593,7 @@ impl Session {
                 }
                 Segment::Notify(title, body) => notices.push(Notice::Notify(title, body)),
                 Segment::Path(path) => self.path = Some(path),
+                Segment::Typed(line) => self.take_typed(&line, &mut notices),
                 Segment::Progress(busy) => notices.push(Notice::Progress(busy)),
                 Segment::Iterm(body) => self.show_picture(crate::picture::iterm(&body)),
                 Segment::Kitty(body) => {

@@ -132,6 +132,8 @@ impl Pane {
         } else if self.session.editor_active() {
             self.editor.insert(text);
             self.view.selected = None;
+        } else if self.session.phase() != Phase::Exited {
+            self.session.write(text.as_bytes());
         }
     }
     /// Bytes for the running program, as they are (a key binding's `\xff`
@@ -167,6 +169,8 @@ impl Pane {
             }
         } else if self.session.editor_active() {
             self.editor.insert(&text);
+        } else if self.session.phase() != Phase::Exited {
+            self.session.write(text.replace('\n', "\r").as_bytes());
         }
     }
     pub fn wheel(&mut self, ctx: &Ctx, dy: f32, precise: bool, x: f32, y: f32) {
