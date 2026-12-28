@@ -41,6 +41,7 @@ fn sample() -> Values {
         remote_account: String::new(),
         remote_url: String::new(),
         remote_phones: Vec::new(),
+        wall: None,
         provider: PROVIDERS.len() - 1,
         models: Vec::new(),
         model_index: 0,
@@ -128,6 +129,7 @@ fn remote_control_has_a_tab_only_with_a_relay() {
     values.remote = None;
     assert!(!Section::shown(&values).contains(&Section::Remote));
     values.remote = Some(false);
+    values.wall = Some(Wall::default());
     assert_eq!(Section::shown(&values), Section::ALL);
     // The account menu's Remote Control opens its tab from the top.
     let mut page = Page { scroll: 200.0, to_remote: true, ..Page::default() };
@@ -139,6 +141,22 @@ fn remote_control_has_a_tab_only_with_a_relay() {
     values.remote = None;
     draw_once(&mut page, &values);
     assert_eq!(page.section, Section::Appearance);
+}
+
+#[test]
+fn a_display_found_can_be_used_unless_it_is_already() {
+    let found = |name: &str, current| Found { name: name.into(), address: format!("me@{name}"), current };
+    let mut wall = Wall { on: true, ..Wall::default() };
+    let mut page = Page { section: Section::Wall, ..Page::default() };
+    let mut drawn = |wall: &Wall| {
+        let actions = draw_once(&mut page, &Values { wall: Some(wall.clone()), ..sample() });
+        actions.into_iter().filter(|a| !matches!(a, Action::Section(_))).collect::<Vec<_>>()
+    };
+    // None yet: the switch and the address.
+    let first = [Action::Wall(false), Action::Edit(Field::Display), Action::WallWifi(true)];
+    assert_eq!(drawn(&wall), first);
+    wall.found = vec![found("a", true), found("b", false)];
+    assert_eq!(drawn(&wall), [&first[..], &[Action::UseDisplay(1)]].concat());
 }
 
 #[test]

@@ -12,13 +12,22 @@ pub enum Section {
     Ai,
     /// Hidden where there's no relay to sign in to.
     Remote,
+    /// Hidden where there's no wall display to send to (macOS only).
+    Wall,
     Keys,
     Updates,
 }
 
 impl Section {
-    pub const ALL: [Section; 6] =
-        [Section::Appearance, Section::Terminal, Section::Ai, Section::Remote, Section::Keys, Section::Updates];
+    pub const ALL: [Section; 7] = [
+        Section::Appearance,
+        Section::Terminal,
+        Section::Ai,
+        Section::Remote,
+        Section::Wall,
+        Section::Keys,
+        Section::Updates,
+    ];
 
     fn label(self) -> &'static str {
         match self {
@@ -26,14 +35,21 @@ impl Section {
             Section::Terminal => "Terminal",
             Section::Ai => "AI",
             Section::Remote => "Remote",
+            Section::Wall => "Wall Display",
             Section::Keys => "Keys",
             Section::Updates => "Updates",
         }
     }
 
-    /// The tabs there are: Remote only with a relay to sign in to.
+    /// The tabs there are: Remote only with a relay to sign in to, Wall
+    /// Display only where it works.
     pub fn shown(values: &Values) -> Vec<Section> {
-        Section::ALL.into_iter().filter(|&s| s != Section::Remote || values.remote.is_some()).collect()
+        let there = |section: &Section| match section {
+            Section::Remote => values.remote.is_some(),
+            Section::Wall => values.wall.is_some(),
+            _ => true,
+        };
+        Section::ALL.into_iter().filter(there).collect()
     }
 }
 
@@ -107,6 +123,7 @@ impl Ui<'_> {
                 rows.push(Row::Phone);
                 self.section(x, y, width, "Remote Control", &rows, values)
             }
+            Section::Wall => self.wall(x, y, width, values),
             Section::Keys => self.keys(x, y, width, values),
             Section::Updates => {
                 self.section(x, y, width, "Updates", &[Row::Updates, Row::Analytics, Row::CheckForUpdates], values)

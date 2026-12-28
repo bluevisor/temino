@@ -27,6 +27,10 @@ impl App {
         if visible.iter().any(|&(id, _)| id == SETTINGS) && self.settings.page.section == settings::Section::Remote {
             crate::relay::beckon();
         }
+        #[cfg(target_os = "macos")]
+        self.find_displays(
+            visible.iter().any(|&(id, _)| id == SETTINGS) && self.settings.page.section == settings::Section::Wall,
+        );
         let Self { panes, ctx, .. } = self;
         for pane in panes.iter_mut().filter(|pane| visible.iter().any(|&(id, _)| id == pane.id)) {
             pane.fit(&ctx.text);

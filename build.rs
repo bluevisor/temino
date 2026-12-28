@@ -2,9 +2,14 @@ fn main() {
     for file in ["src/haiku/shim.cpp", "src/haiku/direct.cpp", "src/haiku/direct.h", "src/haiku/pty.cpp"] {
         println!("cargo:rerun-if-changed={file}");
     }
-    for file in
-        ["src/macos/shim.m", "src/macos/viewer.m", "src/macos/opener.m", "src/macos/notify.m", "src/macos/shim.h"]
-    {
+    for file in [
+        "src/macos/shim.m",
+        "src/macos/viewer.m",
+        "src/macos/opener.m",
+        "src/macos/notify.m",
+        "src/macos/wifi.m",
+        "src/macos/shim.h",
+    ] {
         println!("cargo:rerun-if-changed={file}");
     }
     if std::env::var("CARGO_CFG_TARGET_OS").as_deref() == Ok("macos") {
@@ -13,15 +18,24 @@ fn main() {
             .file("src/macos/viewer.m")
             .file("src/macos/opener.m")
             .file("src/macos/notify.m")
+            .file("src/macos/wifi.m")
             .flag("-fobjc-arc");
         // A debug build's shim logs what the window is doing (debug_log!).
         if std::env::var("PROFILE").as_deref() == Ok("debug") {
             shim.define("TEMINO_DEBUG", None);
         }
         shim.compile("temino_macos");
-        for framework in
-            ["AppKit", "Carbon", "Metal", "CoreText", "WebKit", "UniformTypeIdentifiers", "UserNotifications"]
-        {
+        for framework in [
+            "AppKit",
+            "Carbon",
+            "Metal",
+            "CoreText",
+            "WebKit",
+            "UniformTypeIdentifiers",
+            "UserNotifications",
+            "CoreLocation",
+            "CoreWLAN",
+        ] {
             println!("cargo:rustc-link-lib=framework={framework}");
         }
         // Run outside the bundle, AppKit takes the name (and the camera and

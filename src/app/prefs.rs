@@ -380,7 +380,8 @@ impl App {
                 _ => Vec::new(),
             },
             model_index: self.settings.model_choices.as_deref().map_or(0, App::model_at),
-            fields: Field::ALL.map(|field| crate::setting(&field.key()).unwrap_or_default()),
+            wall: self.wall_values(),
+            fields: Field::ALL.map(App::field_setting),
             editing: match &self.modal {
                 Modal::Field(field, text, selected) => Some((*field, text.clone(), *selected)),
                 _ => None,
@@ -546,11 +547,14 @@ impl App {
                     self.ctx.show_toast(&format!("Disconnected {name}; it has to ask again to come back"));
                 }
             }
+            Action::Wall(on) => self.set_wall(on),
+            Action::WallWifi(on) => self.set_wall_wifi(on),
+            Action::UseDisplay(index) => self.use_display(index),
             Action::Edit(field) => {
                 self.finish_field();
                 let text = match field {
                     Field::ThemeName | Field::ThemeHex => self.theme_field_text(field),
-                    _ => crate::setting(&field.key()).unwrap_or_default(),
+                    _ => App::field_setting(field),
                 };
                 self.open_modal(Modal::Field(field, text, true));
             }
@@ -605,6 +609,10 @@ impl App {
         if matches!(field, Field::ThemeName | Field::ThemeHex) {
             self.finish_theme_field(field, &text);
             self.dirty = true;
+            return;
+        }
+        if field == Field::Display {
+            self.finish_address(&text);
             return;
         }
         crate::save_setting(&field.key(), text.trim());

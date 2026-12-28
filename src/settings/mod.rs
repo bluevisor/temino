@@ -16,10 +16,14 @@ mod keys;
 mod lists;
 mod preview;
 mod sections;
+mod wall;
 pub use editor::ThemeEdit;
 pub use lists::List;
 pub use preview::Preview;
 pub use sections::Section;
+#[cfg(any(test, target_os = "macos"))]
+pub use wall::Found;
+pub use wall::Wall;
 
 /// The page's column, at most this wide, centered in the tab.
 const COLUMN: f32 = 640.0;
@@ -111,6 +115,8 @@ pub struct Values {
     pub remote_url: String,
     /// The phones controlling this machine now, by name.
     pub remote_phones: Vec<String>,
+    /// The wall display; None hides its tab (not on this system).
+    pub wall: Option<Wall>,
     /// Where the model comes from: an index into llm::PROVIDERS.
     pub provider: usize,
     /// Every model to pick from (while the model list is open: the
@@ -133,13 +139,15 @@ pub enum Field {
     LlmKey,
     LlmModel,
     TypesafeKey,
+    /// The wall display's `user@host`.
+    Display,
     /// The theme editor's: the theme's name, and the picked color as hex.
     ThemeName,
     ThemeHex,
 }
 
 impl Field {
-    pub const ALL: [Field; 4] = [Field::LlmUrl, Field::LlmKey, Field::LlmModel, Field::TypesafeKey];
+    pub const ALL: [Field; 5] = [Field::LlmUrl, Field::LlmKey, Field::LlmModel, Field::TypesafeKey, Field::Display];
 
     /// Its line in the settings file; the model's key and model are the
     /// chosen provider's own.
@@ -149,6 +157,7 @@ impl Field {
             Field::LlmKey => llm::chosen().key_setting().to_owned(),
             Field::LlmModel => llm::chosen().model_setting(),
             Field::TypesafeKey => "typesafe_key".to_owned(),
+            Field::Display => "display".to_owned(),
             // Kept in the theme's file, not the settings file.
             Field::ThemeName | Field::ThemeHex => String::new(),
         }
@@ -221,6 +230,11 @@ pub enum Action {
     Disconnect(usize),
     /// Sign in to remote control (true) or out.
     Remote(bool),
+    /// Send to the wall display, or stop.
+    Wall(bool),
+    WallWifi(bool),
+    /// Send to the display at this place among the ones found.
+    UseDisplay(usize),
     /// Start typing in a text field.
     Edit(Field),
     /// The model from the provider at this place in llm::PROVIDERS.
@@ -398,6 +412,11 @@ enum Row {
     Connected(usize),
     /// What to do on the phone, with a QR code of its web app.
     Phone,
+    /// The wall display's switch, one found on the network, or none yet.
+    Wall,
+    WallWifi,
+    Found(usize),
+    Looking,
     Provider,
     Field(Field),
     /// The theme editor's rows.
@@ -578,6 +597,8 @@ impl Ui<'_> {
                     "Sign in with Apple or Google, then on your phone too".to_owned()
                 },
             ),
+            Row::Wall | Row::WallWifi | Row::Found(_) | Row::Looking => self.wall_label(row, values),
+            Row::Field(Field::Display) => ("Address", "user@host, reached over ssh".to_owned()),
             Row::Phone | Row::Sample => return,
             Row::Connected(index) => (
                 values.remote_phones[index].as_str(),
@@ -720,6 +741,9 @@ impl Ui<'_> {
                 Some(true) => self.button(right, control_y, "Sign Out", Action::Remote(false)),
                 _ => self.button(right, control_y, "Sign In…", Action::Remote(true)),
             },
+            Row::Wall | Row::WallWifi | Row::Found(_) | Row::Looking => {
+                self.wall_control(rect, row, values, right, control_y)
+            }
             Row::Provider => {
                 let labels = PROVIDERS.map(|p| p.name.to_owned());
                 self.segments(right, control_y, &labels, Some(values.provider), Action::Provider);

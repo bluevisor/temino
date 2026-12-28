@@ -52,7 +52,7 @@ temino: drive the running Temino from a shell, a script or an agent
   temino hooks [install|uninstall] [AGENT…]
                                            let Claude Code, Codex, Gemini CLI and
                                            Cursor tell Temino what they're doing
-  temino display [USER@HOST | off]         send your Claude Code sessions to a wall
+  temino display [USER@HOST | find | off]  send your Claude Code sessions to a wall
                                            display over ssh (macOS)
 
   --pane N, --window N pick the pane (default: the one this runs in, from

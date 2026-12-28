@@ -120,6 +120,7 @@ impl Ui<'_> {
                         ("The first it lists".to_owned(), theme.text_faint)
                     }
                     (true, Field::LlmModel) => (provider.model.to_owned(), theme.text_faint),
+                    (true, Field::Display) => ("user@host".to_owned(), theme.text_faint),
                     (true, _) => ("Not set".to_owned(), theme.text_faint),
                     (false, _) => (shown(value), theme.text),
                 };

@@ -29,6 +29,8 @@ pub fn run(receiver: Receiver<Msg>, sender: Sender<Msg>, width: u32, height: u32
                     Msg::Notice(..) => "loop: notice",
                     Msg::Update(..) => "loop: update",
                     Msg::Models(..) => "loop: models",
+                    #[cfg(target_os = "macos")]
+                    Msg::Displays(..) => "loop: displays",
                     Msg::Git(..) => "loop: git",
                     Msg::Viewer(..) => "loop: viewer",
                     Msg::Remote(..) => "loop: remote",

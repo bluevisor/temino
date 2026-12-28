@@ -91,6 +91,9 @@ pub enum Msg {
     Update(update::Event),
     /// The models the AI provider lists, for Settings' model list.
     Models(Result<Vec<String>, String>),
+    /// The wall displays found on the network, or how sending goes changed.
+    #[cfg(target_os = "macos")]
+    Displays(display::Finding),
     /// How many files changed in a pane's repository: pane, folder, count.
     Git(PaneId, String, usize),
     /// News from the viewer with this id.
