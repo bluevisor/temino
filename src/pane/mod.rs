@@ -508,6 +508,11 @@ impl Pane {
                 self.track.forget_program();
                 self.clear_blocks();
             }
+            Notice::Typed(line) => {
+                self.editor.insert_before(&line);
+                // An open menu's places in the text have moved.
+                self.view.completion = None;
+            }
             Notice::Finished => self.track.forget_program(),
         }
     }

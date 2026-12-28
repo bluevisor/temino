@@ -145,7 +145,11 @@ pub(super) fn parse_osc(body: &[u8]) -> Option<Segment> {
         }
         "6973" if rest == "cont" => Some(Segment::Continuation),
         "1337" if rest.starts_with("File=") => Some(Segment::Iterm(rest.to_owned())),
-        "6973" => rest.strip_prefix("path;").map(|path| Segment::Path(path.to_owned())),
+        "6973" => match rest.split_once(';')? {
+            ("path", path) => Some(Segment::Path(path.to_owned())),
+            ("typed", line) => Some(Segment::Typed(line.to_owned())),
+            _ => None,
+        },
         "9" => match rest.strip_prefix("4;") {
             Some(progress) => Some(Segment::Progress(!matches!(progress.split(';').next(), Some("0" | "")))),
             None => Some(Segment::Notify(None, rest.to_owned())),
@@ -293,6 +297,7 @@ mod tests {
                 Segment::Notify(title, body) => format!("notify {title:?} {body}"),
                 Segment::Progress(busy) => format!("progress {busy}"),
                 Segment::Path(path) => format!("path {path}"),
+                Segment::Typed(line) => format!("typed {line}"),
                 Segment::Iterm(body) => format!("iterm {body}"),
                 Segment::Kitty(body) => format!("kitty {body}"),
             })
@@ -474,6 +479,7 @@ mod tests {
     fn temino_marks_notifications_and_progress() {
         assert_eq!(scan(b"\x1b]6973;cont\x07"), ["continuation"]);
         assert_eq!(scan(b"\x1b]6973;path;/usr/bin:/bin\x07"), ["path /usr/bin:/bin"]);
+        assert_eq!(scan(b"\x1b]6973;typed;echo a;b\x07"), ["typed echo a;b"]);
         assert_eq!(scan(b"\x1b]9;Build done\x07"), ["notify None Build done"]);
         assert_eq!(scan(b"\x1b]777;notify;Title;Body\x07"), ["notify Some(\"Title\") Body"]);
         assert_eq!(scan(b"\x1b]99;i=1;hello\x1b\\"), ["notify None hello"]);

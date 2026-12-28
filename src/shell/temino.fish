@@ -25,4 +25,16 @@ end
 
 # Temino sends whole command lines; tabs are text, never completion.
 bind \t 'commandline -i \t'
+
+# Keys typed while a command ran end up in fish's own command line, which
+# nobody sees. Temino presses F20 to have them back: the line is reported
+# and emptied.
+function __temino_typed
+	printf '\e]6973;typed;%s\a' (commandline -b | string collect | string replace -ra '[[:cntrl:]]' ' ' | string join ' ')
+	commandline -r ''
+end
+for __temino_mode in default insert visual replace replace_one
+	bind -M $__temino_mode \e\[34~ __temino_typed
+end
+set -e __temino_mode
 set -gx TEMINO 1

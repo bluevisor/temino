@@ -20,6 +20,14 @@ __temino_preexec() {
 	precmd_functions=(__temino_precmd ${precmd_functions:#__temino_*} __temino_prompt)
 }
 
+# Keys typed while a command ran end up in ZLE's own line, which nobody
+# sees. Temino presses F20 to have them back: the line is reported and
+# emptied.
+__temino_typed() {
+	builtin printf '\e]6973;typed;%s\a' "${BUFFER//[[:cntrl:]]/ }"
+	BUFFER=
+}
+
 # The first prompt comes after .zshrc: settle the hooks and options then.
 __temino_init() {
 	local ret=$?
@@ -27,6 +35,11 @@ __temino_init() {
 	preexec_functions=(${preexec_functions:#__temino_preexec} __temino_preexec)
 	# Temino sends whole command lines; tabs are text, never completion.
 	bindkey '^I' self-insert
+	zle -N __temino_typed
+	local map
+	for map in emacs viins vicmd; do
+		bindkey -M $map '\e[34~' __temino_typed
+	done
 	unset zle_bracketed_paste
 	setopt no_beep
 	# The inverse % for output without a final newline would land in the

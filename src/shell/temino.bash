@@ -28,6 +28,23 @@ bind 'set enable-bracketed-paste off' 2>/dev/null
 bind 'set bell-style none' 2>/dev/null
 shopt -s checkwinsize
 
+# Keys typed while a command ran end up in readline's own line, which
+# nobody sees. Temino presses F20 to have them back: the line is reported
+# and emptied. Before bash 4 (macOS ships 3.2) a function can't read the
+# line, so there it's only emptied.
+__temino_typed() {
+	builtin printf '\e]6973;typed;%s\a' "${READLINE_LINE//[[:cntrl:]]/ }"
+	READLINE_LINE= READLINE_POINT=0
+}
+for __temino_map in emacs vi-insert vi-command; do
+	if (( BASH_VERSINFO[0] >= 4 )); then
+		bind -m $__temino_map -x '"\e[34~": __temino_typed' 2>/dev/null
+	else
+		bind -m $__temino_map '"\e[34~": kill-whole-line' 2>/dev/null
+	fi
+done
+unset __temino_map
+
 __temino_precmd() {
 	local status=$?
 	builtin printf '\e]133;D;%s\a\e]7;file://%s%s\a\e]6973;path;%s\a\e]133;A\a' \
@@ -49,7 +66,7 @@ else
 	# No PS0 before bash 4.4 (macOS ships 3.2): mark the output start from
 	# the DEBUG trap, once per command line.
 	__temino_preexec() {
-		[[ -n "$__temino_ran" || "$BASH_COMMAND" == __temino_precmd* ]] && return
+		[[ -n "$__temino_ran" || "$BASH_COMMAND" == __temino_precmd* || "$BASH_COMMAND" == __temino_typed* ]] && return
 		__temino_ran=1
 		builtin printf '\e]133;C\a'
 	}

@@ -132,6 +132,8 @@ impl Pane {
         } else if self.session.editor_active() {
             self.editor.insert(text);
             self.view.selected = None;
+        } else if self.session.phase() != Phase::Exited {
+            self.session.write(text.as_bytes());
         }
     }
     /// Bytes for the running program, as they are (a key binding's `\xff`
@@ -165,7 +167,9 @@ impl Pane {
             } else {
                 self.session.write(body.as_bytes());
             }
-        } else if self.session.editor_active() {
+        } else if self.session.phase() != Phase::Exited {
+            // Before the prompt too, never to the shell: its line breaks
+            // would run what nobody has looked over.
             self.editor.insert(&text);
         }
     }
