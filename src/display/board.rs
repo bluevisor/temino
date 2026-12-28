@@ -72,12 +72,14 @@ impl Board {
         self.agents.retain(|p, _| keep.contains(p));
     }
 
-    /// Whether you went to another session's pane since the last look.
+    /// Whether the focus went to another session's pane, or a session ended, since
+    /// the last look.
     pub fn moved(&mut self, now: i64) -> bool {
         let panes: Vec<(i64, i64)> =
             self.procs.iter().filter_map(|(pid, p)| Some((*pid, focus::last_read(p.tty.as_ref()?)?))).collect();
         let pane = self.here.update(&panes, now);
-        let moved = pane != self.pane;
+        // A closed pane takes its session with it.
+        let moved = pane != self.pane || self.procs.keys().any(|pid| !open::alive(*pid));
         self.pane = pane;
         moved
     }

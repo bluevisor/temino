@@ -73,7 +73,7 @@ fn names_api_key(env: &str) -> bool {
         .any(|k| env.split_whitespace().any(|w| w.strip_prefix(k).is_some_and(|v| !v.is_empty())))
 }
 
-fn alive(pid: i64) -> bool {
+pub fn alive(pid: i64) -> bool {
     extern "C" {
         fn kill(pid: i32, sig: i32) -> i32;
     }
