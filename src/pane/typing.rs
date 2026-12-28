@@ -48,9 +48,12 @@ impl Pane {
                     self.restart(ctx);
                 }
             }
-            _ => {
-                if key.ctrl() && key.base_char() == Some('c') {
-                    self.session.interrupt();
+            // Between a command and the prompt: the shell keeps the keys, and
+            // hands them to the editor once it's back (see `session::typed`).
+            Phase::Boot | Phase::Prompt | Phase::Submitted | Phase::Running => {
+                let bytes = keys::encode(&key, TermMode::empty());
+                if !bytes.is_empty() {
+                    self.session.write(&bytes);
                 }
             }
         }

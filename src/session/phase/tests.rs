@@ -86,7 +86,7 @@ fn in_phase(phase: Phase) -> Session {
     let mut session = Session::new(GridSize { columns: 40, lines: 10 });
     let past = Instant::now().checked_sub(Duration::from_secs(10)).unwrap_or_else(Instant::now);
     session.state = match phase {
-        Phase::Ready => State::Ready { held: Some((past, b"job done\r\n".to_vec())) },
+        Phase::Ready => State::Ready { held: Some((past, b"job done\r\n".to_vec())), ask_at: None },
         Phase::Submitted => State::Submitted { ps2_at: Some(past) },
         other => State::enter(other, Cue::Started, past, 3),
     };
