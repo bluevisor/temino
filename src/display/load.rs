@@ -27,6 +27,8 @@ extern "C" {
 struct Minute {
     cpu: f64,
     ram: f64,
+    /// The part of `ram` that is swap.
+    swap: f64,
     n: f64,
 }
 
@@ -69,7 +71,8 @@ impl Load {
     fn restore(&mut self, old: Value) {
         for m in old.as_array().into_iter().flatten() {
             if let (Some(at), Some(cpu), Some(ram)) = (m[0].as_i64(), m[1].as_f64(), m[2].as_f64()) {
-                self.minutes.insert(at, Minute { cpu, ram, n: 1.0 });
+                let swap = m[3].as_f64().unwrap_or(0.0);
+                self.minutes.insert(at, Minute { cpu, ram, swap, n: 1.0 });
             }
         }
     }
@@ -86,20 +89,21 @@ impl Load {
         self.swap = swap_used().unwrap_or(0);
         // The first look has nothing to compare with.
         if let Some(busy) = busy {
-            self.add(now, busy, (used + self.swap) as f64 / self.total.max(1) as f64);
+            let share = |b: u64| b as f64 / self.total.max(1) as f64;
+            self.add(now, busy, share(used + self.swap), share(self.swap));
         }
     }
 
-    fn add(&mut self, now: i64, cpu: f64, ram: f64) {
+    fn add(&mut self, now: i64, cpu: f64, ram: f64, swap: f64) {
         self.cpu = cpu;
         let at = now / 60_000;
         let new = !self.minutes.contains_key(&at);
         let m = self.minutes.entry(at).or_default();
-        *m = Minute { cpu: m.cpu + cpu, ram: m.ram + ram, n: m.n + 1.0 };
+        *m = Minute { cpu: m.cpu + cpu, ram: m.ram + ram, swap: m.swap + swap, n: m.n + 1.0 };
         if new {
             self.minutes.retain(|k, _| *k > at - MINUTES);
             let done: Vec<Value> =
-                self.minutes.range(..at).map(|(k, m)| json!([k, m.cpu / m.n, m.ram / m.n])).collect();
+                self.minutes.range(..at).map(|(k, m)| json!([k, m.cpu / m.n, m.ram / m.n, m.swap / m.n])).collect();
             keep::save("load.json", &json!(done));
         }
     }
@@ -119,7 +123,7 @@ impl Load {
         json!({
             "cpu": (self.cpu * 100.0).round() as i64,
             "ram_used": gb(self.used + self.swap), "swap": gb(self.swap), "ram_total": gb(self.total),
-            "cpu_hour": line(|m| m.cpu), "ram_hour": line(|m| m.ram),
+            "cpu_hour": line(|m| m.cpu), "ram_hour": line(|m| m.ram), "swap_hour": line(|m| m.swap),
         })
     }
 }
@@ -189,12 +193,13 @@ mod tests {
             minutes: BTreeMap::new(),
         };
         assert_eq!(l.json(0), Value::Null);
-        l.restore(json!([[940, 0.5, 0.25], [998, 0.4, 0.5]]));
-        l.minutes.insert(1000, Minute { cpu: 0.5, ram: 1.0, n: 2.0 });
+        l.restore(json!([[940, 0.5, 0.25], [998, 0.4, 0.5, 0.1]]));
+        l.minutes.insert(1000, Minute { cpu: 0.5, ram: 1.0, swap: 0.4, n: 2.0 });
         let v = l.json(1000 * 60_000);
         assert_eq!(v["cpu_hour"].as_array().unwrap().len(), 60);
         assert_eq!(v["cpu_hour"].as_array().unwrap()[57..], [json!(40), json!(-1), json!(25)]);
         assert_eq!(v["ram_hour"][59], 50);
+        assert_eq!((&v["swap_hour"][57], &v["swap_hour"][59]), (&json!(10), &json!(20)));
         assert_eq!((&v["ram_used"], &v["ram_total"]), (&json!(40.0), &json!(64.0)));
     }
 
