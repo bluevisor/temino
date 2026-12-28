@@ -503,6 +503,31 @@ fn an_idle_window_wakes_for_the_daily_checks() {
     assert_eq!(window.next_wakeup(), Some(at));
 }
 
+/// A frame the GPU couldn't draw once closed the window, and every session
+/// in it (a GPU restart on 2026-12-27, twice). It stays open and wakes for
+/// another try; while no GPU can be started, each try comes later than
+/// the one before, and a frame drawn ends it.
+#[test]
+fn a_lost_frame_keeps_the_window_and_is_tried_again() {
+    let mut window = window(2);
+    let tabs = window.tabs.len();
+    window.frame_lost("the GPU was restarted");
+    assert!(!window.quitting && window.tabs.len() == tabs, "the window and its tabs stay");
+    let first = window.timer_at(Timer::Redraw).expect("a new try");
+    assert!(window.next_wakeup().expect("a wakeup") <= first, "the loop wakes for it");
+    assert!(first <= Instant::now() + Duration::from_millis(100), "the first comes at once");
+    // No GPU could be started: one more loss, and a later try.
+    let before = Instant::now();
+    window.restart_gpu(Err("no device".to_owned()));
+    window.restart_gpu(Err("no device".to_owned()));
+    let third = window.timer_at(Timer::Redraw).expect("a new try");
+    assert!(third >= before + Duration::from_millis(400), "it waits longer each time");
+    assert!(!window.quitting && window.view.lost.in_a_row == 3);
+    // A frame got through.
+    window.frame_shown();
+    assert_eq!(window.view.lost.in_a_row, 0);
+}
+
 /// The theme in use was kept as its place in the list, and the list is
 /// read again from the folder: a file added before it (by another
 /// window) left the editor on the theme now at that place, and Delete

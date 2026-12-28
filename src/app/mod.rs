@@ -39,6 +39,7 @@ mod draw;
 mod input;
 mod keys_edit;
 mod layout;
+mod lost_frame;
 mod model;
 mod overlays;
 mod pane_drag;
@@ -55,6 +56,7 @@ mod timers;
 mod zen;
 use chrome::*;
 use layout::*;
+use lost_frame::Lost;
 use model::*;
 pub use overlays::*;
 use pane_drag::HeaderDrag;
@@ -539,6 +541,7 @@ impl App {
                 sidebar_shown: (usize::MAX, 0),
                 cursor: Cursor::IBeam,
                 animation_at: None,
+                lost: Lost::default(),
                 hits: Hits::default(),
                 header_hover: None,
                 server_hover: None,
@@ -596,6 +599,7 @@ impl App {
                     .ok()
                     .and_then(|seconds| seconds.parse::<f32>().ok())
                     .map(|seconds| Instant::now() + Duration::from_secs_f32(seconds)),
+                lose_frame: std::env::var("TEMINO_LOSE_FRAME_TEST").ok().and_then(|n| n.parse().ok()).unwrap_or(0),
             },
             relaunch: false,
             primary: matches!(start, Start::Restore),

@@ -101,10 +101,21 @@ impl App {
     /// Puts the frame just laid out on screen. With no GPU there's no
     /// screen: the frame, and the hit areas laid out with it, are all.
     fn present(&mut self) {
+        // A frame was lost: the next one is drawn when its new try comes
+        // due (lost_frame.rs), not by whatever asks for a frame before.
+        if self.view.lost.retry_at.is_some() {
+            return;
+        }
         let Some(gpu) = self.gpu.as_mut() else { return };
         let capture = std::env::var_os("TEMINO_CAPTURE");
         let on_screen = gpu.on_screen();
-        match gpu.render(&self.scene, &mut self.ctx.text.atlas, &mut self.ctx.text.color_atlas, capture.is_some()) {
+        let drawn =
+            gpu.render(&self.scene, &mut self.ctx.text.atlas, &mut self.ctx.text.color_atlas, capture.is_some());
+        // `TEMINO_LOSE_FRAME_TEST`: this one counts as lost.
+        let lose = self.demos.lose_frame == 1;
+        self.demos.lose_frame = self.demos.lose_frame.saturating_sub(1);
+        let drawn = if lose { Err("TEMINO_LOSE_FRAME_TEST".to_owned()) } else { drawn };
+        match drawn {
             Ok(Some(pixels)) => {
                 let (pw, ph) = self.scene.pixel_size();
                 if let Some(path) = &capture {
@@ -116,11 +127,10 @@ impl App {
             }
             // Already in the window (or skipped: no drawable came free).
             Ok(None) => {}
-            Err(error) => {
-                crate::fatal(&format!("rendering failed: {error}"));
-                self.quit();
-            }
+            // The picture is lost, nothing else: drawn again, soon.
+            Err(error) => return self.frame_lost(&error),
         }
+        self.frame_shown();
     }
     /// The bar over every pane: over an agent, what it's doing and for
     /// how long, what you last asked it, its subagents and its session; over
