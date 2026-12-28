@@ -167,10 +167,10 @@ impl Pane {
             } else {
                 self.session.write(body.as_bytes());
             }
-        } else if self.session.editor_active() {
-            self.editor.insert(&text);
         } else if self.session.phase() != Phase::Exited {
-            self.session.write(text.replace('\n', "\r").as_bytes());
+            // Before the prompt too, never to the shell: its line breaks
+            // would run what nobody has looked over.
+            self.editor.insert(&text);
         }
     }
     pub fn wheel(&mut self, ctx: &Ctx, dy: f32, precise: bool, x: f32, y: f32) {
