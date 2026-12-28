@@ -19,7 +19,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        os: [macos-latest, ubuntu-latest]
+        os: [ubuntu-latest]
     runs-on: ${{ matrix.os }}
     steps:
       - uses: actions/checkout@v4
@@ -45,8 +45,7 @@ jobs:
           node-version: 22
       - name: Noise interop with the web client
         run: cargo test --locked -- --ignored interop_with_the_web_client
-      # Renders frames on the GPU and reads them back. GitHub's macOS
-      # runners have no Metal device, so only Linux (Mesa's lavapipe) runs it.
+      # Renders frames on the GPU and reads them back (here with Mesa's lavapipe).
       - name: Render self-test
         if: runner.os == 'Linux'
         run: cargo run --locked -- --selftest "$RUNNER_TEMP/selftest.ppm"
@@ -89,19 +88,37 @@ jobs:
       - name: Render self-test
         run: cargo run --locked -- --selftest "$RUNNER_TEMP/selftest.ppm"
 
+  # John's MacBook Pro (M5). Mac checks never use GitHub's own Macs: twice in Dec 2026 none came
+  # free and the check was cancelled unrun. It is the Mac John works at, so: no action that changes
+  # its Rust default (cargo +version instead), and fork PRs never reach it.
+  apple-silicon:
+    name: Rust (Apple silicon)
+    if: github.event_name == 'push' || github.event.pull_request.head.repo.full_name == github.repository
+    runs-on: [self-hosted, apple-silicon]
+    steps:
+      - uses: actions/checkout@v4
+      - name: Toolchain
+        run: rustup toolchain install 1.99.1 --profile minimal --component clippy --no-self-update
+      - name: Lint
+        run: cargo +1.99.1 clippy --locked --all-targets
+      - name: Test
+        run: cargo +1.99.1 test --locked
+      - name: Noise interop with the web client
+        run: cargo +1.99.1 test --locked -- --ignored interop_with_the_web_client
+      - name: Render self-test
+        run: cargo +1.99.1 run --locked -- --selftest "$RUNNER_TEMP/selftest.ppm"
+
   # The iOS app's engine: Noise against noise.js both ways, the protocol,
   # and the app's state. The app itself needs XcodeGen and isn't built here.
   ios-kit:
     name: iOS kit
-    runs-on: macos-latest
+    if: github.event_name == 'push' || github.event.pull_request.head.repo.full_name == github.repository
+    runs-on: [self-hosted, apple-silicon]
     defaults:
       run:
         working-directory: ios/TeminoRemoteKit
     steps:
       - uses: actions/checkout@v4
-      - uses: actions/setup-node@v4
-        with:
-          node-version: 22
       - name: Test
         run: swift test
 
