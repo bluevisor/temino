@@ -61,7 +61,7 @@ fn account() -> Option<String> {
     crate::setting("display_github").filter(|a| !a.is_empty())
 }
 
-fn gh() -> Command {
+pub fn gh() -> Command {
     // launchd's PATH does not include Homebrew.
     let found = ["/opt/homebrew/bin/gh", "/usr/local/bin/gh"];
     Command::new(found.iter().find(|p| std::path::Path::new(p).exists()).unwrap_or(&"gh"))

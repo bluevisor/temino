@@ -3,7 +3,7 @@
 //! so a line holds session titles, project names, tool names, short descriptions
 //! and file names, and never prompts, commands, tool output or full paths.
 
-use super::{board, github, limits, load, time, usage};
+use super::{board, ci, github, limits, load, time, usage};
 
 use std::io::Write;
 use std::path::Path;
@@ -27,6 +27,12 @@ pub fn run(once: bool) {
         github.once()
     } else {
         github.watch()
+    }
+    let ci = ci::Ci::default();
+    if once {
+        ci.once()
+    } else {
+        ci.watch()
     }
     let mut load = load::Load::new();
     let mut last_find: Option<Instant> = None;
@@ -60,6 +66,7 @@ pub fn run(once: bool) {
         }
         v["limits"] = limits.json();
         v["github"] = github.json();
+        v["ci"] = ci.json();
         load.sample(now);
         v["load"] = load.json(now);
         let body = v.to_string();

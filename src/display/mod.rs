@@ -9,6 +9,7 @@
 mod activity;
 mod agents;
 mod board;
+mod ci;
 mod feed;
 mod focus;
 mod github;

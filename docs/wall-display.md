@@ -17,10 +17,14 @@ is a key that can do only that (`command="…"` and `restrict` in
 | `display` | `user@host`; empty or `off` for none |
 | `display_key` | a private key used for this alone, e.g. `~/.ssh/wall`; else ssh's own setup |
 | `display_github` | a GitHub account `gh` is signed in to: its year of squares, asked hourly |
+| `display_ci` | a GitHub account whose self-hosted runners to show, asked every minute |
+| `display_ci_boxes` | `NAME=prefix,…`: the machines, by how their runners' names start |
+| `display_ci_vm` | `NAME=key file,user@host,port`: a machine that is on when that port is open |
 
 **Sent:** session titles, project names, tool names, short descriptions, file
 names, model and effort, token counts, an estimated API cost, plan limits, a
-GitHub count per day, and the Mac's CPU and memory. **Never sent:** prompts,
+GitHub count per day, whether CI machines are up and the repositories they are
+busy with, and the Mac's CPU and memory. **Never sent:** prompts,
 commands, tool output, full paths or keys.
 
 **How it works:** `src/display/mod.rs` watches the setting and starts
