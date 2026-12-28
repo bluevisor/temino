@@ -13,9 +13,8 @@ env:
   CARGO_TERM_COLOR: always
   RUSTFLAGS: -D warnings
 
-# Everything runs on our own machines. The `if` keeps fork PRs off them as long as the PR leaves this
-# file alone; what holds is the repository setting that every outside contributor needs approval to run.
-# Read a stranger's PR, this file first, before approving it.
+# Everything runs on our own machines. A fork PR never runs there: each runner refuses it itself
+# (refuse-forks.sh beside it, before every job), whatever the PR does to this file. The `if` only skips it earlier.
 jobs:
   rust:
     name: Rust (Linux)
