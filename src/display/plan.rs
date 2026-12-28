@@ -13,8 +13,8 @@ const EVERY: Duration = Duration::from_secs(10);
 pub struct Account {
     /// `ULTRA`; empty when it isn't known.
     pub plan: String,
-    /// Signed in to pay by use, with no plan at all.
-    pub api: bool,
+    /// Signed in to pay by use, with no plan at all. None when it can't be told.
+    pub api: Option<bool>,
 }
 
 #[derive(Default)]
@@ -59,7 +59,12 @@ fn account(v: &Value) -> Account {
         (name, _) => name.to_owned(),
     };
     let plan: String = plan.chars().filter(|c| !c.is_control()).take(20).collect::<String>().to_uppercase();
-    let api = plan.is_empty() && !kind.is_empty() && !s("billingType").contains("subscription");
+    let api = match (plan.is_empty(), kind) {
+        (false, _) => Some(false),
+        _ if s("billingType").contains("subscription") => Some(false),
+        (_, "") => None,
+        _ => Some(true),
+    };
     Account { plan, api }
 }
 
@@ -73,15 +78,16 @@ mod tests {
         let of = |v: Value| account(&v);
         let ultra = json!({"planDisplayName": "Ultra", "organizationType": "claude_max",
             "billingType": "stripe_subscription", "emailAddress": "me@example.com"});
-        assert_eq!(of(ultra), Account { plan: "ULTRA".into(), api: false });
+        assert_eq!(of(ultra), Account { plan: "ULTRA".into(), api: Some(false) });
         // Older files have no name for it.
         assert_eq!(of(json!({"organizationType": "claude_pro"})).plan, "PRO");
         // Paid by use, and nothing known at all.
         assert_eq!(
             of(json!({"organizationType": "api", "billingType": "prepaid"})),
-            Account { api: true, ..Default::default() }
+            Account { api: Some(true), ..Default::default() }
         );
-        assert_eq!(of(Value::Null), Account::default());
+        assert_eq!(of(json!({"billingType": "stripe_subscription"})).api, Some(false));
+        assert_eq!(of(Value::Null).api, None);
     }
 
     #[test]

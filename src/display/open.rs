@@ -59,18 +59,30 @@ pub fn list(claude: &Path) -> Vec<Open> {
         .collect()
 }
 
-/// Whether a process was started with an API key, so that its use is billed and
-/// not the plan's. Only the yes or no is kept; the key is never stored or sent.
-pub fn has_api_key(pid: i64) -> bool {
-    let mut ps = std::process::Command::new("/bin/ps");
-    ps.args(["-E", "-ww", "-o", "command=", "-p", &pid.to_string()]);
-    super::run::output(&mut ps).is_some_and(|env| names_api_key(&env))
+/// Whether a process was started with an API key or for a cloud provider, so
+/// that its use is billed and not the plan's. None if it could not be asked.
+/// Only the yes or no is kept; the key is never stored or sent.
+pub fn by_key(pid: i64) -> Option<bool> {
+    let ask = |env: &[&str]| {
+        let mut ps = std::process::Command::new("/bin/ps");
+        ps.args(env).args(["-ww", "-o", "command=", "-p", &pid.to_string()]);
+        super::run::output(&mut ps)
+    };
+    // The environment comes after the command line, where a prompt can say anything.
+    let (line, all) = (ask(&[])?, ask(&["-E"])?);
+    let env = all.trim_end().strip_prefix(line.trim_end())?;
+    // None at all: the system hides it, as it does for its own programs.
+    (!env.is_empty()).then(|| names_a_key(env))
 }
 
-fn names_api_key(env: &str) -> bool {
-    ["ANTHROPIC_AUTH_TOKEN=", "ANTHROPIC_API_KEY="]
-        .iter()
-        .any(|k| env.split_whitespace().any(|w| w.strip_prefix(k).is_some_and(|v| !v.is_empty())))
+fn names_a_key(env: &str) -> bool {
+    let set = |name: &str| {
+        let value = env.split_whitespace().find_map(|w| w.strip_prefix(name)?.strip_prefix('='));
+        value.filter(|v| !v.is_empty())
+    };
+    let on = |name: &str| set(name).is_some_and(|v| !matches!(v, "0" | "false" | "no" | "off"));
+    ["ANTHROPIC_AUTH_TOKEN", "ANTHROPIC_API_KEY"].iter().any(|k| set(k).is_some())
+        || ["CLAUDE_CODE_USE_BEDROCK", "CLAUDE_CODE_USE_VERTEX", "CLAUDE_CODE_USE_FOUNDRY"].iter().any(|k| on(k))
 }
 
 pub fn alive(pid: i64) -> bool {
@@ -103,8 +115,49 @@ mod tests {
 
     #[test]
     fn an_empty_key_is_no_key() {
-        assert!(names_api_key("claude --resume TERM=x ANTHROPIC_AUTH_TOKEN=abc A=b"));
-        assert!(!names_api_key("claude ANTHROPIC_API_KEY= ANTHROPIC_BASE_URL=http://x"));
+        assert!(names_a_key(" TERM=x ANTHROPIC_AUTH_TOKEN=abc A=b"));
+        assert!(!names_a_key(" ANTHROPIC_API_KEY= ANTHROPIC_BASE_URL=http://x"));
+        assert!(names_a_key(" CLAUDE_CODE_USE_BEDROCK=1"));
+        assert!(!names_a_key(" CLAUDE_CODE_USE_VERTEX=0 CLAUDE_CODE_USE_POWERSHELL_TOOL=1"));
+    }
+
+    /// Not a test by itself: the one below runs it as another process.
+    #[test]
+    fn a_process_to_ask_about() {
+        if std::env::var_os("TEMINO_TEST_WAIT").is_some() {
+            std::thread::sleep(std::time::Duration::from_secs(20));
+        }
+    }
+
+    #[test]
+    fn a_key_in_the_environment_counts_and_one_in_the_command_line_does_not() {
+        let asked = |arg: &str, key: Option<&str>| {
+            let mut c = std::process::Command::new(std::env::current_exe().unwrap());
+            c.args([
+                "--exact",
+                "display::open::tests::a_process_to_ask_about",
+                "open::tests::a_process_to_ask_about",
+                arg,
+            ])
+            .env("TEMINO_TEST_WAIT", "1")
+            .env_remove("ANTHROPIC_API_KEY")
+            .env_remove("ANTHROPIC_AUTH_TOKEN")
+            .stdout(std::process::Stdio::null());
+            if let Some(key) = key {
+                c.env("ANTHROPIC_API_KEY", key);
+            }
+            let mut child = c.spawn().unwrap();
+            std::thread::sleep(std::time::Duration::from_millis(150));
+            let said = by_key(child.id().into());
+            child.kill().unwrap();
+            child.wait().unwrap();
+            said
+        };
+        assert_eq!(asked("say ANTHROPIC_API_KEY=x please", None), Some(false));
+        assert_eq!(asked("hello", Some("x")), Some(true));
+        assert_eq!(by_key(i64::MAX), None);
+        // launchd is the system's own, and does not say.
+        assert_eq!(by_key(1), None);
     }
 
     #[test]

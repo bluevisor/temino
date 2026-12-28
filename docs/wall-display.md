@@ -55,6 +55,12 @@ busy with, and the Mac's CPU, memory, disk, network
 speed, temperature and fans, and the Wi-Fi network's name if you turn that on. **Never sent:** prompts,
 commands, tool output, full paths or keys.
 
+**Plan or API:** a session counts as billed by use when its process has an API key
+or a cloud provider's switch in its environment, its replies come through a
+gateway, or the account has no plan; when that can't be told, nothing is claimed.
+Not noticed: an Anthropic key that comes from a settings file or `apiKeyHelper`, a
+key you declined in Claude Code, and use paid for beyond the plan's limits.
+
 **How it works:** `src/display/mod.rs` watches the setting and starts
 `temino display-feed` (`feed.rs`) and ssh; a dropped connection is tried again
 after 10 seconds, and `display.lock` keeps a second Temino from sending too.

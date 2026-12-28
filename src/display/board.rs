@@ -37,8 +37,8 @@ pub struct Board {
 
 /// What cannot change while a process runs.
 struct Proc {
-    /// Started with an API key.
-    api: bool,
+    /// Started with an API key. None until the system has told.
+    api: Option<bool>,
     tty: Option<PathBuf>,
 }
 
@@ -52,7 +52,10 @@ impl Board {
         self.open = open.len();
         self.procs.retain(|pid, _| open.iter().any(|o| o.pid == *pid));
         for o in &open {
-            self.procs.entry(o.pid).or_insert_with(|| Proc { api: open::has_api_key(o.pid), tty: focus::tty(o.pid) });
+            let p = self.procs.entry(o.pid).or_insert_with(|| Proc { api: None, tty: focus::tty(o.pid) });
+            if p.api.is_none() {
+                p.api = open::by_key(o.pid);
+            }
         }
         self.plan.refresh(claude);
         self.moved(now);
@@ -131,9 +134,28 @@ impl Board {
         self.loading = Some((path, done));
     }
 
-    /// Billed by use: its own key, or an account without a plan.
-    fn by_use(&self, p: &Proc) -> bool {
-        p.api || self.plan.account().api
+    /// Whether a session is billed by use: it goes through a gateway, has its own
+    /// key, or the account has no plan. None when that can't be told, which must
+    /// not read as "the plan covers it".
+    fn by_use(&self, s: &Session, open: Option<&Open>) -> Option<bool> {
+        let p = self.procs.get(&open?.pid)?;
+        if s.gateway() {
+            return Some(true);
+        }
+        if p.api? {
+            return Some(true);
+        }
+        self.plan.account().api
+    }
+
+    /// The sessions billed by use, and since when.
+    pub fn billed(&self) -> Vec<(String, i64)> {
+        let by_use = |(path, open): &(PathBuf, Option<Open>)| {
+            let open = open.as_ref()?;
+            let s = self.sessions.get(path)?;
+            (self.by_use(s, Some(open)) == Some(true)).then(|| (open.id.chars().take(8).collect(), open.started))
+        };
+        self.cards.iter().filter_map(by_use).collect()
     }
 
     pub fn json(&self, now: i64) -> Value {
@@ -144,8 +166,7 @@ impl Board {
         let open = self.cards.iter().find(|c| Some(&c.0) == self.focus.as_ref()).and_then(|c| c.1.as_ref());
         v["session"]["ultracode"] = focus.ultracode(open.map_or(0, |o| o.started)).into();
         // Who pays for it; a session that has ended doesn't say.
-        if let Some(p) = open.and_then(|o| self.procs.get(&o.pid)) {
-            let api = self.by_use(p);
+        if let Some(api) = self.by_use(focus, open) {
             v["session"]["api"] = api.into();
             v["session"]["plan"] = if api { "" } else { &self.plan.account().plan }.into();
         }
@@ -160,8 +181,7 @@ impl Board {
             if a.running > 0 && card["status"] == "THINKING" {
                 card["status"] = "DELEGATING".into();
             }
-            let key = open.as_ref().and_then(|o| self.procs.get(&o.pid));
-            card["api"] = key.is_some_and(|p| self.by_use(p)).into();
+            card["api"] = (self.by_use(s, open.as_ref()) == Some(true)).into();
             card["n"] = n.into();
             card["agents"] = a.running.into();
             card["focus"] = (self.focus.as_ref() == Some(path)).into();

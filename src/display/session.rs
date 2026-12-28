@@ -28,6 +28,9 @@ pub struct Session {
     effort: String,
     /// When ultracode was switched on, or 0. It ends with the process.
     ultracode: i64,
+    /// The newest reply came through an API gateway: Anthropic's own service
+    /// gives each one a request id.
+    gateway: bool,
     started: i64,
     last_event: i64,
     /// Tools running now: id, name, detail, start.
@@ -107,6 +110,10 @@ impl Session {
         self.last_event
     }
 
+    pub fn gateway(&self) -> bool {
+        self.gateway
+    }
+
     pub fn turn_over(&self) -> bool {
         self.turn_over
     }
@@ -178,6 +185,7 @@ impl Session {
                 }
                 if let Some(name) = m["model"].as_str().filter(|n| !n.is_empty() && !n.starts_with('<')) {
                     self.model = name.to_string();
+                    self.gateway = v["requestId"].is_null();
                     self.count(m);
                 }
                 if let Some(t0) = self.asked.take() {
