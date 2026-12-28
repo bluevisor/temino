@@ -6,10 +6,14 @@
 //!   with the longest prefix its name starts with.
 //! - `display_ci_vm`, optional: `NAME=key file,user@host,port`, a machine without
 //!   runners that is on when that port is open on that host.
+//! - `display_ci_load`, optional: `NAME=key file,user@host,command;…`, where to ask how
+//!   busy a box is. The command, if any, goes in front of the question, to reach a VM
+//!   through its host.
 
 use super::{github::gh, keep, run};
 use crate::store::Locked;
 use serde_json::{json, Value};
+use std::collections::HashMap;
 use std::process::Command;
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
@@ -17,12 +21,30 @@ use std::time::{Duration, Instant};
 const EVERY: Duration = Duration::from_secs(60);
 /// Which repositories have runners changes rarely, and asking is a call for each.
 const FIND: Duration = Duration::from_secs(60 * 60);
+const LOAD_EVERY: Duration = Duration::from_secs(20);
+/// Older than this it says nothing about now.
+const LOAD_GOOD: Duration = Duration::from_secs(90);
+
+/// Linux answers in percent and KB; a Mac with its idle share and page counts. No
+/// single quotes: it travels inside them.
+const PROBE: &str = r#"if [ -r /proc/stat ]; then t() { read -r _ a b c d e f g h _ < /proc/stat; echo $((a+b+c+d+e+f+g+h)) $((d+e)); }; set -- $(t); sleep 2; set -- $* $(t); echo cpu $(( 100 - 100 * ($4 - $2) / ($3 - $1) )); while read -r k v _; do case $k in MemTotal:) m=$v;; MemAvailable:) echo ram $((m - v)) $m;; esac; done < /proc/meminfo; else top -l 2 -n 0 -s 2 | sed -n "s/^CPU usage.* \([0-9]*\)[.0-9]*% idle.*/idle \1/p" | tail -1; sysctl hw.memsize hw.pagesize; vm_stat; fi"#;
 
 /// Name on the display and runner name prefix.
 type Boxes = Vec<(String, String)>;
 
 #[derive(Clone, Default)]
-pub struct Ci(Arc<Mutex<Value>>);
+pub struct Ci {
+    boxes: Arc<Mutex<Value>>,
+    loads: Arc<Mutex<HashMap<String, (Usage, Instant)>>>,
+}
+
+/// Percent, and GB.
+#[derive(Clone, Copy, Debug, PartialEq)]
+struct Usage {
+    cpu: u64,
+    used: f64,
+    total: f64,
+}
 
 #[derive(Debug, PartialEq)]
 struct Runner {
@@ -38,9 +60,18 @@ impl Ci {
     pub fn watch(&self) {
         let Some(account) = account() else { return };
         if let Some((old, _)) = keep::load("ci.json", Duration::from_secs(10 * 60)) {
-            *self.0.locked() = old;
+            *self.boxes.locked() = old;
         }
-        let shared = self.0.clone();
+        for (name, at) in asked() {
+            let loads = self.loads.clone();
+            std::thread::spawn(move || loop {
+                if let Some(l) = load(&at) {
+                    loads.locked().insert(name.clone(), (l, Instant::now()));
+                }
+                std::thread::sleep(LOAD_EVERY);
+            });
+        }
+        let shared = self.boxes.clone();
         std::thread::spawn(move || {
             let mut repos: Vec<String> = vec![];
             let mut found: Option<Instant> = None;
@@ -61,13 +92,77 @@ impl Ci {
     }
 
     pub fn once(&self) {
+        for (name, at) in asked() {
+            if let Some(l) = load(&at) {
+                self.loads.locked().insert(name, (l, Instant::now()));
+            }
+        }
         let v = account().and_then(|a| read(&a, &find(&a)?));
-        *self.0.locked() = v.unwrap_or(Value::Null);
+        *self.boxes.locked() = v.unwrap_or(Value::Null);
     }
 
     pub fn json(&self) -> Value {
-        self.0.locked().clone()
+        let mut v = self.boxes.locked().clone();
+        let loads = self.loads.locked();
+        for b in v["boxes"].as_array_mut().into_iter().flatten() {
+            let load = b["name"].as_str().and_then(|n| loads.get(n));
+            if let Some((l, _)) = load.filter(|(_, at)| at.elapsed() < LOAD_GOOD) {
+                b["cpu"] = json!(l.cpu);
+                b["ram_used"] = json!(l.used);
+                b["ram_total"] = json!(l.total);
+            }
+        }
+        v
     }
+}
+
+/// Box name, and key file, host and command.
+fn asked() -> Vec<(String, String)> {
+    let all = setting("display_ci_load").unwrap_or_default();
+    let pair = |p: &str| p.split_once('=').map(|(n, at)| (n.trim().to_string(), at.trim().to_string()));
+    all.split(';').filter_map(pair).collect()
+}
+
+fn load(at: &str) -> Option<Usage> {
+    let mut parts = at.splitn(3, ',');
+    let (key, host) = (parts.next()?, parts.next()?);
+    let first = parts.next().unwrap_or("");
+    usage(&run::output(ssh(key, host).arg(format!("{first} sh -c '{PROBE}'")))?)
+}
+
+fn usage(out: &str) -> Option<Usage> {
+    // The number after a label, whatever is between: `Pages free:   123.`
+    let after = |label: &str| -> Option<Vec<u64>> {
+        let rest = out.lines().find_map(|l| l.trim().strip_prefix(label))?;
+        rest.split_whitespace().map(|w| w.trim_end_matches('.').parse().ok()).collect()
+    };
+    let one = |label: &str| after(label)?.first().copied();
+    let (cpu, used, total) = match after("ram ") {
+        Some(kb) => (one("cpu ")?, kb.first()? * 1024, kb.get(1)? * 1024),
+        None => {
+            // As in load.rs: without the file cache.
+            let pages = (one("Anonymous pages:")?).saturating_sub(one("Pages purgeable:")?)
+                + one("Pages wired down:")?
+                + one("Pages occupied by compressor:")?;
+            (100u64.saturating_sub(one("idle ")?), pages * one("hw.pagesize:")?, one("hw.memsize:")?)
+        }
+    };
+    let gb = |b: u64| (b as f64 / (1u64 << 30) as f64 * 10.0).round() / 10.0;
+    (total > 0).then(|| Usage { cpu: cpu.min(100), used: gb(used), total: gb(total) })
+}
+
+/// ssh with only that key, and nothing that could ask a person.
+fn ssh(key: &str, host: &str) -> Command {
+    let mut c = Command::new("/usr/bin/ssh");
+    c.args(["-F", "/dev/null", "-i", key, "-o", "IdentitiesOnly=yes", "-o", "IdentityAgent=none"]).args([
+        "-o",
+        "BatchMode=yes",
+        "-o",
+        "ConnectTimeout=6",
+        "--",
+        host,
+    ]);
+    c
 }
 
 fn setting(name: &str) -> Option<String> {
@@ -188,12 +283,8 @@ fn vm(setting: &str) -> Option<Value> {
     let (name, rest) = setting.split_once('=')?;
     let [key, host, port] = rest.split(',').collect::<Vec<_>>()[..] else { return None };
     let port: u16 = port.trim().parse().ok()?;
-    let out = run::output(
-        Command::new("/usr/bin/ssh")
-            .args(["-F", "/dev/null", "-i", key, "-o", "IdentitiesOnly=yes", "-o", "IdentityAgent=none"])
-            .args(["-o", "BatchMode=yes", "-o", "ConnectTimeout=6", "--", host])
-            .arg(format!("nc -z -w 2 127.0.0.1 {port} >/dev/null 2>&1 && echo on || echo off")),
-    );
+    let out =
+        run::output(ssh(key, host).arg(format!("nc -z -w 2 127.0.0.1 {port} >/dev/null 2>&1 && echo on || echo off")));
     let state = match out.as_deref().map(str::trim) {
         Some("on") => "on",
         Some("off") => "off",
@@ -225,5 +316,17 @@ mod tests {
         let repos: Vec<String> = ["a", "b", "c"].map(String::from).to_vec();
         assert_eq!(each(&repos, |r| Some(r.len())), Some(vec![1, 1, 1]));
         assert_eq!(each(&repos, |r| (r != "b").then_some(1)), None);
+    }
+
+    #[test]
+    fn usage_from_linux_and_from_a_mac() {
+        let got = usage("cpu 37\nram 4194304 16777216\n").unwrap();
+        assert_eq!(got, Usage { cpu: 37, used: 4.0, total: 16.0 });
+        let mac = "idle 90\nhw.memsize: 8589934592\nhw.pagesize: 4096\nPages wired down:   262144.\n\
+            Pages purgeable:  10.\nAnonymous pages: 524298.\nPages occupied by compressor:  262144.\n";
+        assert_eq!(usage(mac).unwrap(), Usage { cpu: 10, used: 4.0, total: 8.0 });
+        assert_eq!(usage(""), None);
+        assert_eq!(usage("cpu 5\nram 1 0\n"), None);
+        assert!(!PROBE.contains('\''));
     }
 }
