@@ -30,15 +30,18 @@ Pi, that is one file, `/etc/avahi/services/temino-display.service`:
 </service-group>
 ```
 
-Anyone on the network can announce one, so nothing is sent until you pick it.
-The first connection keeps the display's ssh host key, and one that changes
-later is refused.
+Anyone on the network can announce one, so nothing is sent until you pick it,
+and picking it trusts it: the first connection keeps its ssh host key, and one
+that changes later is refused. To check the key first, connect once with `ssh`
+yourself; an address you type in has to be one `ssh` already knows.
 
 | Setting | |
 |---|---|
 | `display` | `user@host`; empty or `off` for none |
+| `display_picked` | the address picked in Settings from the ones found |
 | `display_last` | the address turned off, for turning it on again |
 | `display_key` | a private key used for this alone, e.g. `~/.ssh/wall`; else ssh's own setup |
+| `display_wifi` | `on` sends the name of the Wi-Fi network. macOS tells it only to an app with Location permission, so Temino asks for that; programs you run in Temino then have it too |
 | `display_github` | a GitHub account `gh` is signed in to: its year of squares, asked hourly |
 | `display_ci` | a GitHub account whose self-hosted runners to show, asked every minute |
 | `display_ci_boxes` | `NAME=prefix,…`: the machines, by how their runners' names start |
@@ -48,7 +51,8 @@ later is refused.
 **Sent:** session titles, project names, tool names, short descriptions, file
 names, model and effort, token counts, an estimated API cost, plan limits, a
 GitHub count per day, whether CI machines are up and the repositories they are
-busy with, and the Mac's CPU and memory. **Never sent:** prompts,
+busy with, and the Mac's CPU, memory, disk, network
+speed, temperature and fans, and the Wi-Fi network's name if you turn that on. **Never sent:** prompts,
 commands, tool output, full paths or keys.
 
 **How it works:** `src/display/mod.rs` watches the setting and starts

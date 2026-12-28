@@ -3,10 +3,12 @@
 //! so a line holds session titles, project names, tool names, short descriptions
 //! and file names, and never prompts, commands, tool output or full paths.
 
-use super::{board, ci, github, limits, load, time, usage};
+use super::{board, ci, github, limits, load, mac, time, usage};
+use crate::store::Locked;
 
-use std::io::Write;
+use std::io::{IsTerminal, Write};
 use std::path::Path;
+use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
 pub fn run(once: bool) {
@@ -40,6 +42,12 @@ pub fn run(once: bool) {
         ci.watch()
     }
     let mut load = load::Load::new();
+    let mut mac = mac::Mac::new();
+    let mut last_mac: Option<Instant> = None;
+    let wifi = Arc::new(Mutex::new(None));
+    if !once {
+        hear_wifi(wifi.clone());
+    }
     let mut last_find: Option<Instant> = None;
     let mut last_sent: Option<(String, Instant)> = None;
 
@@ -67,6 +75,12 @@ pub fn run(once: bool) {
         v["ci"] = ci.json();
         load.sample(now);
         v["load"] = load.json(now);
+        if due(last_mac, 2) {
+            mac.sample();
+            last_mac = Some(Instant::now());
+        }
+        v["mac"] = mac.json();
+        v["mac"]["wifi"] = wifi.locked().clone().into();
         let body = v.to_string();
         // Send changes at once and a heartbeat every 3 s, so the display can
         // tell "nothing happened" from "the Mac is gone".
@@ -95,6 +109,19 @@ pub fn run(once: bool) {
             }
         }
     }
+}
+
+/// The Wi-Fi network's name from Temino, a line each time it changes; empty
+/// for none to show.
+fn hear_wifi(wifi: Arc<Mutex<Option<String>>>) {
+    if std::io::stdin().is_terminal() {
+        return;
+    }
+    std::thread::spawn(move || {
+        for line in std::io::stdin().lines().map_while(Result::ok) {
+            *wifi.locked() = Some(super::wifi::clean(&line)).filter(|name| !name.is_empty());
+        }
+    });
 }
 
 fn due(last: Option<Instant>, secs: u64) -> bool {

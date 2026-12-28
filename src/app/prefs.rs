@@ -548,6 +548,7 @@ impl App {
                 }
             }
             Action::Wall(on) => self.set_wall(on),
+            Action::WallWifi(on) => self.set_wall_wifi(on),
             Action::UseDisplay(index) => self.use_display(index),
             Action::Edit(field) => {
                 self.finish_field();

@@ -13,6 +13,8 @@
 <key>NSHighResolutionCapable</key><true/>
 <key>NSCameraUsageDescription</key><string>A program running in Temino wants to use the camera.</string>
 <key>NSMicrophoneUsageDescription</key><string>A program running in Temino wants to use the microphone.</string>
+<key>NSLocationUsageDescription</key><string>macOS needs this to tell Temino the name of your Wi-Fi network, for the wall display. Temino never reads where you are.</string>
+<key>NSLocationWhenInUseUsageDescription</key><string>macOS needs this to tell Temino the name of your Wi-Fi network, for the wall display. Temino never reads where you are.</string>
 <key>NSLocalNetworkUsageDescription</key><string>Temino looks for wall displays, and programs running in it may reach other machines on your network.</string>
 <key>NSBonjourServices</key><array><string>_temino-display._tcp</string></array>
 <key>CFBundleDocumentTypes</key><array><dict>

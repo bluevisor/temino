@@ -153,7 +153,7 @@ fn a_display_found_can_be_used_unless_it_is_already() {
         actions.into_iter().filter(|a| !matches!(a, Action::Section(_))).collect::<Vec<_>>()
     };
     // None yet: the switch and the address.
-    let first = [Action::Wall(false), Action::Edit(Field::Display)];
+    let first = [Action::Wall(false), Action::Edit(Field::Display), Action::WallWifi(true)];
     assert_eq!(drawn(&wall), first);
     wall.found = vec![found("a", true), found("b", false)];
     assert_eq!(drawn(&wall), [&first[..], &[Action::UseDisplay(1)]].concat());

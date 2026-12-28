@@ -230,6 +230,7 @@ pub enum Action {
     Remote(bool),
     /// Send to the wall display, or stop.
     Wall(bool),
+    WallWifi(bool),
     /// Send to the display at this place among the ones found.
     UseDisplay(usize),
     /// Start typing in a text field.
@@ -411,6 +412,7 @@ enum Row {
     Phone,
     /// The wall display's switch, one found on the network, or none yet.
     Wall,
+    WallWifi,
     Found(usize),
     Looking,
     Provider,
@@ -593,7 +595,7 @@ impl Ui<'_> {
                     "Sign in with Apple or Google, then on your phone too".to_owned()
                 },
             ),
-            Row::Wall | Row::Found(_) | Row::Looking => self.wall_label(row, values),
+            Row::Wall | Row::WallWifi | Row::Found(_) | Row::Looking => self.wall_label(row, values),
             Row::Field(Field::Display) => ("Address", "user@host, reached over ssh".to_owned()),
             Row::Phone | Row::Sample => return,
             Row::Connected(index) => (
@@ -737,7 +739,9 @@ impl Ui<'_> {
                 Some(true) => self.button(right, control_y, "Sign Out", Action::Remote(false)),
                 _ => self.button(right, control_y, "Sign In…", Action::Remote(true)),
             },
-            Row::Wall | Row::Found(_) | Row::Looking => self.wall_control(rect, row, values, right, control_y),
+            Row::Wall | Row::WallWifi | Row::Found(_) | Row::Looking => {
+                self.wall_control(rect, row, values, right, control_y)
+            }
             Row::Provider => {
                 let labels = PROVIDERS.map(|p| p.name.to_owned());
                 self.segments(right, control_y, &labels, Some(values.provider), Action::Provider);

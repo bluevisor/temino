@@ -112,6 +112,9 @@ pub struct SettingsState {
     /// The wall displays on the network, looked for while their tab shows.
     #[cfg(target_os = "macos")]
     pub displays: crate::display::Finding,
+    /// The ones drawn, which is what a click means.
+    #[cfg(target_os = "macos")]
+    pub displays_shown: Vec<crate::display::Place>,
     #[cfg(target_os = "macos")]
     pub finder: Option<crate::display::Finder>,
     /// Which of KINDS are installed, as of the Settings tab opening.

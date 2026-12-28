@@ -573,6 +573,8 @@ impl App {
                 #[cfg(target_os = "macos")]
                 displays: Default::default(),
                 #[cfg(target_os = "macos")]
+                displays_shown: Vec::new(),
+                #[cfg(target_os = "macos")]
                 finder: None,
                 installed: [false; KINDS.len()],
                 fetches_installed: [false; FETCHES.len()],

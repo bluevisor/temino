@@ -23,8 +23,7 @@ impl App {
         let on = crate::display::on();
         let address = crate::display::address();
         let host = host_of(&address);
-        let displays = &self.settings.displays;
-        let found = displays.places.iter().map(|place| settings::Found {
+        let found = self.settings.displays_shown.iter().map(|place| settings::Found {
             name: place.name.clone(),
             address: place.address.clone(),
             current: on && place.hosts.iter().any(|known| known.eq_ignore_ascii_case(host)),
@@ -32,14 +31,17 @@ impl App {
         Some(settings::Wall {
             on,
             status: crate::display::status(),
+            wifi: crate::display::wifi::on(),
+            wifi_status: crate::display::wifi::status(),
             found: found.collect(),
-            trouble: displays.trouble.clone(),
+            trouble: self.settings.displays.trouble.clone(),
         })
     }
 
     /// Looks for displays while `show`ing them, and not after.
     #[cfg(target_os = "macos")]
     pub(super) fn find_displays(&mut self, show: bool) {
+        self.settings.displays_shown.clone_from(&self.settings.displays.places);
         if !show {
             self.settings.finder = None;
         } else if self.settings.finder.is_none() {
@@ -66,11 +68,18 @@ impl App {
         let _ = on;
     }
 
+    pub(super) fn set_wall_wifi(&mut self, on: bool) {
+        #[cfg(target_os = "macos")]
+        crate::display::wifi::turn(on);
+        #[cfg(not(target_os = "macos"))]
+        let _ = on;
+    }
+
     pub(super) fn use_display(&mut self, index: usize) {
         self.finish_field();
         #[cfg(target_os = "macos")]
-        if let Some(place) = self.settings.displays.places.get(index) {
-            crate::display::choose(&place.address);
+        if let Some(place) = self.settings.displays_shown.get(index) {
+            crate::display::pick(&place.address);
         }
         #[cfg(not(target_os = "macos"))]
         let _ = index;

@@ -17,6 +17,7 @@ mod github;
 mod keep;
 mod limits;
 mod load;
+mod mac;
 mod open;
 mod pick;
 mod price;
@@ -24,11 +25,12 @@ mod run;
 mod session;
 mod time;
 mod usage;
+pub mod wifi;
 
-pub use discover::{Finder, Finding};
+pub use discover::{Finder, Finding, Place};
 
 use std::fs::File;
-use std::io::{BufReader, Read};
+use std::io::{BufReader, Read, Write};
 use std::process::{Child, Command, Stdio};
 use std::sync::{Mutex, Once};
 use std::time::{Duration, Instant};
@@ -39,6 +41,8 @@ use crate::store::Locked;
 const AGAIN: Duration = Duration::from_secs(10);
 /// How soon a changed setting is noticed.
 const LOOK: Duration = Duration::from_millis(500);
+/// How often the Wi-Fi network's name is looked at.
+const WIFI: Duration = Duration::from_secs(5);
 /// As much of a line of ssh's as is read at a time.
 const SSH_LINE: u64 = 4096;
 
@@ -52,6 +56,8 @@ struct Target {
     host: String,
     /// A key for this alone, so the other side can limit what it may do.
     key: Option<String>,
+    /// Picked from the ones found, which ssh may not know yet.
+    picked: bool,
 }
 
 fn target() -> Option<Target> {
@@ -60,7 +66,8 @@ fn target() -> Option<Target> {
         Some(rest) => format!("{}/{rest}", std::env::var("HOME").unwrap_or_default()),
         None => key,
     });
-    Some(Target { host, key })
+    let picked = crate::setting("display_picked").as_ref() == Some(&host);
+    Some(Target { host, key, picked })
 }
 
 /// The address to send to, or the one it was before it was turned off.
@@ -80,6 +87,12 @@ pub fn choose(address: &str) {
     let before = self::address();
     crate::save_setting("display_last", if address.is_empty() { &before } else { address });
     crate::save_setting("display", address);
+}
+
+/// Sends to a display picked in Settings from the ones found.
+pub fn pick(address: &str) {
+    crate::save_setting("display_picked", address);
+    choose(address);
 }
 
 /// How sending goes, for the host it goes to.
@@ -115,7 +128,7 @@ pub fn status() -> String {
 fn plain(said: &str) -> String {
     let known = [
         ("IDENTIFICATION HAS CHANGED", "Not the same machine as before (its ssh host key changed)"),
-        ("Host key verification failed", "Not the same machine as before (its ssh host key changed)"),
+        ("Host key verification failed", "ssh doesn't know it yet: connect to it once with ssh"),
         ("Permission denied", "It doesn't accept this Mac's ssh key"),
         ("Could not resolve", "Can't find it on the network"),
         ("timed out", "It doesn't answer"),
@@ -133,7 +146,10 @@ fn plain(said: &str) -> String {
 pub fn start() {
     static STARTED: Once = Once::new();
     STARTED.call_once(|| {
-        let _ = std::thread::Builder::new().name("display".into()).spawn(|| watch());
+        let _ = std::thread::Builder::new().name("display".into()).spawn(|| {
+            wifi::ask();
+            watch()
+        });
     });
 }
 
@@ -179,10 +195,15 @@ fn ssh(target: &Target) -> Command {
     let mut ssh = Command::new("/usr/bin/ssh");
     ssh.args(["-T", "-o", "BatchMode=yes", "-o", "ConnectTimeout=6"]);
     ssh.args(["-o", "ServerAliveInterval=4", "-o", "ServerAliveCountMax=3"]);
-    // A display picked in Settings is new to ssh, and there's nobody to ask:
-    // its host key is kept the first time, and must be the same ever after.
     // VERBOSE says when it's in.
-    ssh.args(["-o", "StrictHostKeyChecking=accept-new", "-o", "LogLevel=VERBOSE"]);
+    ssh.args(["-o", "LogLevel=VERBOSE"]);
+    // Whatever your ssh setup lends other machines, a display gets none of it.
+    ssh.args(["-a", "-x", "-o", "ClearAllForwardings=yes", "-o", "PermitLocalCommand=no"]);
+    if target.picked {
+        // Picking it was the yes that ssh would ask for here: its host key is
+        // kept the first time, and must be the same ever after.
+        ssh.args(["-o", "StrictHostKeyChecking=accept-new"]);
+    }
     if let Some(key) = &target.key {
         // This key and nothing else: no agent asking to be unlocked.
         ssh.args(["-F", "/dev/null", "-i", key, "-o", "IdentitiesOnly=yes", "-o", "IdentityAgent=none"]);
@@ -197,10 +218,11 @@ fn send(target: &Target) -> std::io::Result<String> {
     let mut feed = Command::new(std::env::current_exe()?)
         .arg("display-feed")
         .env_remove("CLAUDECODE")
-        .stdin(Stdio::null())
+        .stdin(Stdio::piped())
         .stdout(Stdio::piped())
         .stderr(Stdio::null())
         .spawn()?;
+    let mut names = feed.stdin.take();
     let Some(lines) = feed.stdout.take() else { return end(feed).map(|()| String::new()) };
     let ssh = ssh(target).stdin(lines).stdout(Stdio::null()).stderr(Stdio::piped()).spawn();
     let mut ssh = match ssh {
@@ -212,7 +234,20 @@ fn send(target: &Target) -> std::io::Result<String> {
     };
     let host = target.clone();
     let said = ssh.stderr.take().map(|err| std::thread::spawn(move || listen(err, &host)));
+    let (mut wifi, mut looked) = (None, None::<Instant>);
     while ssh.try_wait()?.is_none() && self::target().as_ref() == Some(target) {
+        if looked.is_none_or(|at| at.elapsed() >= WIFI) {
+            looked = Some(Instant::now());
+            let now = match wifi::look() {
+                wifi::Wifi::Named(name) => name,
+                _ => String::new(),
+            };
+            if wifi.as_ref() != Some(&now) {
+                // A feed that ended takes ssh with it, and both start again.
+                let _ = names.as_mut().map(|names| writeln!(names, "{now}"));
+                wifi = Some(now);
+            }
+        }
         std::thread::sleep(LOOK);
     }
     // The feed first: with nobody left to write, ssh's error output ends too.
@@ -312,7 +347,7 @@ mod tests {
     fn what_ssh_says_becomes_one_plain_line() {
         assert!(plain("me@wall: Permission denied (publickey).").contains("ssh key"));
         assert!(plain("a\nb").ends_with('b') && !plain("").is_empty());
-        let target = Target { host: "x".into(), key: None };
+        let target = Target { host: "x".into(), key: None, picked: false };
         let said = listen(&b"Authenticated to x ([::1]:22) using \"publickey\".\nTransferred: sent 1\nsh: temino-display: not found\n"[..], &target);
         assert_eq!(said, "sh: temino-display: not found");
         assert_eq!(*STATE.locked(), Some(("x".to_owned(), State::Sending)));
@@ -323,10 +358,14 @@ mod tests {
         let words = |target: &Target| -> Vec<String> {
             ssh(target).get_args().map(|arg| arg.to_string_lossy().into_owned()).collect()
         };
-        let plain = words(&Target { host: "-oProxyCommand=x".into(), key: None });
+        let plain = words(&Target { host: "-oProxyCommand=x".into(), key: None, picked: false });
         assert_eq!(plain[plain.len() - 3..], ["--", "-oProxyCommand=x", RECEIVER]);
         assert!(!plain.contains(&"-i".to_owned()));
-        let keyed = words(&Target { host: "me@wall".into(), key: Some("/k".into()) });
+        // Nothing lent, and a new host key taken only for one you picked.
+        assert!(plain.contains(&"-a".to_owned()) && plain.contains(&"ClearAllForwardings=yes".to_owned()));
+        assert!(!plain.iter().any(|word| word.contains("accept-new")));
+        let keyed = words(&Target { host: "me@wall".into(), key: Some("/k".into()), picked: true });
+        assert!(keyed.iter().any(|word| word.contains("accept-new")));
         assert!(keyed.windows(2).any(|w| w == ["-i", "/k"]) && keyed.contains(&"IdentityAgent=none".to_owned()));
     }
 

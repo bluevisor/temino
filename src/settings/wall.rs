@@ -10,6 +10,9 @@ pub struct Wall {
     pub on: bool,
     /// How sending goes, in words.
     pub status: String,
+    /// The Wi-Fi network's name goes along, and how that goes.
+    pub wifi: bool,
+    pub wifi_status: String,
     pub found: Vec<Found>,
     /// Why this network can't be looked at.
     pub trouble: Option<String>,
@@ -27,7 +30,7 @@ pub struct Found {
 impl Ui<'_> {
     pub(super) fn wall(&mut self, x: f32, y: f32, width: f32, values: &Values) -> f32 {
         let Some(wall) = &values.wall else { return y };
-        let rows = [Row::Wall, Row::Field(Field::Display)];
+        let rows = [Row::Wall, Row::Field(Field::Display), Row::WallWifi];
         let y = self.section(x, y, width, "Wall Display", &rows, values);
         let found: Vec<Row> = match wall.found.len() {
             0 => vec![Row::Looking],
@@ -40,6 +43,7 @@ impl Ui<'_> {
         let Some(wall) = &values.wall else { return ("", String::new()) };
         match row {
             Row::Wall => ("Show Claude Code sessions on a wall display", wall.status.clone()),
+            Row::WallWifi => ("Show the Wi-Fi network's name", wall.wifi_status.clone()),
             Row::Found(index) => {
                 let found = &wall.found[index];
                 let now = if found.current { "In use · " } else { "" };
@@ -56,6 +60,7 @@ impl Ui<'_> {
         let Some(wall) = &values.wall else { return };
         match row {
             Row::Wall => self.toggle(right, rect.y, wall.on, Action::Wall(!wall.on)),
+            Row::WallWifi => self.toggle(right, rect.y, wall.wifi, Action::WallWifi(!wall.wifi)),
             Row::Found(index) if !wall.found[index].current => {
                 self.button(right, control_y, "Use", Action::UseDisplay(index))
             }

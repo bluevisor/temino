@@ -46,7 +46,7 @@ impl Finder {
         let _ = std::thread::Builder::new().name("find displays".into()).spawn(move || {
             let mut told = None;
             let mut tell = |finding: &Finding| {
-                let now = Some((finding.clone(), super::status()));
+                let now = Some((finding.clone(), (super::status(), super::wifi::status())));
                 if told != now {
                     tell(finding.clone());
                     told = now;
@@ -114,6 +114,8 @@ fn look(stop: &AtomicBool, tell: &mut impl FnMut(&Finding)) -> i32 {
             h.place = resolve(&h.name, h.interface);
             h.ask_at = Instant::now() + AGAIN;
         }
+        // In the order they were found: one that turns up doesn't push the
+        // others from under the pointer.
         let mut places: Vec<Place> = Vec::new();
         for place in heard.iter().filter_map(|h| h.place.as_ref()) {
             // One on Wi-Fi and on a cable is one display.
@@ -121,7 +123,6 @@ fn look(stop: &AtomicBool, tell: &mut impl FnMut(&Finding)) -> i32 {
                 places.push(place.clone());
             }
         }
-        places.sort_by(|a, b| a.name.cmp(&b.name));
         tell(&Finding { places, trouble: None });
     }
     0
@@ -174,7 +175,8 @@ fn place(name: &str, host: &str, port: u16, record: &[u8]) -> Option<Place> {
             && text.starts_with(|c: char| c.is_ascii_alphanumeric())
             && text.chars().all(|c| c.is_ascii_alphanumeric() || also.contains(c))
     };
-    if !word(host, ".-") || port == 0 {
+    // Names on this network only: somewhere else has to be typed in.
+    if !word(host, ".-") || !host.to_ascii_lowercase().ends_with(".local") || port == 0 {
         return None;
     }
     let at = match user(record) {
@@ -318,7 +320,7 @@ mod tests {
 
     #[test]
     fn a_bad_answer_makes_no_address() {
-        for host in ["", "-oProxyCommand=x", "a b.local", "a;b", "a\nb"] {
+        for host in ["", "evil.example.com", "local", "-oProxyCommand=x", "a b.local", "a;b", "a\nb"] {
             assert_eq!(place("x", host, 22, b""), None, "{host}");
         }
         assert_eq!(place("x", "pi.local", 22, b"\x0auser=-oX=y"), None);
