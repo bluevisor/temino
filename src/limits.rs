@@ -81,6 +81,9 @@ pub const SMALL_FILE: usize = 1 << 20;
 /// How much of an agent's transcript is read at a time; a line longer than
 /// this (none is) is skipped.
 pub const TRANSCRIPT_READ: usize = 16 << 20;
+/// One line of a transcript, for the wall display: a longer one is passed over.
+#[cfg(target_os = "macos")]
+pub const TRANSCRIPT_LINE: usize = 64 << 20;
 /// Text files bigger than this open in the system's app, not the viewer.
 pub const VIEWER_TEXT: u64 = 16 << 20;
 
@@ -207,6 +210,35 @@ pub fn read_line(reader: &mut impl BufRead, limit: usize) -> std::io::Result<Opt
     Ok(Some(line))
 }
 
+/// One line of a file that's still being written, its newline included, into
+/// `line`; the bytes it took up, or 0 where no whole line is left. One over
+/// `limit` counts, but leaves `line` empty.
+#[cfg(target_os = "macos")]
+pub fn read_whole_line(reader: &mut impl BufRead, line: &mut Vec<u8>, limit: usize) -> std::io::Result<usize> {
+    line.clear();
+    let mut read = reader.by_ref().take(limit as u64).read_until(b'\n', line)?;
+    if line.ends_with(b"\n") {
+        return Ok(read);
+    }
+    if read < limit {
+        return Ok(0);
+    }
+    line.clear();
+    loop {
+        let part = reader.fill_buf()?;
+        if part.is_empty() {
+            return Ok(0);
+        }
+        let end = part.iter().position(|&b| b == b'\n');
+        let used = end.map_or(part.len(), |at| at + 1);
+        reader.consume(used);
+        read += used;
+        if end.is_some() {
+            return Ok(read);
+        }
+    }
+}
+
 /// Reads past the rest of a line `read_line` refused, keeping none of it.
 pub fn skip_line(reader: &mut impl BufRead) -> std::io::Result<()> {
     reader.skip_until(b'\n').map(drop)
@@ -268,6 +300,17 @@ pub fn product(factors: &[usize]) -> Option<usize> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[cfg(target_os = "macos")]
+    #[test]
+    fn whole_lines_only_and_long_ones_passed_over() {
+        let (mut from, mut line) = (&b"ab\nabcdefgh\ncd\nhalf"[..], Vec::new());
+        let mut next = || read_whole_line(&mut from, &mut line, 5).map(|n| (n, line.clone())).unwrap();
+        assert_eq!(next(), (3, b"ab\n".to_vec()));
+        assert_eq!(next(), (9, Vec::new()));
+        assert_eq!(next(), (3, b"cd\n".to_vec()));
+        assert_eq!(next().0, 0);
+    }
 
     #[test]
     fn a_bounded_buffer_refuses_what_would_take_it_past_its_limit() {

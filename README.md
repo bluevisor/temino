@@ -158,6 +158,9 @@ you; each request is a line of JSON, `{"method": …, "params": {…}}`, and so
 is each answer. `src/api.rs` lists the methods. As with tmux, anything running
 as you can drive Temino; `api=off` in the settings file turns the socket off.
 
+`temino display user@host` shows your Claude Code sessions on a screen on the
+wall, through ssh (macOS; [what it sends](docs/wall-display.md)).
+
 ## Keys
 
 **Cmd** below is the shortcut modifier: Alt on Haiku (its Command key), ⌘ on

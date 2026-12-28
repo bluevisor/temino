@@ -1,0 +1,28 @@
+# The wall display
+
+`temino display user@host` (or `display=user@host` in the settings file) sends
+the state of this Mac's Claude Code sessions to another machine over ssh, for a
+screen on the wall. macOS only, off unless set, and only while Temino runs.
+`temino display off` stops it.
+
+On the other side, ssh gets one line of JSON whenever something changes, and at
+least every 3 seconds, on the stdin of the login shell or of the key's forced
+command (`command="…"` in `authorized_keys`), which keeps the newest. See a line
+with `temino display-feed --once`; `display-feed --send` sends without a window.
+
+| Setting | |
+|---|---|
+| `display` | `user@host`; empty or `off` for none |
+| `display_key` | a private key used for this alone, e.g. `~/.ssh/wall`; else ssh's own setup |
+| `display_github` | a GitHub account `gh` is signed in to: its year of squares, asked hourly |
+
+**Sent:** session titles, project names, tool names, short descriptions, file
+names, model and effort, token counts, an estimated API cost, plan limits, a
+GitHub count per day, and the Mac's CPU and memory. **Never sent:** prompts,
+commands, tool output, full paths or keys.
+
+**How it works:** `src/display/mod.rs` watches the setting and starts
+`temino display-feed` (`feed.rs`) and ssh; a dropped connection is tried again
+after 10 seconds, and `display.lock` keeps a second Temino from sending too.
+Transcripts are read from `~/.claude/projects`, only what was appended.
+API prices are in `price.rs`: update them when they change.

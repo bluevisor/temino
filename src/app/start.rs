@@ -4,6 +4,8 @@ pub fn run(receiver: Receiver<Msg>, sender: Sender<Msg>, width: u32, height: u32
     remote::register(platform::window_no(), sender.clone());
     remote::start();
     crate::api::start();
+    #[cfg(target_os = "macos")]
+    crate::display::start();
     let mut app = match App::new(sender, width, height, start) {
         Ok(app) => app,
         Err(error) => {

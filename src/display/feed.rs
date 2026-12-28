@@ -1,0 +1,109 @@
+//! `temino display-feed`: prints a JSON line about the active Claude Code
+//! sessions, every second or so, for ssh to carry. The display hangs in a room,
+//! so a line holds session titles, project names, tool names, short descriptions
+//! and file names, and never prompts, commands, tool output or full paths.
+
+use super::{board, github, limits, load, time, usage};
+
+use std::io::Write;
+use std::path::Path;
+use std::time::{Duration, Instant};
+
+pub fn run(once: bool) {
+    let Ok(home) = std::env::var("HOME") else { return };
+    let claude = Path::new(&home).join(".claude");
+    let root = claude.join("projects");
+
+    let mut board = board::Board::default();
+    let mut usage = usage::Usage::default();
+    let limits = limits::Limits::default();
+    if once {
+        limits.once()
+    } else {
+        limits.watch()
+    }
+    let github = github::Github::default();
+    if once {
+        github.once()
+    } else {
+        github.watch()
+    }
+    let mut load = load::Load::new();
+    let mut last_find: Option<Instant> = None;
+    let mut last_usage: Option<Instant> = None;
+    let mut last_sent: Option<(String, Instant)> = None;
+
+    if !once {
+        leave_with_temino();
+    }
+    loop {
+        if due(last_find, 3) {
+            board.find(&claude, time::now_ms());
+            last_find = Some(Instant::now());
+        }
+        board.poll();
+
+        // The first screen should not wait for a week of history.
+        if (last_sent.is_some() || once) && due(last_usage, 20) {
+            usage.refresh(&root, time::now_ms());
+            last_usage = Some(Instant::now());
+        }
+
+        let now = time::now_ms();
+        let mut v = board.json(now);
+        v["usage"] = usage.json(now);
+        for card in v["sessions"].as_array_mut().into_iter().flatten() {
+            let id = card["id"].as_str().unwrap_or("");
+            if let Some(cost) = usage.billed(id) {
+                card["cost"] = cost;
+            }
+        }
+        v["limits"] = limits.json();
+        v["github"] = github.json();
+        load.sample(now);
+        v["load"] = load.json(now);
+        let body = v.to_string();
+        // Send changes at once and a heartbeat every 3 s, so the display can
+        // tell "nothing happened" from "the Mac is gone".
+        let send = match &last_sent {
+            Some((prev, at)) => *prev != body || at.elapsed() >= Duration::from_secs(3),
+            None => true,
+        };
+        if send {
+            let mut out = std::io::stdout().lock();
+            // A closed pipe means ssh dropped; Temino starts both again.
+            if writeln!(out, "{body}").and_then(|_| out.flush()).is_err() {
+                return;
+            }
+            last_sent = Some((body, Instant::now()));
+        }
+        if once {
+            return;
+        }
+        // A change of pane should show at once, so look for that more often.
+        for _ in 0..4 {
+            std::thread::sleep(Duration::from_millis(170));
+            if board.moved(time::now_ms()) {
+                board.find(&claude, time::now_ms());
+                last_find = Some(Instant::now());
+                break;
+            }
+        }
+    }
+}
+
+fn due(last: Option<Instant>, secs: u64) -> bool {
+    last.is_none_or(|t| t.elapsed() >= Duration::from_secs(secs))
+}
+
+/// Temino is gone (it quit, or crashed): this goes too, even in the middle of
+/// a long read.
+fn leave_with_temino() {
+    let temino = std::os::unix::process::parent_id();
+    std::thread::spawn(move || loop {
+        if std::os::unix::process::parent_id() != temino {
+            std::process::exit(0);
+        }
+        std::thread::sleep(Duration::from_secs(1));
+    });
+}
