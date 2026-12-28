@@ -2,17 +2,58 @@
 //! every session and subagent, the plan's apart from what is billed as API use.
 
 use super::{price, session::usage_of, time};
+use crate::store::Locked;
 use memchr::memmem;
 use serde_json::{json, Value};
-use std::collections::{hash_map::DefaultHasher, HashMap};
+use std::collections::{hash_map::DefaultHasher, HashMap, HashSet};
 use std::fs::File;
 use std::hash::{Hash, Hasher};
 use std::io::{BufReader, Seek, SeekFrom};
 use std::path::{Path, PathBuf};
+use std::sync::{Arc, Mutex};
 use std::time::{Duration, SystemTime};
 
 const HOUR: i64 = 3_600_000;
 const WEEK: i64 = 7 * 24 * HOUR;
+const EVERY: Duration = Duration::from_secs(20);
+
+/// The newest count. A week of transcripts takes many seconds to read the first
+/// time, and the rest of the display must not wait for it.
+#[derive(Clone, Default)]
+pub struct Counted(Arc<Mutex<(Value, HashMap<String, Value>)>>);
+
+impl Counted {
+    pub fn watch(&self, root: PathBuf) {
+        let shared = self.clone();
+        std::thread::spawn(move || {
+            let mut usage = Usage::default();
+            loop {
+                shared.count(&mut usage, &root);
+                std::thread::sleep(EVERY);
+            }
+        });
+    }
+
+    pub fn once(&self, root: &Path) {
+        self.count(&mut Usage::default(), root);
+    }
+
+    fn count(&self, usage: &mut Usage, root: &Path) {
+        let now = time::now_ms();
+        usage.refresh(root, now);
+        let ids: HashSet<&str> = usage.messages.values().filter(|m| m.api).map(|m| m.session.as_str()).collect();
+        let bills = ids.into_iter().filter_map(|id| Some((id.to_string(), usage.billed(id)?))).collect();
+        *self.0.locked() = (usage.json(now), bills);
+    }
+
+    pub fn json(&self) -> Value {
+        self.0.locked().0.clone()
+    }
+
+    pub fn billed(&self, session: &str) -> Option<Value> {
+        self.0.locked().1.get(session).cloned()
+    }
+}
 
 struct Reply {
     at: i64,
@@ -27,7 +68,7 @@ struct Reply {
 }
 
 #[derive(Default)]
-pub struct Usage {
+struct Usage {
     offsets: HashMap<PathBuf, u64>,
     /// By message id, because resumed sessions copy old lines into a new file.
     messages: HashMap<u64, Reply>,
@@ -35,7 +76,7 @@ pub struct Usage {
 }
 
 impl Usage {
-    pub fn refresh(&mut self, root: &Path, now: i64) {
+    fn refresh(&mut self, root: &Path, now: i64) {
         self.walk(root, 0);
         self.messages.retain(|_, m| now - m.at < WEEK);
         self.ready = true;
@@ -112,7 +153,7 @@ impl Usage {
         );
     }
 
-    pub fn json(&self, now: i64) -> Value {
+    fn json(&self, now: i64) -> Value {
         if !self.ready {
             return Value::Null;
         }
@@ -148,7 +189,7 @@ impl Usage {
 
     /// What a session was billed over the last 7 days, its subagents included.
     /// None if nothing in it went through an API gateway.
-    pub fn billed(&self, session: &str) -> Option<Value> {
+    fn billed(&self, session: &str) -> Option<Value> {
         let mut costs = self.messages.values().filter(|m| m.api && m.session == session).peekable();
         costs.peek()?;
         Some(cents(costs.filter_map(|m| m.cost).sum()))

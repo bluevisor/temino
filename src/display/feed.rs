@@ -15,7 +15,12 @@ pub fn run(once: bool) {
     let root = claude.join("projects");
 
     let mut board = board::Board::default();
-    let mut usage = usage::Usage::default();
+    let usage = usage::Counted::default();
+    if once {
+        usage.once(&root)
+    } else {
+        usage.watch(root)
+    }
     let limits = limits::Limits::default();
     if once {
         limits.once()
@@ -36,7 +41,6 @@ pub fn run(once: bool) {
     }
     let mut load = load::Load::new();
     let mut last_find: Option<Instant> = None;
-    let mut last_usage: Option<Instant> = None;
     let mut last_sent: Option<(String, Instant)> = None;
 
     if !once {
@@ -47,17 +51,11 @@ pub fn run(once: bool) {
             board.find(&claude, time::now_ms());
             last_find = Some(Instant::now());
         }
-        board.poll();
-
-        // The first screen should not wait for a week of history.
-        if (last_sent.is_some() || once) && due(last_usage, 20) {
-            usage.refresh(&root, time::now_ms());
-            last_usage = Some(Instant::now());
-        }
+        board.poll(once);
 
         let now = time::now_ms();
         let mut v = board.json(now);
-        v["usage"] = usage.json(now);
+        v["usage"] = usage.json();
         for card in v["sessions"].as_array_mut().into_iter().flatten() {
             let id = card["id"].as_str().unwrap_or("");
             if let Some(cost) = usage.billed(id) {

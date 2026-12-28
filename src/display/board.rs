@@ -10,6 +10,7 @@ use super::session::Session;
 use serde_json::{json, Value};
 use std::collections::{HashMap, HashSet};
 use std::path::{Path, PathBuf};
+use std::sync::mpsc::{channel, Receiver, TryRecvError};
 
 const CARDS: usize = 12;
 const AGENTS: usize = 8;
@@ -27,6 +28,9 @@ pub struct Board {
     here: Focus,
     /// The process whose pane has the focus, or had it last.
     pane: Option<i64>,
+    /// A transcript being read from the start, off to the side: some are hundreds
+    /// of MB, and the display must not stand still for that.
+    loading: Option<(PathBuf, Receiver<Session>)>,
 }
 
 /// What cannot change while a process runs.
@@ -84,17 +88,44 @@ impl Board {
         moved
     }
 
-    /// What is new in them.
-    pub fn poll(&mut self) {
-        // One more read whole each time round, after the first screen is out.
-        let next =
-            self.cards.iter().map(|c| &c.0).find(|p| self.sessions.get(*p).is_some_and(|s| !s.is_whole())).cloned();
+    /// What is new in them. With `wait`, everything there is.
+    pub fn poll(&mut self, wait: bool) {
+        self.load(wait);
         for (path, _) in &self.cards {
             let s = self.sessions.entry(path.clone()).or_default();
-            s.follow(path.clone(), self.focus.as_ref() == Some(path) || next.as_ref() == Some(path));
+            s.follow(path.clone(), wait);
             s.poll();
             self.agents.entry(path.clone()).or_default().refresh(path);
         }
+    }
+
+    /// The transcripts so far read only near the end, whole, one at a time and the
+    /// focused one first.
+    fn load(&mut self, wait: bool) {
+        if let Some((path, done)) = &self.loading {
+            match done.try_recv() {
+                Ok(s) => {
+                    if let Some(old) = self.sessions.get_mut(path) {
+                        *old = s;
+                    }
+                }
+                Err(TryRecvError::Empty) => return,
+                Err(TryRecvError::Disconnected) => {}
+            }
+            self.loading = None;
+        }
+        let part = |p: &&PathBuf| self.sessions.get(*p).is_some_and(|s| !s.is_whole());
+        let next = self.focus.iter().chain(self.cards.iter().map(|c| &c.0)).find(part).cloned();
+        let Some(path) = next.filter(|_| !wait) else { return };
+        let (send, done) = channel();
+        let from = path.clone();
+        std::thread::spawn(move || {
+            let mut s = Session::default();
+            s.follow(from, true);
+            s.poll();
+            let _ = send.send(s);
+        });
+        self.loading = Some((path, done));
     }
 
     pub fn json(&self, now: i64) -> Value {
