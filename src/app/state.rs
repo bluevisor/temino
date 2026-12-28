@@ -109,6 +109,11 @@ pub struct SettingsState {
     /// The models Settings' model list offers (None: the provider's
     /// default), as the server last listed them; None while it's asked.
     pub model_choices: Option<Vec<Option<String>>>,
+    /// The wall displays on the network, looked for while their tab shows.
+    #[cfg(target_os = "macos")]
+    pub displays: crate::display::Finding,
+    #[cfg(target_os = "macos")]
+    pub finder: Option<crate::display::Finder>,
     /// Which of KINDS are installed, as of the Settings tab opening.
     pub installed: [bool; KINDS.len()],
     /// Which of fetch::FETCHES are installed, as of opening Settings.

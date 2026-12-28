@@ -151,7 +151,8 @@ impl App {
     /// `TEMINO_RECAP_TEST` came due (see `recap_test`).
     fn fire_recap_test(&mut self, now: Instant) {
         // With TEMINO_MENU_TEST=account, the account menu instead; with
-        // tab or pane, that menu; with settings, the Settings tab.
+        // tab or pane, that menu; with settings or settings-wall, the
+        // Settings tab (on Wall Display).
         let menu = std::env::var("TEMINO_MENU_TEST").unwrap_or_default();
         let kind = match menu.as_str() {
             "account" if self.view.hits.account_hit.w > 0.0 => {
@@ -167,8 +168,11 @@ impl App {
             self.dirty = true;
             return;
         }
-        if menu == "settings" {
+        if menu == "settings" || menu == "settings-wall" {
             self.open_settings();
+            if menu == "settings-wall" {
+                self.settings_action(Action::Section(settings::Section::Wall));
+            }
             self.dirty = true;
             return;
         }

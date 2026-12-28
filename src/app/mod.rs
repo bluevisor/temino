@@ -54,6 +54,7 @@ mod tests;
 mod theme_edit;
 mod timers;
 mod titles;
+mod wall;
 mod zen;
 use chrome::*;
 use layout::*;
@@ -569,6 +570,10 @@ impl App {
                 theme_edit: None,
                 font_choices: Vec::new(),
                 model_choices: None,
+                #[cfg(target_os = "macos")]
+                displays: Default::default(),
+                #[cfg(target_os = "macos")]
+                finder: None,
                 installed: [false; KINDS.len()],
                 fetches_installed: [false; FETCHES.len()],
                 default_terminal: None,
@@ -799,6 +804,11 @@ impl App {
                 self.dirty = true;
             }
             Msg::Models(listed) => self.models_listed(listed),
+            #[cfg(target_os = "macos")]
+            Msg::Displays(finding) => {
+                self.settings.displays = finding;
+                self.dirty = true;
+            }
             Msg::Update(event) => {
                 match event {
                     update::Event::Available(release) => {

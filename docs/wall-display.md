@@ -1,7 +1,7 @@
 # The wall display
 
-`temino display user@host` (or `display=user@host` in the settings file) sends
-the state of this Mac's Claude Code sessions to another machine over ssh, for a
+Settings ▸ Wall Display, `temino display user@host`, or `display=user@host` in
+the settings file sends the state of this Mac's Claude Code sessions to another machine over ssh, for a
 screen on the wall. macOS only, off unless set, and only while Temino runs.
 `temino display off` stops it.
 
@@ -12,9 +12,32 @@ is a key that can do only that (`command="…"` and `restrict` in
 `authorized_keys`). See a line with `temino display-feed --once`;
 `display-feed --send` sends without a window.
 
+**Being found:** a display that announces itself with Bonjour as
+`_temino-display._tcp`, with its ssh port, shows up in Settings and in
+`temino display find`; `user=` in its TXT record says who to sign in as. On a
+Pi, that is one file, `/etc/avahi/services/temino-display.service`:
+
+```xml
+<?xml version="1.0" standalone='no'?>
+<!DOCTYPE service-group SYSTEM "avahi-service.dtd">
+<service-group>
+  <name replace-wildcards="yes">Wall display (%h)</name>
+  <service>
+    <type>_temino-display._tcp</type>
+    <port>22</port>
+    <txt-record>user=me</txt-record>
+  </service>
+</service-group>
+```
+
+Anyone on the network can announce one, so nothing is sent until you pick it.
+The first connection keeps the display's ssh host key, and one that changes
+later is refused.
+
 | Setting | |
 |---|---|
 | `display` | `user@host`; empty or `off` for none |
+| `display_last` | the address turned off, for turning it on again |
 | `display_key` | a private key used for this alone, e.g. `~/.ssh/wall`; else ssh's own setup |
 | `display_github` | a GitHub account `gh` is signed in to: its year of squares, asked hourly |
 | `display_ci` | a GitHub account whose self-hosted runners to show, asked every minute |
