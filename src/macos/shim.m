@@ -718,6 +718,12 @@ temino_titlebar(void* view_handle, double height)
 		if (window == nil)
 			return;
 		sTitlebarHeight = height;
+		// PureDarwin has no window buttons to hand out, so the strip can't be sized
+		// through them; its AppKit takes the height instead, which is how far
+		// down a drag moves the window.
+		SEL band = NSSelectorFromString(@"_pdSetTitlebarBandHeight:");
+		if ([window respondsToSelector:band])
+			((void (*)(id, SEL, CGFloat))objc_msgSend)(window, band, height);
 		place_traffic_lights(window);
 		temino_round_corners(window);
 		NSNotificationCenter* center = NSNotificationCenter.defaultCenter;
@@ -806,6 +812,13 @@ temino_zen(void* view_handle, bool on, double height)
 		NSWindowButton kinds[] = {NSWindowCloseButton, NSWindowMiniaturizeButton, NSWindowZoomButton};
 		for (int i = 0; i < 3; i++)
 			[window standardWindowButton:kinds[i]].hidden = on;
+		// PureDarwin draws the lights itself, with no buttons to hide.
+		SEL lights = NSSelectorFromString(@"_pdSetControlsHidden:");
+		if ([window respondsToSelector:lights])
+			((void (*)(id, SEL, BOOL))objc_msgSend)(window, lights, on);
+		SEL band = NSSelectorFromString(@"_pdSetTitlebarBandHeight:");
+		if ([window respondsToSelector:band])
+			((void (*)(id, SEL, CGFloat))objc_msgSend)(window, band, on ? height : sTitlebarHeight);
 		place_traffic_lights(window);
 	}
 }
