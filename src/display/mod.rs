@@ -20,6 +20,7 @@ mod load;
 mod mac;
 mod open;
 mod pick;
+mod plan;
 mod price;
 mod run;
 mod session;

@@ -62,6 +62,7 @@ pub fn run(once: bool) {
         board.poll(once);
 
         let now = time::now_ms();
+        usage.by_use(board.billed());
         let mut v = board.json(now);
         v["usage"] = usage.json();
         for card in v["sessions"].as_array_mut().into_iter().flatten() {

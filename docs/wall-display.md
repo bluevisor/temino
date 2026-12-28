@@ -49,11 +49,17 @@ yourself; an address you type in has to be one `ssh` already knows.
 | `display_ci_load` | `NAME=key file,user@host,command;…`: how to ask those machines for their CPU, memory and disk |
 
 **Sent:** session titles, project names, tool names, short descriptions, file
-names, model and effort, token counts, an estimated API cost, plan limits, a
+names, model and effort, your plan's name, token counts, an estimated API cost, plan limits, a
 GitHub count per day, whether CI machines are up and the repositories they are
 busy with, and the Mac's CPU, memory, disk, network
-speed, temperature and fans, and the Wi-Fi network's name if you turn that on. **Never sent:** prompts,
+speed, temperature and fans, with an hour of history, and the Wi-Fi network's name if you turn that on. **Never sent:** prompts,
 commands, tool output, full paths or keys.
+
+**Plan or API:** Claude Code notes with each request whether it went by the account
+you signed in to or by a key or token; the newest one decides, and an account
+without a plan counts as billed by use. Before a session's first request, a key or a
+cloud provider's switch in its environment decides. When it can't be told, nothing
+is claimed. Use paid for beyond the plan's limits still shows as the plan.
 
 **How it works:** `src/display/mod.rs` watches the setting and starts
 `temino display-feed` (`feed.rs`) and ssh; a dropped connection is tried again

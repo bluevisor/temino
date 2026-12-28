@@ -20,7 +20,10 @@ const EVERY: Duration = Duration::from_secs(20);
 /// The newest count. A week of transcripts takes many seconds to read the first
 /// time, and the rest of the display must not wait for it.
 #[derive(Clone, Default)]
-pub struct Counted(Arc<Mutex<(Value, HashMap<String, Value>)>>);
+pub struct Counted {
+    counted: Arc<Mutex<(Value, HashMap<String, Value>)>>,
+    by_use: Arc<Mutex<HashMap<String, i64>>>,
+}
 
 impl Counted {
     pub fn watch(&self, root: PathBuf) {
@@ -40,18 +43,30 @@ impl Counted {
 
     fn count(&self, usage: &mut Usage, root: &Path) {
         let now = time::now_ms();
+        usage.by_use = self.by_use.locked().clone();
         usage.refresh(root, now);
-        let ids: HashSet<&str> = usage.messages.values().filter(|m| m.api).map(|m| m.session.as_str()).collect();
+        let ids: HashSet<&str> = usage.messages.values().filter(|m| usage.api(m)).map(|m| m.session.as_str()).collect();
         let bills = ids.into_iter().filter_map(|id| Some((id.to_string(), usage.billed(id)?))).collect();
-        *self.0.locked() = (usage.json(now), bills);
+        *self.counted.locked() = (usage.json(now), bills);
+    }
+
+    /// These sessions are billed by use since then, whatever their replies look
+    /// like: with a key of Anthropic's own, those are the same as the plan's.
+    /// Remembered after a session ends, for as long as this runs.
+    pub fn by_use(&self, sessions: Vec<(String, i64)>) {
+        let mut known = self.by_use.locked();
+        for (id, since) in sessions {
+            let at = known.entry(id).or_insert(since);
+            *at = since.min(*at);
+        }
     }
 
     pub fn json(&self) -> Value {
-        self.0.locked().0.clone()
+        self.counted.locked().0.clone()
     }
 
     pub fn billed(&self, session: &str) -> Option<Value> {
-        self.0.locked().1.get(session).cloned()
+        self.counted.locked().1.get(session).cloned()
     }
 }
 
@@ -72,10 +87,16 @@ struct Usage {
     offsets: HashMap<PathBuf, u64>,
     /// By message id, because resumed sessions copy old lines into a new file.
     messages: HashMap<u64, Reply>,
+    /// Sessions known to be billed by use, and since when.
+    by_use: HashMap<String, i64>,
     ready: bool,
 }
 
 impl Usage {
+    fn api(&self, m: &Reply) -> bool {
+        m.api || self.by_use.get(&m.session).is_some_and(|since| m.at >= *since)
+    }
+
     fn refresh(&mut self, root: &Path, now: i64) {
         self.walk(root, 0);
         self.messages.retain(|_, m| now - m.at < WEEK);
@@ -160,7 +181,7 @@ impl Usage {
         let side = |api: bool| {
             let window = |span: i64| {
                 let (mut all, mut out, mut cost, mut unpriced) = (0, 0, 0.0, 0);
-                for m in self.messages.values().filter(|m| m.api == api && now - m.at < span) {
+                for m in self.messages.values().filter(|m| self.api(m) == api && now - m.at < span) {
                     all += m.all;
                     out += m.out;
                     match m.cost {
@@ -176,7 +197,7 @@ impl Usage {
                 v
             };
             let mut hours = [0u64; 24];
-            for m in self.messages.values().filter(|m| m.api == api) {
+            for m in self.messages.values().filter(|m| self.api(m) == api) {
                 let ago = (now - m.at).max(0) / HOUR;
                 if ago < 24 {
                     hours[23 - ago as usize] += m.out;
@@ -188,11 +209,10 @@ impl Usage {
     }
 
     /// What a session was billed over the last 7 days, its subagents included.
-    /// None if nothing in it went through an API gateway.
+    /// None if nothing in it was, or no price is known for any of it.
     fn billed(&self, session: &str) -> Option<Value> {
-        let mut costs = self.messages.values().filter(|m| m.api && m.session == session).peekable();
-        costs.peek()?;
-        Some(cents(costs.filter_map(|m| m.cost).sum()))
+        let replies = self.messages.values().filter(|m| m.session == session && self.api(m));
+        replies.filter_map(|m| m.cost).reduce(|a, b| a + b).map(cents)
     }
 }
 
@@ -224,5 +244,15 @@ mod tests {
         assert_eq!(v["api"]["h24"], json!({"all": 65000, "out": 15000, "cost": 0.5, "unpriced": 0}));
         assert_eq!(v["api"]["hours_out"][23], 15000);
         assert_eq!(u.billed("abcdefgh"), Some(json!(0.5)));
+        // A key of Anthropic's own: the session says so, its replies don't.
+        u.by_use.insert("abcdefgh".into(), now);
+        assert_eq!(u.billed("abcdefgh"), Some(json!(0.5)), "replies from before that stay the plan's");
+        u.by_use.insert("abcdefgh".into(), 0);
+        assert_eq!(u.billed("abcdefgh"), Some(json!(1.0)));
+        assert_eq!(u.json(now)["plan"]["h24"]["all"], 0);
+        // No price known: no amount, rather than nothing owed.
+        u.messages.clear();
+        u.count(line("d", "").replace("claude-opus-5-6", "some-model").as_bytes());
+        assert_eq!(u.billed("abcdefgh"), None);
     }
 }

@@ -6,6 +6,7 @@ use super::agents::Agents;
 use super::focus::{self, Focus};
 use super::open::{self, Open};
 use super::pick;
+use super::plan::Plan;
 use super::session::Session;
 use serde_json::{json, Value};
 use std::collections::{HashMap, HashSet};
@@ -26,6 +27,7 @@ pub struct Board {
     /// By process, for every open session.
     procs: HashMap<i64, Proc>,
     here: Focus,
+    plan: Plan,
     /// The process whose pane has the focus, or had it last.
     pane: Option<i64>,
     /// A transcript being read from the start, off to the side: some are hundreds
@@ -35,8 +37,8 @@ pub struct Board {
 
 /// What cannot change while a process runs.
 struct Proc {
-    /// Started with an API key.
-    api: bool,
+    /// Started with an API key. None until the system has told.
+    api: Option<bool>,
     tty: Option<PathBuf>,
 }
 
@@ -50,8 +52,12 @@ impl Board {
         self.open = open.len();
         self.procs.retain(|pid, _| open.iter().any(|o| o.pid == *pid));
         for o in &open {
-            self.procs.entry(o.pid).or_insert_with(|| Proc { api: open::has_api_key(o.pid), tty: focus::tty(o.pid) });
+            let p = self.procs.entry(o.pid).or_insert_with(|| Proc { api: None, tty: focus::tty(o.pid) });
+            if p.api.is_none() {
+                p.api = open::by_key(o.pid);
+            }
         }
+        self.plan.refresh(claude);
         self.moved(now);
         let (shown, active) = open::active(open, now, CARDS, self.pane);
         self.active = active;
@@ -128,6 +134,33 @@ impl Board {
         self.loading = Some((path, done));
     }
 
+    /// Whether a session is billed by use: with something else than the account
+    /// signed in to, or that account has no plan. What its last request went by
+    /// says so; before there is one, a key it was started with does. None when that can't be told, which must
+    /// not read as "the plan covers it".
+    fn by_use(&self, s: &Session, open: Option<&Open>) -> Option<bool> {
+        let p = self.procs.get(&open?.pid)?;
+        let own = match s.login() {
+            Some(login) => !login,
+            None => s.gateway() || p.api?,
+        };
+        if own {
+            Some(true)
+        } else {
+            self.plan.account().api
+        }
+    }
+
+    /// The sessions billed by use, and since when.
+    pub fn billed(&self) -> Vec<(String, i64)> {
+        let by_use = |(path, open): &(PathBuf, Option<Open>)| {
+            let open = open.as_ref()?;
+            let s = self.sessions.get(path)?;
+            (self.by_use(s, Some(open)) == Some(true)).then(|| (open.id.chars().take(8).collect(), open.started))
+        };
+        self.cards.iter().filter_map(by_use).collect()
+    }
+
     pub fn json(&self, now: i64) -> Value {
         let Some(focus) = self.focus.as_ref().and_then(|f| self.sessions.get(f)) else {
             return json!({ "v": 1, "session": null });
@@ -135,6 +168,11 @@ impl Board {
         let mut v = focus.json(now);
         let open = self.cards.iter().find(|c| Some(&c.0) == self.focus.as_ref()).and_then(|c| c.1.as_ref());
         v["session"]["ultracode"] = focus.ultracode(open.map_or(0, |o| o.started)).into();
+        // Who pays for it; a session that has ended doesn't say.
+        if let Some(api) = self.by_use(focus, open) {
+            v["session"]["api"] = api.into();
+            v["session"]["plan"] = if api { "" } else { &self.plan.account().plan }.into();
+        }
         let (mut cards, mut agents) = (Vec::new(), Vec::new());
         let (mut running, mut total) = (0, 0);
         for (i, (path, open)) in self.cards.iter().enumerate() {
@@ -146,8 +184,7 @@ impl Board {
             if a.running > 0 && card["status"] == "THINKING" {
                 card["status"] = "DELEGATING".into();
             }
-            let key = open.as_ref().and_then(|o| self.procs.get(&o.pid));
-            card["api"] = key.is_some_and(|p| p.api).into();
+            card["api"] = (self.by_use(s, open.as_ref()) == Some(true)).into();
             card["n"] = n.into();
             card["agents"] = a.running.into();
             card["focus"] = (self.focus.as_ref() == Some(path)).into();
@@ -171,5 +208,41 @@ impl Board {
         v["active"] = self.active.into();
         v["open"] = self.open.into();
         v
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn the_last_request_says_who_pays_and_a_key_only_before_it() {
+        let dir = std::env::temp_dir().join(format!("temino-board-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let mut b = Board::default();
+        let open = Open { pid: 7, ..Default::default() };
+        let session = |credential: Option<&str>| {
+            let mut s = Session::default();
+            if let Some(c) = credential {
+                s.event(&json!({"type": "api-request-route", "provider": "anthropic", "credential": c}));
+            }
+            s
+        };
+        let mut pays = |key, credential| {
+            b.procs.insert(7, Proc { api: key, tty: None });
+            b.by_use(&session(credential), Some(&open))
+        };
+        // Nothing is known of the account here.
+        assert_eq!(pays(Some(true), None), Some(true));
+        assert_eq!(pays(Some(false), None), None);
+        assert_eq!(pays(None, None), None);
+        assert_eq!(pays(Some(false), Some("token")), Some(true), "a key from a settings file");
+        assert_eq!(pays(Some(true), Some("login")), None, "a key that was declined");
+        std::fs::write(dir.join(".claude.json"), r#"{"oauthAccount":{"planDisplayName":"Pro"}}"#).unwrap();
+        b.plan.refresh(&dir.join(".claude"));
+        let s = session(Some("login"));
+        assert_eq!(b.by_use(&s, Some(&open)), Some(false));
+        assert_eq!(b.by_use(&s, None), None);
+        std::fs::remove_dir_all(&dir).unwrap();
     }
 }

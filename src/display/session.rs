@@ -28,6 +28,12 @@ pub struct Session {
     effort: String,
     /// When ultracode was switched on, or 0. It ends with the process.
     ultracode: i64,
+    /// The newest reply came through an API gateway: Anthropic's own service
+    /// gives each one a request id.
+    gateway: bool,
+    /// Whether the newest request was paid by the account signed in to, as Claude
+    /// Code notes with each one; None before the first (or from an old version).
+    login: Option<bool>,
     started: i64,
     last_event: i64,
     /// Tools running now: id, name, detail, start.
@@ -107,6 +113,14 @@ impl Session {
         self.last_event
     }
 
+    pub fn gateway(&self) -> bool {
+        self.gateway
+    }
+
+    pub fn login(&self) -> Option<bool> {
+        self.login
+    }
+
     pub fn turn_over(&self) -> bool {
         self.turn_over
     }
@@ -161,7 +175,15 @@ impl Session {
         let ts = time::parse(s("timestamp")).unwrap_or(0);
         match s("type") {
             "ai-title" => self.title = s("aiTitle").to_string(),
+            "api-request-route" => self.login = v["credential"].as_str().map(|c| c == "login"),
             "api-request" if s("querySource") == "repl_main_thread" => self.asked = Some(ts),
+            // Switched some other way than by typing the command (its picker, say),
+            // which only the next prompt tells.
+            "attachment" => match v["attachment"]["type"].as_str() {
+                Some("ultra_effort_enter") => self.ultracode = ts,
+                Some("ultra_effort_exit") => self.ultracode = 0,
+                _ => {}
+            },
             "assistant" => {
                 self.seen(ts);
                 self.place(v);
@@ -171,6 +193,7 @@ impl Session {
                 }
                 if let Some(name) = m["model"].as_str().filter(|n| !n.is_empty() && !n.starts_with('<')) {
                     self.model = name.to_string();
+                    self.gateway = v["requestId"].is_null();
                     self.count(m);
                 }
                 if let Some(t0) = self.asked.take() {
@@ -205,8 +228,14 @@ impl Session {
                     if b["type"] == "tool_result" {
                         results = true;
                         let id = b["tool_use_id"].as_str().unwrap_or("");
+                        let failed = b["is_error"] == true;
+                        // A workflow's subagent ends by handing in its answer, not with
+                        // a last message.
+                        if self.side && !failed && self.running.iter().any(|t| t.0 == id && t.1 == "StructuredOutput") {
+                            self.turn_over = true;
+                        }
                         self.running.retain(|t| t.0 != id);
-                        if b["is_error"] == true {
+                        if failed {
                             self.act.fail(ts);
                         }
                     }
@@ -215,6 +244,11 @@ impl Session {
                 if !results {
                     // A new prompt: nothing from before it can still be running.
                     self.running.clear();
+                    // A workflow's subagent opens with the request that began the
+                    // workflow, at that time; its own prompt comes after.
+                    if self.side && self.messages.is_empty() && ts > 0 {
+                        self.started = ts;
+                    }
                 }
             }
             _ => {}
@@ -238,8 +272,7 @@ impl Session {
         {
             if let Some(level) = word(rest) {
                 self.effort = level;
-                // Picking a level ends ultracode.
-                self.ultracode = 0;
+                // Ultracode is apart from the level, and stays as it was.
             }
         } else if said.starts_with("Ultracode on") {
             self.ultracode = at;
@@ -587,9 +620,48 @@ mod tests {
         // Resumed later, in a new process.
         assert!(!s.ultracode(i64::MAX));
         s.event(&say("Set effort level to max (this session only)"));
+        assert!(s.ultracode(0), "a level doesn't end it");
+        s.event(&say("Ultracode off. Effort stays max."));
+        assert!(!s.ultracode(0));
+        // Without the command: a mark on the next prompt.
+        let mark = |kind: &str| json!({"type": "attachment", "timestamp": "2026-12-28T20:00:00Z", "attachment": {"type": kind}});
+        s.event(&mark("ultra_effort_enter"));
+        s.event(&mark("hook_success"));
+        assert!(s.ultracode(0) && !s.ultracode(i64::MAX));
+        s.event(&mark("ultra_effort_exit"));
         assert!(!s.ultracode(0));
         s.event(&say("Set model to something else entirely"));
         assert_eq!(s.json(0)["session"]["model"], "FABLE");
+    }
+
+    #[test]
+    fn a_workflows_subagent_starts_with_its_own_prompt_and_ends_with_its_answer() {
+        let line = |at: &str, kind: &str, message: Value| json!({"type": kind, "isSidechain": true, "timestamp": format!("2026-12-28T22:{at}Z"), "message": message});
+        let call = |at, id: &str, name: &str| {
+            line(
+                at,
+                "assistant",
+                json!({"id": id, "model": "claude-opus-5-6", "stop_reason": "tool_use", "usage": {"output_tokens": 1},
+                "content": [{"type": "tool_use", "id": id, "name": name, "input": {}}]}),
+            )
+        };
+        let result = |at, id: &str, failed: bool| {
+            line(at, "user", json!({"content": [{"type": "tool_result", "tool_use_id": id, "is_error": failed}]}))
+        };
+        let mut s = Session { side: true, ..Default::default() };
+        s.event(&line("31:16", "user", json!({"content": "what the user asked"})));
+        s.event(&line("39:13", "user", json!({"content": "its own task"})));
+        assert_eq!(s.started, time::parse("2026-12-28T22:39:13Z").unwrap());
+        for (at, id, name, failed, over) in [
+            ("39:20", "a", "Bash", false, false),
+            ("39:30", "b", "StructuredOutput", true, false),
+            ("39:40", "c", "StructuredOutput", false, true),
+        ] {
+            s.event(&call(at, id, name));
+            s.event(&result(at, id, failed));
+            assert_eq!(s.turn_over(), over, "{name}");
+        }
+        assert_eq!(s.started, time::parse("2026-12-28T22:39:13Z").unwrap());
     }
 
     #[test]
