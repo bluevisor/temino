@@ -57,7 +57,7 @@ Download the latest from [Releases](https://github.com/bluevisor/temino/releases
   each pane of a split is titled by what it's doing now, kept current as an
   agent or a long command moves along. Double-click a tab or a pane's row (or
   right-click ▸ Rename) to name it yourself: your name stays, restarts
-  included, until you clear it.
+  included, until you clear it or right-click ▸ Use Automatic Tab Name.
 - **Any monospaced font.** Settings ▸ Text ▸ Font steps through the ones
   installed; JetBrains Mono is built in.
 - **Tabs and splits.** Each tab holds a tree of panes split side by side or

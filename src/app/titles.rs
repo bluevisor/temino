@@ -114,12 +114,16 @@ impl App {
         if name == rename.was.trim() {
             return;
         }
-        let name = (!name.is_empty()).then_some(name);
-        if let Some(id) = rename.pane {
+        self.set_name(rename.tab, rename.pane, (!name.is_empty()).then_some(name));
+    }
+    /// Pins the name of `tab`, or of its pane `pane`; none goes back to
+    /// following what's going on.
+    pub(super) fn set_name(&mut self, tab: TabId, pane: Option<PaneId>, name: Option<String>) {
+        if let Some(id) = pane {
             if let Some(pane) = self.pane(id) {
                 pane.name = name;
             }
-        } else if let Some(index) = self.tabs.index_of(rename.tab) {
+        } else if let Some(index) = self.tabs.index_of(tab) {
             self.tabs[index].name = name;
         }
         self.dirty = true;

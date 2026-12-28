@@ -267,6 +267,8 @@ impl App {
             action,
             MenuAction::Rename
                 | MenuAction::RenamePane
+                | MenuAction::AutoName
+                | MenuAction::AutoPaneName
                 | MenuAction::Color(_)
                 | MenuAction::Mark(_)
                 | MenuAction::Close
@@ -280,6 +282,8 @@ impl App {
         match action {
             MenuAction::Rename => self.start_rename(index),
             MenuAction::RenamePane => self.start_pane_rename(index, self.tabs[index].focus),
+            MenuAction::AutoName => self.set_name(tab, None, None),
+            MenuAction::AutoPaneName => self.set_name(tab, Some(self.tabs[index].focus), None),
             MenuAction::Color(color) => {
                 if let Some(tab) = self.tabs.get_mut(index) {
                     tab.color = color;

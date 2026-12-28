@@ -33,7 +33,8 @@ impl App {
         self.scene.set_origin(0.0, 0.0);
         self.scene.set_fade(1.0);
     }
-    /// The open tab menu: Rename, a row of colors, Close.
+    /// The open tab menu: Rename (and, for a name you gave, back to the
+    /// automatic one), a row of colors, Close.
     fn draw_open_menu(&mut self) {
         self.view.hits.menu_hits.clear();
         self.view.hits.menu_rect = Rect::default();
@@ -50,7 +51,9 @@ impl App {
         let several = self.tabs.len() > 1;
         // A split tab's panes have rows of their own, with names to change.
         let split = self.lists_panes() && matches!(tab.root, Node::Split { .. });
-        let rows = 4.0 + f32::from(u8::from(several)) + f32::from(u8::from(split));
+        let named = tab.name.is_some();
+        let pane_named = split && self.panes.iter().any(|pane| pane.id == tab.focus && pane.name.is_some());
+        let rows = 4.0 + [several, split, named, pane_named].into_iter().filter(|&row| row).count() as f32;
         let h = rows * MENU_ROW + 12.0 + 9.0;
         let x = menu.x.min(self.size.width - MENU_WIDTH - 8.0).max(4.0);
         let y = menu.y.min(self.size.height - h - 8.0).max(4.0);
@@ -75,8 +78,16 @@ impl App {
         };
         item(scene, "Rename Tab…", MenuAction::Rename, row_y);
         row_y += MENU_ROW;
+        if named {
+            item(scene, "Use Automatic Tab Name", MenuAction::AutoName, row_y);
+            row_y += MENU_ROW;
+        }
         if split {
             item(scene, "Rename Pane…", MenuAction::RenamePane, row_y);
+            row_y += MENU_ROW;
+        }
+        if pane_named {
+            item(scene, "Use Automatic Pane Name", MenuAction::AutoPaneName, row_y);
             row_y += MENU_ROW;
         }
         // The colors: none, then a row of TAB_COLORS (the alternates with Option).

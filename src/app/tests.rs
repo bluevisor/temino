@@ -684,3 +684,36 @@ fn a_split_tabs_pane_is_renamed_on_its_row_and_keeps_its_name() {
     window.key(Named::Enter);
     assert_eq!(title(&mut window), "idle");
 }
+
+#[test]
+fn a_name_you_gave_goes_back_to_automatic_from_the_tabs_menu() {
+    let mut window = window(2);
+    window.split(Axis::Row, false);
+    let index = window.tabs.active();
+    let (id, focus) = (window.tabs[index].id, window.tabs[index].focus);
+    window.titles.entry(id).or_default().title = Some("Relay tests".to_owned());
+    window.pane(focus).unwrap().topic = Some("running tests".to_owned());
+    // Opens the tab's menu and clicks `action`; false when it isn't there.
+    let click = |window: &mut Window, action: fn(&MenuAction) -> bool| {
+        window.open_tab_menu(index, 20.0, 60.0);
+        window.render();
+        let hit = window.view.hits.menu_hits.iter().find(|(_, a)| action(a)).map(|(row, _)| *row);
+        let Some(row) = hit else { return false };
+        window.press((row.x + row.w / 2.0, row.y + row.h / 2.0), buttons::PRIMARY);
+        true
+    };
+    let auto: fn(&MenuAction) -> bool = |a| matches!(a, MenuAction::AutoName);
+    let auto_pane: fn(&MenuAction) -> bool = |a| matches!(a, MenuAction::AutoPaneName);
+    // Nothing named: nothing to go back from.
+    assert!(!click(&mut window, auto));
+    assert!(!click(&mut window, auto_pane));
+    window.set_name(id, None, Some("mine".to_owned()));
+    window.set_name(id, Some(focus), Some("server".to_owned()));
+    assert_eq!(window.tab_title(index), "mine");
+    // The tab's alone, then the pane's.
+    assert!(click(&mut window, auto));
+    assert_eq!(window.tab_title(index), "Relay tests");
+    assert_eq!(window.pane(focus).unwrap().row_title(), "server");
+    assert!(click(&mut window, auto_pane));
+    assert_eq!(window.pane(focus).unwrap().row_title(), "running tests");
+}

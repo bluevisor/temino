@@ -173,6 +173,10 @@ enum MenuAction {
     Rename,
     /// The tab's focused pane.
     RenamePane,
+    /// Drops the name you gave the tab, or its focused pane: back to the
+    /// one that follows the work.
+    AutoName,
+    AutoPaneName,
     Color(Option<usize>),
     Mark(Mark),
     Close,
