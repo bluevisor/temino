@@ -332,6 +332,8 @@ pub struct AgentInfo {
     /// The agent, as its entry in agent::AGENTS.
     pub program: Option<&'static str>,
     pub state: AgentState,
+    /// Whether it pays per use, with an API key, rather than from a plan.
+    pub billed: bool,
     pub prompt: Option<String>,
     pub subagents: usize,
     /// What each subagent was sent to do.

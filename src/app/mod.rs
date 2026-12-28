@@ -86,6 +86,8 @@ const SIDEBAR_FONT: f32 = 13.5;
 /// An agent waiting on you, and one that finished a turn you haven't seen.
 const AGENT_WAITING: u32 = 0xf0a35e;
 const AGENT_DONE: u32 = 0x8ccf7e;
+/// The header of an agent that pays per use, with an API key.
+const AGENT_BILLED: u32 = 0xb42318;
 /// The bar over a pane with a coding agent in it.
 const AGENT_HEADER: f32 = 26.0;
 /// The extended sidebar's line per pane, under each tab's title.

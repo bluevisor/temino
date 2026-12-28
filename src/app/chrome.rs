@@ -157,6 +157,21 @@ pub(super) fn agent_ground(theme: &Theme, state: AgentState, t: f32) -> Color {
     }
 }
 
+/// The theme for the header of an agent that pays per use, which is red
+/// whatever it's doing: everything on it is white, in any theme, and its dot
+/// and words still tell the state.
+fn billed_theme(theme: &Theme) -> Theme {
+    let white = Color::hex(0xffffff);
+    Theme {
+        text: white,
+        text_dim: white.alpha(0.88),
+        text_faint: white.alpha(0.76),
+        accent: white,
+        divider: white.alpha(0.3),
+        ..theme.clone()
+    }
+}
+
 /// How long the running header's band of light takes to cross it.
 pub(super) const SWEEP_PERIOD: f32 = 2.2;
 
@@ -329,8 +344,11 @@ pub(super) fn draw_agent_header(
     room: f32,
     t: f32,
 ) -> f32 {
+    let billed = info.billed.then(|| billed_theme(theme));
+    let theme = billed.as_ref().unwrap_or(theme);
     let color = agent_color(theme, info.state, t);
-    let ground = header_ground(theme, agent_ground(theme, info.state, t), focus);
+    let ground = if info.billed { Color::hex(AGENT_BILLED) } else { agent_ground(theme, info.state, t) };
+    let ground = header_ground(theme, ground, focus);
     scene.fill(bar, ground);
     if info.state == AgentState::Running {
         draw_running_sweep(scene, theme, bar, t);
@@ -357,7 +375,8 @@ pub(super) fn draw_agent_header(
     scene.push_clip(Rect::new(x, bar.y, (right - x).max(0.0), bar.h));
     if let Some(program) = info.program {
         let (_, brand) = agent::agent_brand(program);
-        x = draw_agent_icon(scene, text, program, Color::hex(brand), theme.text, x, cy) + 8.0;
+        let brand = if info.billed { theme.text } else { Color::hex(brand) };
+        x = draw_agent_icon(scene, text, program, brand, theme.text, x, cy) + 8.0;
     }
     let summary = agent_summary(info);
     let status_w = text.measure(&summary, UI, font) + 28.0;

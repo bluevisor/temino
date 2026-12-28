@@ -11,6 +11,9 @@ use std::time::{Duration, Instant};
 
 use crate::json::{self, Value};
 
+pub mod billing;
+use billing::{Billing, Paid};
+
 /// What an agent in a pane is doing, least to most urgent.
 #[derive(Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Debug)]
 pub enum AgentState {
@@ -344,11 +347,13 @@ pub struct Report {
     /// Whether the session says it's working: true from the moment a turn
     /// starts until it ends, however quiet the screen and title are.
     pub busy: bool,
+    /// How it paid for its requests.
+    pub paid: Paid,
 }
 
-/// Reads Claude Code's records for the agent in a pane, once a second, off
-/// the UI thread: transcripts run to tens of megabytes. The thread ends
-/// once the watcher is dropped.
+/// Reads Claude Code's records for the agent in a pane, and how other
+/// agents are signed in, once a second, off the UI thread: transcripts run
+/// to tens of megabytes. The thread ends once the watcher is dropped.
 pub struct Watcher {
     shared: Arc<Mutex<Watch>>,
 }
@@ -357,7 +362,10 @@ pub struct Watcher {
 struct Watch {
     /// The pane's foreground process group: the agent and its launcher.
     group: i32,
+    /// Which agent it is, once known.
+    program: Option<&'static str>,
     report: Option<Report>,
+    signed_in: Option<Billing>,
 }
 
 impl Watcher {
@@ -368,12 +376,19 @@ impl Watcher {
         Watcher { shared }
     }
 
-    pub fn set_group(&self, group: i32) {
-        self.shared.locked().group = group;
+    pub fn follow(&self, group: i32, program: Option<&'static str>) {
+        let mut shared = self.shared.locked();
+        shared.group = group;
+        shared.program = program;
     }
 
     pub fn report(&self) -> Option<Report> {
         self.shared.locked().report.clone()
+    }
+
+    /// How the agent is signed in, if it keeps that in a file we read.
+    pub fn signed_in(&self) -> Option<Billing> {
+        self.shared.locked().signed_in
     }
 }
 
@@ -381,7 +396,10 @@ fn watch(shared: Arc<Mutex<Watch>>) {
     let mut transcript = Transcript::default();
     // Only the watcher's own handle left: the pane let go.
     while Arc::strong_count(&shared) > 1 {
-        let group = shared.locked().group;
+        let (group, program) = {
+            let shared = shared.locked();
+            (shared.group, shared.program)
+        };
         let report = (group > 0).then(|| claude_session(group)).flatten().map(|session| {
             let path = format!("{}/projects/{}/{}.jsonl", claude_dir(), project_dir(&session.cwd), session.id);
             if transcript.path != path {
@@ -396,9 +414,15 @@ fn watch(shared: Arc<Mutex<Watch>>) {
                 queue: transcript.queue.iter().filter_map(|text| prompt_text(text)).collect(),
                 name: session.name,
                 busy: session.busy,
+                paid: transcript.paid,
             }
         });
-        shared.locked().report = report;
+        let signed_in = program.and_then(billing::signed_in);
+        {
+            let mut shared = shared.locked();
+            shared.report = report;
+            shared.signed_in = signed_in;
+        }
         std::thread::sleep(Duration::from_secs(1));
     }
 }
@@ -466,6 +490,10 @@ struct Transcript {
     subagents: VecDeque<(String, bool, String)>,
     /// Messages waiting for the agent: your prompts and its own notices.
     queue: VecDeque<String>,
+    /// How its last request was paid for.
+    paid: Paid,
+    /// What was there when we came to it has been read.
+    caught_up: bool,
 }
 
 impl Transcript {
@@ -505,9 +533,10 @@ impl Transcript {
                     crate::store::log(&format!("transcript {}: a line over {CHUNK} bytes skipped", self.path));
                     self.offset += CHUNK as u64;
                 }
-                None => return,
+                None => {}
             }
             if !full {
+                self.caught_up = true;
                 return;
             }
         }
@@ -529,6 +558,12 @@ impl Transcript {
                 }
                 Some("popAll") => self.queue.clear(),
                 _ => {}
+            }
+            return;
+        }
+        if line.starts_with("{\"type\":\"api-request-route\"") {
+            if let Some(record) = json::parse(line) {
+                self.paid = Paid { billing: billing::claude_route(&record), current: self.caught_up };
             }
             return;
         }
@@ -650,6 +685,16 @@ mod tests {
         let mut transcript = Transcript { path: path.to_string_lossy().into_owned(), ..Transcript::default() };
         transcript.read_new();
         assert_eq!((transcript.queue.len(), transcript.offset), (1, line.len() as u64 + 1));
+
+        // Requests already there may be an earlier run's; the next isn't.
+        let route = r#"{"type":"api-request-route","provider":"anthropic","credential":"key"}"#;
+        std::fs::write(&path, format!("{route}\n")).unwrap();
+        let mut transcript = Transcript { path: path.to_string_lossy().into_owned(), ..Transcript::default() };
+        transcript.read_new();
+        assert_eq!(transcript.paid, Paid { billing: Some(Billing::Api), current: false });
+        std::fs::write(&path, format!("{route}\n{}\n", route.replace("key", "login"))).unwrap();
+        transcript.read_new();
+        assert_eq!(transcript.paid, Paid { billing: Some(Billing::Plan), current: true });
         let _ = std::fs::remove_file(&path);
     }
 
