@@ -179,6 +179,9 @@ impl App {
             if index != app.tabs.active() {
                 app.switch_tab(index);
             }
+            // From a name or a field being typed in too, kept as typed: what
+            // is sent is for the pane.
+            app.end_modal();
             if app.focused_id() != Some(id) {
                 app.set_focus(id);
             }

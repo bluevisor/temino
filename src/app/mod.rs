@@ -41,6 +41,7 @@ mod keys_edit;
 mod layout;
 mod lost_frame;
 mod model;
+mod name_field;
 mod overlays;
 mod pane_drag;
 mod persist;
@@ -60,6 +61,7 @@ use chrome::*;
 use layout::*;
 use lost_frame::Lost;
 use model::*;
+use name_field::NameField;
 pub use overlays::*;
 use pane_drag::HeaderDrag;
 use prefs::*;
@@ -244,9 +246,8 @@ struct Rename {
     pane: Option<PaneId>,
     /// What it was called when renaming began: left so, nothing is pinned.
     was: String,
-    name: String,
-    /// The whole name is selected: typing replaces it.
-    selected: bool,
+    /// The name so far, in its box.
+    field: NameField,
 }
 
 /// What has the keyboard, and the next click, before the panes do. One
@@ -273,8 +274,8 @@ struct TabView {
     title: String,
     panes: usize,
     color: Option<Color>,
-    /// The name being typed, and whether it is all selected, while renaming.
-    editing: Option<(String, bool)>,
+    /// Being renamed: its title is the box the name is typed in.
+    editing: bool,
     /// The most urgent state of the agents in the tab's panes.
     agent: Option<AgentState>,
     /// How long ago its newest unseen finish came in, for the green to pop.
@@ -293,8 +294,8 @@ struct TabView {
 struct PaneRow {
     id: PaneId,
     title: String,
-    /// Being renamed: the name so far, and whether it's all selected.
-    editing: Option<(String, bool)>,
+    /// Being renamed: its title is the box the name is typed in.
+    editing: bool,
     agent: Option<AgentState>,
     /// How long ago its unseen finish came in, for the green to pop.
     done_for: f32,
@@ -323,6 +324,8 @@ enum Pointer {
     Sidebar,
     /// Pressed on a pane's header: a click, or a drag that moves the pane.
     Header(HeaderDrag),
+    /// Pressed in the box a name is typed in: a drag selects.
+    Name,
     /// Pressed on a tab: a click, or a drag that moves it in the list.
     Tab {
         tab: TabId,
@@ -658,13 +661,6 @@ impl App {
 
     fn renaming(&self) -> Option<&Rename> {
         match &self.modal {
-            Modal::Rename(rename) => Some(rename),
-            _ => None,
-        }
-    }
-
-    fn renaming_mut(&mut self) -> Option<&mut Rename> {
-        match &mut self.modal {
             Modal::Rename(rename) => Some(rename),
             _ => None,
         }

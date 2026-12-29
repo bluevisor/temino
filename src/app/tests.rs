@@ -717,3 +717,126 @@ fn a_name_you_gave_goes_back_to_automatic_from_the_tabs_menu() {
     assert!(click(&mut window, auto_pane));
     assert_eq!(window.pane(focus).unwrap().row_title(), "running tests");
 }
+
+impl Window {
+    /// A shortcut's key: ⌘ and `c`, as the platform sends it.
+    fn command(&mut self, c: char) {
+        let event = KeyEvent {
+            named: None,
+            mods: platform::mods::COMMAND,
+            raw_char: c as u32,
+            bytes: c.to_string().into_bytes(),
+        };
+        self.ui(UiEvent::Key(event));
+    }
+
+    /// Renames the first tab, called `name` until now, its box drawn.
+    fn renaming_from(&mut self, name: &str) {
+        let id = self.tabs[0].id;
+        self.set_name(id, None, Some(name.to_owned()));
+        self.start_rename(0);
+        self.render();
+    }
+
+    fn typed(&mut self) -> String {
+        self.modal.name_field().expect("a name being typed").text().to_owned()
+    }
+
+    /// A spot in the name's box, just right of where `before` ends.
+    fn in_name(&mut self, before: &str) -> (f32, f32) {
+        let field = self.view.hits.rename_field;
+        let start = self.modal.name_field().expect("a name being typed").start();
+        let width = self.ctx.text.measure(before, UI, SIDEBAR_FONT);
+        (start + width + 1.0, field.y + field.h / 2.0)
+    }
+}
+
+#[test]
+fn clicks_arrows_and_drags_move_the_caret_in_a_tabs_name() {
+    let mut window = window(2);
+    window.renaming_from("relay logs");
+    let at = window.in_name("relay");
+    window.press(at, buttons::PRIMARY);
+    assert!(window.is_renaming());
+    window.ui(UiEvent::MouseUp { at: window.at(at) });
+    window.keys("s");
+    assert_eq!(window.typed(), "relays logs");
+    window.key(Named::Home);
+    window.key(Named::Right);
+    window.key(Named::Backspace);
+    window.keys("r");
+    assert_eq!(window.typed(), "relays logs");
+    // Pressed after "relays " and dragged off the box's end: "logs".
+    window.render();
+    let from = window.in_name("relays ");
+    window.press(from, buttons::PRIMARY);
+    window.drag_to((from.0 + 400.0, from.1 + 90.0));
+    window.ui(UiEvent::MouseUp { at: window.at(from) });
+    window.keys("up");
+    assert_eq!(window.typed(), "relays up");
+    // No tab was dragged or switched meanwhile.
+    assert!(matches!(window.pointer, Pointer::Idle));
+    assert_eq!((window.shape(), window.tabs.active()), (vec![vec![1], vec![2]], 1));
+    window.key(Named::Escape);
+    assert_eq!(window.names(), [Some("relay logs".to_owned()), None]);
+}
+
+/// The caret used to run off the end of the box, out of sight.
+#[test]
+fn a_name_longer_than_its_box_scrolls_with_the_caret() {
+    let mut window = window(1);
+    window.new_tab().unwrap();
+    let long = "a very long name for a tab that no sidebar has the room to show whole, end";
+    window.renaming_from(long);
+    let field = window.view.hits.rename_field;
+    // Just opened, it shows its start.
+    let opened = window.in_name("").0;
+    assert!(field.contains(opened, field.y + 1.0));
+    window.key(Named::End);
+    window.render();
+    let end = window.in_name(long).0;
+    assert!(end > field.x && end <= field.right(), "{end} in {field:?}");
+    // A click lands on what is shown there, not on what was before.
+    let at = window.in_name(&long[..long.len() - 3]);
+    window.press(at, buttons::PRIMARY);
+    window.keys("the ");
+    assert!(window.typed().ends_with("whole, the end"), "{}", window.typed());
+    window.key(Named::Home);
+    window.render();
+    assert_eq!(window.in_name("").0, opened);
+}
+
+#[test]
+fn text_and_shortcuts_go_to_the_name_not_the_pane() {
+    let mut window = window(2);
+    window.renaming_from("logs");
+    // An input method's text.
+    window.key(Named::Left);
+    window.ui(UiEvent::Text("日志 ".to_owned()));
+    assert_eq!(window.typed(), "日志 logs");
+    window.key(Named::Home);
+    window.key(Named::Right);
+    window.key(Named::Backspace);
+    assert_eq!(window.typed(), "志 logs");
+    window.command('z');
+    assert_eq!(window.typed(), "日志 logs");
+    window.command('a');
+    window.keys("new");
+    assert_eq!(window.typed(), "new");
+    // What isn't the box's keeps the name and runs.
+    window.command('t');
+    assert!(!window.is_renaming());
+    assert_eq!(window.tabs.len(), 3);
+    assert_eq!(window.names()[0].as_deref(), Some("new"));
+}
+
+/// The phone and agents type in panes, never in a name being typed here.
+#[test]
+fn text_sent_to_a_pane_from_afar_never_lands_in_a_name() {
+    let mut window = window(2);
+    window.renaming_from("logs");
+    window.keys("mine");
+    window.remote_command(remote::Command::Text(2, "rm -r build".to_owned()));
+    assert!(!window.is_renaming());
+    assert_eq!(window.names(), [Some("mine".to_owned()), None]);
+}
