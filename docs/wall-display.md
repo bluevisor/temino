@@ -51,16 +51,18 @@ yourself; an address you type in has to be one `ssh` already knows.
 **Sent:** session titles, project names, tool names, short descriptions, file
 names, model and effort, your plan's name, token counts, an estimated API cost, plan limits, a
 GitHub count per day, whether CI machines are up and the repositories they are
-busy with, which test runs are going on (the tool, the project and the times),
-and the Mac's CPU, memory, disk, network
+busy with, which long jobs are going on (the tool, the project, the times and how many
+tests are done), and the Mac's CPU, memory, disk, network
 speed, temperature and fans, with an hour of history, the Mac's name, and the
 Wi-Fi network's name if you turn that on. **Never sent:** prompts, commands, tool
 output, full paths or keys.
 
-**Test runs:** any of cargo, xcodebuild, swift, go, vitest, jest, playwright, pytest,
-flutter and a few more, started by a session or not. The tools don't say how far they
-are, so the bar goes by how long the same run took the last few times; a first run has
-no estimate. Whether it passed can't be told from outside.
+**Long jobs:** test runs, builds, lint, installs, big copies and renders with the usual
+tools (cargo, xcodebuild, swift, vitest, playwright, next, npm, docker, rsync, ffmpeg and
+more), started by a session or not; nothing that serves or watches. Few tools say how far
+they are, so the bar goes by how long the same job took the last few times. A test run
+whose output goes to a file is read to count the tests done and failed; into a pipe,
+that can't be seen.
 
 **Plan or API:** Claude Code notes with each request whether it went by the account
 you signed in to or by a key or token; the newest one decides, and an account

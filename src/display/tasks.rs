@@ -1,12 +1,14 @@
-//! The test runs going on on this Mac: which tool, for which project, started by
-//! which session, and how far along. No tool tells other programs how far it is,
-//! so that comes from how long the same run took before.
+//! The long jobs going on on this Mac, test runs, builds, installs, big copies:
+//! which tool, for which project, started by which session, and how far along. Few
+//! tools tell other programs how far they are, so that comes from how long the same
+//! one took before.
 //!
-//! Sent: the tool's name, the project's name and times. A command line is only
-//! looked at to know a test run when it is one; of its options, only a number
-//! made from them is kept, to know the same run again.
+//! Sent: the tool's name, the project's name, times and how many tests. A command
+//! line is only looked at to know such a job when it is one; of its options, only a
+//! number made from them is kept, to know the same job again.
 
 use super::keep;
+use super::tally::Tally;
 use serde_json::{json, Value};
 use std::collections::{HashMap, HashSet};
 use std::ffi::{c_int, c_void};
@@ -14,16 +16,16 @@ use std::path::{Path, PathBuf};
 use std::time::Duration;
 
 /// Shorter ones are over before anybody has read them.
-const WORTH: i64 = 3_000;
+const WORTH: i64 = 5_000;
 /// A finished one stays this long.
 const LINGER: i64 = 20_000;
 /// Later than this a program is what it is: it has replaced the shell it came from.
 const SETTLED: i64 = 2_000;
 const SHOWN: usize = 6;
 /// Runs remembered, and how many times each.
-const KNOWN: usize = 200;
+const KNOWN: usize = 400;
 const TIMES: usize = 5;
-const FILE: &str = "tests.json";
+const FILE: &str = "tasks.json";
 const GOOD_FOR: Duration = Duration::from_secs(90 * 24 * 3600);
 
 #[derive(Clone, Debug)]
@@ -44,7 +46,8 @@ impl Proc {
 }
 
 #[derive(Clone, Debug, PartialEq)]
-struct Run {
+struct Task {
+    kind: &'static str,
     tool: &'static str,
     project: String,
     /// The same for the same run of the same project.
@@ -55,24 +58,32 @@ struct Run {
 }
 
 #[derive(Default)]
-pub struct Tests {
+pub struct Tasks {
     /// What each program was found to be, by its name too: a shell becomes the
     /// last program it runs.
-    seen: HashMap<Id, (String, Option<Run>)>,
-    running: HashMap<Id, Run>,
-    ended: Vec<(Run, i64)>,
-    /// Seconds the last runs took, and when the newest ended.
-    took: HashMap<String, (Vec<i64>, i64)>,
+    seen: HashMap<Id, (String, Option<Task>)>,
+    running: HashMap<Id, Task>,
+    tallies: HashMap<Id, Tally>,
+    ended: Vec<(Task, i64, Option<Tally>)>,
+    known: HashMap<String, Known>,
 }
 
-impl Tests {
+/// What the last few times of a run were like.
+#[derive(Default)]
+struct Known {
+    seconds: Vec<i64>,
+    /// How many tests there were.
+    tests: Vec<i64>,
+    at: i64,
+}
+
+impl Tasks {
     pub fn new() -> Self {
         let old = keep::load(FILE, GOOD_FOR).map(|(v, _)| v).unwrap_or_default();
-        let one = |v: &Value| {
-            (v["s"].as_array().into_iter().flatten().filter_map(Value::as_i64).collect(), v["at"].as_i64().unwrap_or(0))
-        };
-        let took = old.as_object().into_iter().flatten().map(|(k, v)| (k.clone(), one(v))).collect();
-        Tests { took, ..Default::default() }
+        let list = |v: &Value| v.as_array().into_iter().flatten().filter_map(Value::as_i64).collect();
+        let one = |v: &Value| Known { seconds: list(&v["s"]), tests: list(&v["n"]), at: v["at"].as_i64().unwrap_or(0) };
+        let known = old.as_object().into_iter().flatten().map(|(k, v)| (k.clone(), one(v))).collect();
+        Tasks { known, ..Default::default() }
     }
 
     /// Looks again. `sessions`: the process and number of each on the display.
@@ -100,64 +111,102 @@ impl Tests {
                 found.insert(p.id(), run);
             }
         }
-        if self.update(outermost(&all, found, sessions), now) {
+        let found = outermost(&all, found, sessions);
+        for (id, run) in &found {
+            if !self.running.contains_key(id) {
+                self.tallies.extend(Tally::of(id.0, run.tool, run.started).map(|t| (*id, t)));
+            }
+        }
+        for (id, tally) in &mut self.tallies {
+            tally.read(!found.contains_key(id));
+        }
+        if self.update(found, now) {
             self.save();
         }
     }
 
     /// Takes what runs now; true if one ended that is worth remembering.
-    fn update(&mut self, found: HashMap<Id, Run>, now: i64) -> bool {
+    fn update(&mut self, found: HashMap<Id, Task>, now: i64) -> bool {
         let before = std::mem::replace(&mut self.running, found);
-        self.ended.retain(|(_, at)| now - at < LINGER);
+        self.ended.retain(|(_, at, _)| now - at < LINGER);
         let mut learned = false;
         for (id, run) in before {
-            if self.running.contains_key(&id) || now - run.started < WORTH {
+            if self.running.contains_key(&id) {
                 continue;
             }
-            let (times, at) = self.took.entry(run.same.clone()).or_default();
-            times.push((now - run.started) / 1000);
-            if times.len() > TIMES {
-                times.remove(0);
+            let tally = self.tallies.remove(&id);
+            if now - run.started < WORTH {
+                continue;
             }
-            *at = now;
+            // It broke before the first test: no measure of how long they take.
+            if run.kind == "test" && tally.as_ref().is_some_and(|t| t.done() == 0) {
+                self.ended.push((run, now, tally));
+                continue;
+            }
+            let known = self.known.entry(run.same.clone()).or_default();
+            let learn = |list: &mut Vec<i64>, new: i64| {
+                list.push(new);
+                list.drain(..list.len().saturating_sub(TIMES));
+            };
+            learn(&mut known.seconds, (now - run.started) / 1000);
+            if let Some(n) = tally.as_ref().map(Tally::done).filter(|n| *n > 0) {
+                learn(&mut known.tests, n as i64);
+            }
+            known.at = now;
             learned = true;
-            self.ended.push((run, now));
+            self.ended.push((run, now, tally));
         }
         learned
     }
 
     fn save(&mut self) {
-        if self.took.len() > KNOWN {
-            let mut ages: Vec<i64> = self.took.values().map(|t| t.1).collect();
+        if self.known.len() > KNOWN {
+            let mut ages: Vec<i64> = self.known.values().map(|k| k.at).collect();
             ages.sort_unstable_by(|a, b| b.cmp(a));
             let oldest = ages[KNOWN - 1];
-            self.took.retain(|_, t| t.1 >= oldest);
+            self.known.retain(|_, k| k.at >= oldest);
         }
-        let all: serde_json::Map<_, _> =
-            self.took.iter().map(|(k, (s, at))| (k.clone(), json!({ "s": s, "at": at }))).collect();
+        let one = |k: &Known| json!({ "s": k.seconds, "n": k.tests, "at": k.at });
+        let all: serde_json::Map<_, _> = self.known.iter().map(|(name, k)| (name.clone(), one(k))).collect();
         keep::save(FILE, &Value::Object(all));
     }
 
     /// How long it takes, usually: the middle one of the last few.
-    fn typical(&self, run: &Run) -> Option<i64> {
-        let mut times = self.took.get(&run.same)?.0.clone();
+    fn typical(&self, run: &Task) -> Option<i64> {
+        let mut times = self.known.get(&run.same)?.seconds.clone();
         times.sort_unstable();
         times.get(times.len() / 2).copied()
     }
 
+    /// Tasks done (None when that can't be seen), failed, and how many there are:
+    /// as announced, or as it was the last times when that is more, for a tool may
+    /// say it bit by bit. Then whether every one of them is known to have passed.
+    fn count(&self, run: &Task, tally: Option<&Tally>, over: bool) -> Value {
+        let before = self.known.get(&run.same).and_then(|k| k.tests.iter().max()).map_or(0, |n| *n as usize);
+        let Some(t) = tally else {
+            return json!({ "done": null, "failed": 0, "total": before, "passed": false });
+        };
+        let (done, said) = (t.done(), t.total());
+        let total = if over && said > 0 { said } else { said.max(before) }.max(done);
+        let passed = over && said > 0 && done >= said && t.failed() == 0;
+        json!({ "done": done, "failed": t.failed(), "total": total, "passed": passed })
+    }
+
     pub fn json(&self, now: i64) -> Value {
-        let going = self.running.iter().filter(|(_, r)| now - r.started >= WORTH).map(|(id, r)| (r, None, id.0));
+        let going = self.running.iter().filter(|(_, r)| now - r.started >= WORTH);
+        let going = going.map(|(id, r)| (r, None, id.0, self.tallies.get(id)));
         // Started again, the last time is no news.
-        let again = |r: &Run| self.running.values().any(|now| now.same == r.same);
-        let ended = self.ended.iter().filter(|(r, _)| !again(r)).map(|(r, at)| (r, Some(*at), 0));
+        let again = |r: &Task| self.running.values().any(|now| now.same == r.same);
+        let ended = self.ended.iter().filter(|(r, ..)| !again(r)).map(|(r, at, t)| (r, Some(*at), 0, t.as_ref()));
         let mut list: Vec<_> = going.chain(ended).collect();
         // Running ones first, each in the order they started.
-        list.sort_by_key(|(r, ended, pid)| (ended.is_some(), r.started, *pid));
+        list.sort_by_key(|(r, ended, pid, _)| (ended.is_some(), r.started, *pid));
         let running = list.iter().filter(|r| r.1.is_none()).count();
-        let one = |(r, ended, _): &(&Run, Option<i64>, i32)| {
+        let one = |(r, ended, _, tally): &(&Task, Option<i64>, i32, Option<&Tally>)| {
             json!({
-                "tool": r.tool, "project": r.project, "n": r.session,
+                "kind": r.kind, "tool": r.tool, "project": r.project, "n": r.session,
                 "started": r.started, "ended": ended, "typical": self.typical(r),
+                "tests": self.count(r, *tally, ended.is_some()),
             })
         };
         json!({ "running": running, "list": list.iter().take(SHOWN).map(one).collect::<Vec<_>>() })
@@ -166,7 +215,7 @@ impl Tests {
 
 /// Without those another test run started, as tests that test a tool do; and with
 /// the session each belongs to.
-fn outermost(all: &[Proc], found: HashMap<Id, Run>, sessions: &[(i64, usize)]) -> HashMap<Id, Run> {
+fn outermost(all: &[Proc], found: HashMap<Id, Task>, sessions: &[(i64, usize)]) -> HashMap<Id, Task> {
     let parent: HashMap<i32, i32> = all.iter().map(|p| (p.pid, p.parent)).collect();
     let tests: HashSet<i32> = found.keys().map(|id| id.0).collect();
     let up = |pid: i32| std::iter::successors(parent.get(&pid), |p| parent.get(p)).take(64);
@@ -181,51 +230,107 @@ fn outermost(all: &[Proc], found: HashMap<Id, Run>, sessions: &[(i64, usize)]) -
         .collect()
 }
 
-fn recognize(p: &Proc) -> Option<Run> {
+fn recognize(p: &Proc) -> Option<Task> {
     let args = arguments(p.pid)?;
-    let tool = tool(&args, p.terminal)?;
+    let (kind, tool) = tool(&args, p.terminal)?;
     let project = folder(p.pid).map(|dir| project(&dir)).unwrap_or_default();
     let same = same(tool, &project, &args);
-    Some(Run { tool, project, same, started: p.started, session: 0 })
+    Some(Task { kind, tool, project, same, started: p.started, session: 0 })
 }
 
-/// The tool, when these are the arguments of a test run. One that waits for files
-/// to change never ends, and is none.
-fn tool(args: &[String], terminal: bool) -> Option<&'static str> {
+/// What kind of job these are the arguments of, and its tool. One that waits for
+/// files to change, or serves, never ends, and is none.
+fn tool(args: &[String], terminal: bool) -> Option<(&'static str, &'static str)> {
+    // Some programs write a title over their arguments: `npm install x`.
+    let title: Vec<String>;
+    let args = match args.first()? {
+        first if first.contains(' ') && !first.contains('/') => {
+            title = first.split_whitespace().map(str::to_owned).collect();
+            &title[..]
+        }
+        _ => args,
+    };
     let base = |path: &str| path.rsplit('/').next().unwrap_or("").to_owned();
     let (program, rest) = (base(args.first()?), &args[1..]);
     let has = |word: &str| rest.iter().any(|a| a == word);
     let plain = |from: usize| rest.iter().skip(from).find(|a| !a.starts_with(['-', '+'])).map(String::as_str);
     let word = plain(0).unwrap_or("");
-    if has("--help") || has("--version") || has("watch") || rest.iter().any(|a| a.starts_with("--watch")) {
+    let watches = has("watch") || has("-w") || rest.iter().any(|a| a.starts_with("--watch"));
+    if has("--help") || has("--version") || has("--server") || watches {
         return None;
     }
-    match program.as_str() {
-        "cargo" if matches!(word, "test" | "t") && !has("--no-run") => Some("cargo test"),
-        "cargo" | "cargo-nextest" if word == "nextest" && has("run") => Some("cargo nextest"),
-        "xcodebuild" if has("test") || has("test-without-building") => Some("xcodebuild test"),
-        "swift-test" => Some("swift test"),
-        "swift" if word == "test" => Some("swift test"),
-        "go" if word == "test" => Some("go test"),
-        "bun" if word == "test" => Some("bun test"),
-        "deno" if word == "test" => Some("deno test"),
-        "dart" | "dartvm" => match rest.iter().position(|a| a.ends_with("flutter_tools.snapshot")) {
-            Some(at) => (plain(at + 1) == Some("test")).then_some("flutter test"),
-            None => (word == "test").then_some("dart test"),
+    let test = |name| Some(("test", name));
+    let build = |name| Some(("build", name));
+    let copy = |name| Some(("copy", name));
+    match (program.as_str(), word) {
+        ("cargo", "test" | "t") if !has("--no-run") => test("cargo test"),
+        ("cargo" | "cargo-nextest", "nextest") if has("run") => test("cargo nextest"),
+        ("cargo", "build" | "b" | "test" | "t") => build("cargo build"),
+        ("cargo", "check" | "c") => build("cargo check"),
+        ("cargo" | "cargo-clippy", "clippy") => build("cargo clippy"),
+        ("cargo", "doc") => build("cargo doc"),
+        ("cargo", "install") => build("cargo install"),
+        ("xcodebuild", _) if has("test") || has("test-without-building") => test("xcodebuild test"),
+        ("xcodebuild", _) if rest.iter().any(|a| a.starts_with("-show") || a == "-list" || a == "-version") => None,
+        ("xcodebuild", _) if has("archive") => build("xcodebuild archive"),
+        ("xcodebuild", _) => build("xcodebuild"),
+        ("swift-test", _) | ("swift", "test") => test("swift test"),
+        ("swift-build", _) | ("swift", "build") => build("swift build"),
+        ("go", "test") => test("go test"),
+        ("go", "build") => build("go build"),
+        ("bun", "test") => test("bun test"),
+        ("bun", "install") => build("bun install"),
+        ("deno", "test") => test("deno test"),
+        ("dart" | "dartvm", _) => match rest.iter().position(|a| a.ends_with("flutter_tools.snapshot")) {
+            Some(at) => match plain(at + 1) {
+                Some("test") => test("flutter test"),
+                Some("build") => build("flutter build"),
+                _ => None,
+            },
+            None => (word == "test").then_some(("test", "dart test")),
         },
-        "node" => match base(word).trim_end_matches(".mjs").trim_end_matches(".js") {
+        ("node", _) => match base(word).trim_end_matches("-cli.js").trim_end_matches(".mjs").trim_end_matches(".js") {
             // With a terminal and no "run", it stays and watches.
-            "vitest" => (has("run") || !terminal).then_some("vitest"),
-            "jest" => Some("jest"),
-            "playwright" | "cli" if word.contains("playwright") && has("test") => Some("playwright"),
-            _ => has("--test").then_some("node --test"),
+            "vitest" if has("run") || !terminal => test("vitest"),
+            "jest" => test("jest"),
+            "playwright" | "cli" if word.contains("playwright") && has("test") => test("playwright"),
+            "next" if has("build") => build("next build"),
+            "vite" if has("build") => build("vite build"),
+            "webpack" if !has("serve") => build("webpack"),
+            "tsc" => build("tsc"),
+            "eslint" => build("eslint"),
+            "npm" if has("install") || has("ci") || has("i") => build("npm install"),
+            "pnpm" if has("install") || has("i") || has("add") => build("pnpm install"),
+            _ => has("--test").then_some(("test", "node --test")),
         },
-        p if p.to_lowercase().starts_with("python") => {
+        ("npm", "install" | "ci" | "i") => build("npm install"),
+        ("next", "build") => build("next build"),
+        ("make" | "gmake", _) => build("make"),
+        ("ninja", _) => build("ninja"),
+        ("cmake", _) if has("--build") => build("cmake"),
+        ("docker" | "docker-buildx", _) if has("build") => build("docker build"),
+        ("docker", "pull") => copy("docker pull"),
+        ("ruby", _) if word.ends_with("/brew.rb") && (has("install") || has("upgrade")) => build("brew install"),
+        ("rsync", _) => copy("rsync"),
+        ("scp", _) => copy("scp"),
+        ("git", _) if has("clone") => copy("git clone"),
+        ("curl", _) if rest.iter().any(|a| a == "--output" || a == "--remote-name" || short(a, ['o', 'O'])) => {
+            copy("curl")
+        }
+        ("ffmpeg", _) if has("-i") => Some(("render", "ffmpeg")),
+        ("blender" | "Blender", _) if has("-b") || has("--background") => Some(("render", "blender")),
+        (p, _) if p.to_lowercase().starts_with("python") => {
             let module = rest.windows(2).any(|w| w[0] == "-m" && w[1] == "pytest");
-            (module || matches!(base(word).as_str(), "pytest" | "py.test")).then_some("pytest")
+            (module || matches!(base(word).as_str(), "pytest" | "py.test")).then_some(("test", "pytest"))
         }
         _ => None,
     }
+}
+
+/// Whether one of these letters is among options written together, as in `-fsSLo`.
+fn short(arg: &str, letters: [char; 2]) -> bool {
+    arg.strip_prefix('-')
+        .is_some_and(|a| !a.starts_with('-') && a.chars().all(char::is_alphabetic) && a.contains(letters))
 }
 
 /// Names a run by its tool, project and what it was asked to test, leaving out
@@ -353,13 +458,13 @@ mod tests {
         Proc { pid, parent, started: 0, name: String::new(), terminal: false }
     }
 
-    fn run(project: &str, started: i64) -> Run {
-        Run { tool: "cargo test", project: project.into(), same: project.into(), started, session: 0 }
+    fn run(project: &str, started: i64) -> Task {
+        Task { kind: "test", tool: "cargo test", project: project.into(), same: project.into(), started, session: 0 }
     }
 
     #[test]
-    fn test_runs_are_told_from_the_rest() {
-        let of = |line: &str| tool(&args(line), false);
+    fn long_jobs_are_told_from_the_rest() {
+        let of = |line: &str| tool(&args(line), false).map(|t| t.1);
         assert_eq!(of("/x/bin/cargo +1.99.1 test --quiet"), Some("cargo test"));
         assert_eq!(of("cargo nextest run"), Some("cargo nextest"));
         assert_eq!(of("/usr/bin/xcodebuild -scheme A test"), Some("xcodebuild test"));
@@ -367,11 +472,24 @@ mod tests {
         assert_eq!(of("node /p/node_modules/vitest/vitest.mjs run"), Some("vitest"));
         assert_eq!(of("node /p/node_modules/@playwright/test/cli.js test"), Some("playwright"));
         assert_eq!(of("/usr/bin/python3 -m pytest tests"), Some("pytest"));
+        assert_eq!(of("cargo test --no-run"), Some("cargo build"));
+        assert_eq!(of("cargo +1.99.1 clippy --all-targets"), Some("cargo clippy"));
+        assert_eq!(of("/x/cargo-clippy clippy --all-targets"), Some("cargo clippy"));
+        assert_eq!(of("/usr/bin/xcodebuild -scheme A build"), Some("xcodebuild"));
+        assert_eq!(of("node /p/node_modules/.bin/next build"), Some("next build"));
+        assert_eq!(of("node /p/node_modules/typescript/bin/tsc --noEmit"), Some("tsc"));
+        assert_eq!(tool(&["npm install left-pad".to_owned()], false), Some(("build", "npm install")));
+        assert_eq!(of("rsync -a a b:c"), Some("rsync"));
+        assert_eq!(of("curl -fsSLo x.zip https://x"), Some("curl"));
         for other in [
-            "cargo build",
-            "cargo test --no-run",
-            "cargo run test",
-            "xcodebuild -scheme A build",
+            "node /p/node_modules/.bin/next dev",
+            "node /p/node_modules/.bin/tsc -w",
+            "vite",
+            "cargo run --release",
+            "cargo --version",
+            "xcodebuild -version",
+            "rsync --server -a . x",
+            "curl -s https://x",
             "node /x/.bin/playwright-mcp",
             "node /p/vitest.mjs watch",
             "node server.js",
@@ -403,7 +521,7 @@ mod tests {
 
     #[test]
     fn how_long_it_takes_is_learned_from_runs_that_ended() {
-        let mut t = Tests::default();
+        let mut t = Tasks::default();
         for (n, secs) in [40, 44, 300].into_iter().enumerate() {
             let start = n as i64 * 1_000_000;
             t.update([((7, start), run("temino", start))].into(), start + 5_000);
@@ -424,6 +542,16 @@ mod tests {
         // Over in a second: neither shown nor learned.
         assert!(!t.update(HashMap::new(), now + 1_000));
         assert_eq!(t.json(now + 1_000)["list"].as_array().unwrap().len(), 0);
+    }
+
+    #[test]
+    fn a_run_that_broke_before_the_first_test_teaches_nothing() {
+        let mut t = Tasks::default();
+        t.update([((7, 0), run("temino", 0))].into(), 0);
+        t.tallies.insert((7, 0), Tally::default());
+        assert!(!t.update(HashMap::new(), 6_000));
+        assert_eq!(t.json(6_000)["list"][0]["typical"], Value::Null);
+        assert_eq!(t.json(6_000)["list"][0]["tests"]["passed"], false);
     }
 
     #[test]
