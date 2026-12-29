@@ -79,6 +79,7 @@ pub fn run(once: bool) {
         v["load"] = load.json(now);
         if due(last_mac, 2) {
             mac.sample();
+            tasks.sample(&board.numbers(), now);
             last_mac = Some(Instant::now());
         }
         v["mac"] = mac.json();
@@ -104,8 +105,6 @@ pub fn run(once: bool) {
         }
         // A change of pane should show at once, so look for that more often.
         for _ in 0..4 {
-            // A quick test is over in less than a second.
-            tasks.sample(&board.numbers(), time::now_ms());
             std::thread::sleep(Duration::from_millis(170));
             if board.moved(time::now_ms()) {
                 board.find(&claude, time::now_ms());

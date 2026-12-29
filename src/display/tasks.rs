@@ -16,7 +16,7 @@ use std::path::{Path, PathBuf};
 use std::time::Duration;
 
 /// Shorter ones are over before anybody has read them. Not so for tests: how the
-/// quickest one went is still news.
+/// quickest one seen went is still news.
 const WORTH: i64 = 5_000;
 /// A finished one stays this long.
 const LINGER: i64 = 20_000;
