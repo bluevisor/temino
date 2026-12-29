@@ -9,6 +9,7 @@
 //! - `display_ci_load`, optional: `NAME=key file,user@host,command;…`, where to ask how
 //!   busy a box is. The command, if any, goes in front of the question, to reach a VM
 //!   through its host.
+//!   A machine named here that has no runner is shown by whether it answers.
 
 use super::{github::gh, keep, run};
 use crate::store::Locked;
@@ -37,6 +38,8 @@ type Boxes = Vec<(String, String)>;
 pub struct Ci {
     boxes: Arc<Mutex<Value>>,
     loads: Arc<Mutex<HashMap<String, (Usage, Instant)>>>,
+    /// The machines asked how busy they are, in the order they are listed.
+    asked: Arc<Mutex<Vec<String>>>,
 }
 
 /// Percent, and GB.
@@ -65,6 +68,7 @@ impl Ci {
         if let Some((old, _)) = keep::load("ci.json", Duration::from_secs(10 * 60)) {
             *self.boxes.locked() = old;
         }
+        *self.asked.locked() = asked().into_iter().map(|a| a.0).collect();
         for (name, at) in asked() {
             let loads = self.loads.clone();
             std::thread::spawn(move || loop {
@@ -95,6 +99,7 @@ impl Ci {
     }
 
     pub fn once(&self) {
+        *self.asked.locked() = asked().into_iter().map(|a| a.0).collect();
         for (name, at) in asked() {
             if let Some(l) = load(&at) {
                 self.loads.locked().insert(name, (l, Instant::now()));
@@ -107,6 +112,10 @@ impl Ci {
     pub fn json(&self) -> Value {
         let mut v = self.boxes.locked().clone();
         let loads = self.loads.locked();
+        if let Some(boxes) = v["boxes"].as_array_mut() {
+            let answers = |n: &str| loads.get(n).map(|(_, at)| at.elapsed() < LOAD_GOOD);
+            add_others(boxes, &self.asked.locked(), answers);
+        }
         for b in v["boxes"].as_array_mut().into_iter().flatten() {
             let load = b["name"].as_str().and_then(|n| loads.get(n));
             if let Some((l, _)) = load.filter(|(_, at)| at.elapsed() < LOAD_GOOD) {
@@ -117,6 +126,23 @@ impl Ci {
             }
         }
         v
+    }
+}
+
+/// Adds the machines without a runner, each after the one listed before it: on
+/// while it answers, down when it stopped, unknown when it never did.
+fn add_others(boxes: &mut Vec<Value>, asked: &[String], answers: impl Fn(&str) -> Option<bool>) {
+    for (i, name) in asked.iter().enumerate() {
+        if boxes.iter().any(|b| b["name"] == **name) {
+            continue;
+        }
+        let state = match answers(name) {
+            Some(true) => "on",
+            Some(false) => "down",
+            None => "unknown",
+        };
+        let before = asked[..i].iter().rev().find_map(|n| boxes.iter().position(|b| b["name"] == **n));
+        boxes.insert(before.map_or(0, |at| at + 1), json!({ "name": name, "state": state }));
     }
 }
 
@@ -320,6 +346,18 @@ mod tests {
                 json!({"name": "VM", "state": "part", "up": 1, "total": 2, "jobs": ["one"]}),
             ]
         );
+    }
+
+    #[test]
+    fn a_machine_without_runners_is_shown_by_whether_it_answers() {
+        let mut boxes = vec![json!({"name": "ARM", "state": "up"}), json!({"name": "VM", "state": "off"})];
+        let asked = ["ARM", "MAC", "OLD", "NEW"].map(String::from);
+        add_others(&mut boxes, &asked, |n| match n {
+            "NEW" => None,
+            n => Some(n != "OLD"),
+        });
+        let got: Vec<_> = boxes.iter().map(|b| (b["name"].as_str().unwrap(), b["state"].as_str().unwrap())).collect();
+        assert_eq!(got, [("ARM", "up"), ("MAC", "on"), ("OLD", "down"), ("NEW", "unknown"), ("VM", "off")]);
     }
 
     #[test]
