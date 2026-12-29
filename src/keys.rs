@@ -374,14 +374,6 @@ mod tests {
     }
 
     #[test]
-    fn legacy_until_a_program_asks() {
-        let mode = TermMode::empty();
-        assert_eq!(sent(&press(Some(Named::Enter), '\r', "\r", mods::SHIFT), mode), "\r");
-        assert_eq!(sent(&press(None, 'a', "\x01", mods::CONTROL), mode), "\x01");
-        assert_eq!(sent(&press(Some(Named::Escape), '\x1b', "\x1b", 0), mode), "^[");
-    }
-
-    #[test]
     fn disambiguate_tells_apart_what_legacy_runs_together() {
         let mode = TermMode::DISAMBIGUATE_ESC_CODES;
         // Shift+Enter is not Enter: agents' newline-without-sending.

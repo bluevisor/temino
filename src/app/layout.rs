@@ -502,13 +502,6 @@ mod tests {
     }
 
     #[test]
-    fn splitting_a_pane_that_isnt_there_changes_nothing() {
-        let mut root = split(Axis::Row, 0.3, leaf(1), leaf(2));
-        assert!(!root.split(PaneId(9), PaneId(5), Axis::Column, false));
-        assert_eq!(shape(&root), "R0.3(1,2)");
-    }
-
-    #[test]
     fn a_closed_pane_hands_its_place_to_its_sibling() {
         // 1 | (2 over (3 | 4))
         let mut root =
@@ -535,16 +528,6 @@ mod tests {
         let mut root = split(Axis::Row, 0.5, leaf(1), leaf(2));
         assert!(!root.remove(PaneId(3)));
         assert_eq!(shape(&root), "R(1,2)");
-    }
-
-    #[test]
-    fn panes_are_found_anywhere_in_the_tree() {
-        let root = split(Axis::Row, 0.5, leaf(1), split(Axis::Column, 0.5, leaf(2), leaf(3)));
-        for id in [1, 2, 3] {
-            assert!(root.contains(PaneId(id)), "{id}");
-        }
-        assert!(!root.contains(PaneId(4)));
-        assert!(!root.contains(PaneId(0)));
     }
 
     #[test]

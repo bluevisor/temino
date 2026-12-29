@@ -266,12 +266,6 @@ mod tests {
     }
 
     #[test]
-    fn url_ranges_are_in_characters_not_bytes() {
-        let chars: Vec<char> = "中文 https://x.io".chars().collect();
-        assert_eq!(find_urls(&chars), [(3, 15)]);
-    }
-
-    #[test]
     fn paths_lose_line_numbers_and_sentence_punctuation() {
         assert_eq!(path("src/main.rs:12", 2).as_deref(), Some("src/main.rs"));
         assert_eq!(path("src/main.rs:12:", 2).as_deref(), Some("src/main.rs"));

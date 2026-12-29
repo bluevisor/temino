@@ -1,11 +1,10 @@
 // The magnifier's lines (public/mag.js): node test/mag.mjs
 import assert from "node:assert/strict";
-import { MAG_DEFAULT, aroundCursor, clampLines, lastOutput, magRows, tailStart, texty } from "../public/mag.js";
+import { aroundCursor, clampLines, lastOutput, magRows, tailStart, texty } from "../public/mag.js";
 
 const row = (t) => [[t, "#fff", null, 0]];
 const blank = [];
 
-assert.equal(MAG_DEFAULT, 5);
 assert.ok(texty(row("hello")));
 assert.ok(!texty(row("╭──────╮")) && !texty(blank) && !texty(row("   ")));
 

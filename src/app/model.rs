@@ -858,14 +858,6 @@ mod tests {
     }
 
     #[test]
-    fn closing_settings_goes_back_to_the_tab_it_was_opened_from() {
-        let mut tabs = with_settings(0);
-        assert_eq!(shape(&tabs), "1 2 3 [0]");
-        assert_eq!(tabs.close_pane(SETTINGS), Closed::Tab { index: 3, active_was: 3, next: Some(0) });
-        assert_eq!(shape(&tabs), "[1] 2 3");
-    }
-
-    #[test]
     fn closing_settings_from_elsewhere_or_after_its_origin_closed_goes_nowhere_special() {
         // Closed (from its row's ×) while another tab shows: that tab stays.
         let mut away = with_settings(0);

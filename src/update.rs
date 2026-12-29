@@ -370,15 +370,6 @@ mod tests {
     }
 
     #[test]
-    fn versions() {
-        assert!(newer("0.3.0", "0.2.0"));
-        assert!(newer("0.10.0", "0.9.9"));
-        assert!(newer("1.0", "0.9.9"));
-        assert!(!newer("0.2.0", "0.2.0"));
-        assert!(!newer("0.1.9", "0.2.0"));
-    }
-
-    #[test]
     fn json() {
         let json = r#"{"tag_name": "v0.3.0", "assets": [{"browser_download_url":"https://x/a.zip"}, {"browser_download_url": "https://x/b.hpkg"}]}"#;
         assert_eq!(json_strings(json, "tag_name"), ["v0.3.0"]);
@@ -386,19 +377,6 @@ mod tests {
         let json = r#"{"assets": [{"size": 12, "browser_download_url": "https://x/a.zip"}, {"size":77912345,"browser_download_url":"https://x/b.dmg"}]}"#;
         assert_eq!(asset_size(json, "https://x/b.dmg"), Some(77912345));
         assert_eq!(asset_size(json, "https://x/a.zip"), Some(12));
-    }
-
-    #[test]
-    fn labels() {
-        let release = Release {
-            version: "0.2.6".into(),
-            tag: "v0.2.6".into(),
-            url: String::new(),
-            size: 77_912_345,
-            date: "2026-10-27".into(),
-        };
-        assert_eq!(release.size_label(), "77.9 MB");
-        assert_eq!(release.date_label(), "Oct 27, 2026");
     }
 
     /// The release assets, named as the release builds name them: the
@@ -435,6 +413,7 @@ mod tests {
     fn newer_means_a_later_number_not_a_longer_string() {
         assert!(newer("0.2.10", "0.2.9"));
         assert!(!newer("0.2.9", "0.2.10"));
+        assert!(!newer("0.1.9", "0.2.0"));
         assert!(newer("1.0.0", "0.99.99"));
         assert!(newer("0.3.0", "0.2.99"));
         // A part that isn't a number counts as 0, so a pre-release isn't

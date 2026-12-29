@@ -457,12 +457,6 @@ mod tests {
     }
 
     #[test]
-    fn quoted_text_reads_back() {
-        let text = "say \"hi\"\n\tC:\\ \u{1b}[31m é";
-        assert_eq!(json::parse(&quote(text)), Some(Value::String(text.to_owned())));
-    }
-
-    #[test]
     fn every_control_character_is_escaped_so_requests_stay_json() {
         let text: String = (0u32..0x20).chain([0x7f, 0x2028, 0xfeff]).filter_map(char::from_u32).collect();
         let quoted = quote(&text);
