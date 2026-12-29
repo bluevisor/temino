@@ -584,7 +584,8 @@ impl Ui<'_> {
             Row::Updates => ("Check for updates daily", "At launch, from GitHub releases".to_owned()),
             Row::Analytics => (
                 "Share anonymous usage data",
-                "Helps us improve Temino — never private information, or anything you type in the terminal".to_owned(),
+                "Feature counts, sent through our server to Google Analytics. Never anything you type in the terminal"
+                    .to_owned(),
             ),
             Row::CheckForUpdates => ("Check now", "Offers a newer version if there is one".to_owned()),
             Row::Remote => (

@@ -37,13 +37,13 @@ A terminal with many tabs and AI agents running in parallel is hard on ADHD atte
 
 ## P0 enabler: Anonymous usage analytics
 
-Temino has no idea whether anyone uses it, or which of its features earn their place. This adds the smallest honest answer: with the user's permission, Temino counts how its features get used and sends the counts once a day, so reach and adoption are measured instead of guessed — without watching anyone work.
+Temino has no idea whether anyone uses it, or which of its features earn their place. This adds the smallest honest answer: unless the user turns it off, Temino counts how its features get used and sends the counts once a day, so reach and adoption are measured instead of guessed — without watching anyone work.
 
 **On by default, off with one switch.** While Temino is early and has a handful of users, sharing is on from the first launch, with no launch-time ask (an early "Help improve Temino" card was dropped). Settings ▸ Share anonymous usage data turns it off any time: that stops counting and sending, and clears pending counts and the install id; turning it back on starts counting from that moment. Revisit this default (an ask, or off) before a wider public release.
 
-**What a yes sends** (one ping a day, accumulated locally between sends; counters reset only after a send the relay accepts):
+**What it sends** (one ping a day, accumulated locally between sends; counters reset only after a send the relay accepts):
 
-- Environment: a random install id (made only after the yes), the Temino version, the OS, the CPU architecture, the default shell kind (`bash` / `zsh` / `fish`, omitted when unknown), and the GPU backend (`vulkan` / `metal`).
+- Environment: a random install id (made when sharing starts), the Temino version, the OS, the CPU architecture, the default shell kind (`bash` / `zsh` / `fish`, omitted when unknown), and the GPU backend (`vulkan` / `metal`).
 - Counters, accumulated since the last accepted ping:
 
 | Counter | What it counts | Why |
@@ -67,8 +67,9 @@ Temino has no idea whether anyone uses it, or which of its features earn their p
 
 - A fixed allowlist of counter names in code; the client API takes an enum key, so free text is impossible — no call site can invent a field.
 - Numeric counts and coarse buckets only. Never commands, terminal content, file paths or file names. No timestamps finer than a day.
-- The install id is random and made only after the yes; the server stores only its HMAC-SHA256 hash (keyed with the relay secret), and per-day records expire after 40 days.
+- The install id is random and dropped when sharing is turned off; the server stores only its HMAC-SHA256 hash (keyed with the relay secret), and per-day records expire after 40 days.
 - No account linkage: a ping never carries, and is never joined to, a relay sign-in.
+- The relay passes the hashed id, the environment fields, the country and the counts to Google Analytics (`relay/src/ga.js`). The call comes from the relay, so Google never gets an IP address. The app itself only ever talks to the relay.
 - The relay validates strictly — unknown counters, extra fields and out-of-range values are rejected whole — and keeps one aggregate of counter totals per day across installs.
 
 **Non-goals:** no event firehose, no per-user timelines, no third-party analytics SDK, and no feature-usage hooks for features that don't exist yet (the attention states below get counters when they land, as their own change).
@@ -152,7 +153,7 @@ These follow the P0s. Most reuse the same signals: OSC 133 marks, agent status a
 
 **Success metrics**
 
-Reach and adoption come from the analytics ping (above), for installs that said yes:
+Reach and adoption come from the analytics ping (above), for installs that share usage data:
 
 - Daily and weekly active installs, and how many are returning.
 - Version adoption after a release, and the platform split (OS, shell kind, GPU).

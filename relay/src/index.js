@@ -11,10 +11,11 @@
 //   GET  /auth/dev         local `wrangler dev` only (DEV_LOGIN=1)
 //   GET  /connect          WebSocket, ?token=… : the account's hub
 //   GET  /app              the web client (public/)
-//   POST /analytics        anonymous usage data per install (with its
-//                          permission): a random id (hashed before
+//   POST /analytics        anonymous usage data per install (unless
+//                          turned off there): a random id (hashed before
 //                          storage), version, OS, arch, shell kind, GPU,
-//                          and feature-use counters from a fixed list
+//                          and feature-use counters from a fixed list;
+//                          copied to Google Analytics (ga.js)
 //   GET  /analytics/summary the last 30 days of pings; needs the relay
 //                          secret as a Bearer token
 //   GET  /dashboard/…      the private analytics dashboard (dashboard.js),
@@ -28,6 +29,7 @@
 import { Hub } from "./hub.js";
 import { verifyIdToken, appleClientSecret } from "./jwt.js";
 import { dayKey, recordPing, summarize, validPing } from "./analytics.js";
+import { gaBody, sendToGa } from "./ga.js";
 export { Hub };
 
 import { random, sign, unsign } from "./sign.js";
@@ -245,7 +247,7 @@ async function connect(request, env, url) {
   return hub(env, token.a).fetch(new Request("https://hub/connect", { headers }));
 }
 
-async function analytics(request, env) {
+async function analytics(request, env, ctx) {
   const body = await readText(request, PING_BODY);
   if (body === null) return new Response("too large", { status: 400 });
   let value;
@@ -256,7 +258,8 @@ async function analytics(request, env) {
   }
   const ping = validPing(value);
   if (!ping) return new Response("bad ping", { status: 400 });
-  await recordPing(env.ACCOUNTS, env.RELAY_SECRET, ping, dayKey(new Date()));
+  const { hash, grew, first } = await recordPing(env.ACCOUNTS, env.RELAY_SECRET, ping, dayKey(new Date()));
+  ctx.waitUntil(sendToGa(env, gaBody(ping, hash, grew, first, request.cf?.country, Date.now())));
   return new Response(null, { status: 204 });
 }
 
@@ -297,7 +300,7 @@ async function analyticsSummary(request, env) {
 }
 
 export default {
-  async fetch(request, env) {
+  async fetch(request, env, ctx) {
     const url = new URL(request.url);
     switch (`${request.method} ${url.pathname}`) {
       case "GET /": return Response.redirect(`${url.origin}/app`, 302);
@@ -309,7 +312,7 @@ export default {
       case "GET /auth/dev": return dev(env, url);
       case "GET /connect": return connect(request, env, url);
       case "GET /vapid": return new Response(env.VAPID_PUBLIC || "", { headers: { "content-type": "text/plain" } });
-      case "POST /analytics": return analytics(request, env);
+      case "POST /analytics": return analytics(request, env, ctx);
       case "GET /analytics/summary": return analyticsSummary(request, env);
     }
     if (url.pathname === "/dashboard" || url.pathname.startsWith("/dashboard/")) return dashboard(request, env, url);

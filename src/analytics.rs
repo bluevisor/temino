@@ -8,8 +8,8 @@
 //! finished, tabs opened, …). Never commands, terminal content, file
 //! paths, or anything tied to an account: counters come from a fixed
 //! list in code (`Counter`), so free text can't ride along. The relay
-//! hashes the install id before storing it and drops it after 40
-//! days. Settings ▸ Share anonymous usage data turns it off at any
+//! hashes the install id before storing it, drops it after 40 days,
+//! and passes the counts to Google Analytics without the IP address. Settings ▸ Share anonymous usage data turns it off at any
 //! time, which stops counting and clears what's pending.
 
 use std::io::Read;

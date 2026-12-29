@@ -94,12 +94,16 @@ export async function hashId(secret, id) {
 /// aggregate only ever gains the growth over the record already
 /// stored for the install that day: pinging again (a permission
 /// toggle, a replayed body) must not count the same usage twice.
+/// Returns the hashed id, that growth, and whether this was the
+/// install's first ping of the day (for ga.js).
 export async function recordPing(store, secret, ping, day) {
   const ttl = { expirationTtl: RETENTION_DAYS * 24 * 60 * 60 };
-  const key = `analytics:${day}:${await hashId(secret, ping.id)}`;
+  const hash = await hashId(secret, ping.id);
+  const key = `analytics:${day}:${hash}`;
+  const known = await store.get(key);
   let before = {};
   try {
-    before = JSON.parse(await store.get(key))?.counters || {};
+    before = JSON.parse(known)?.counters || {};
   } catch {}
   const stored = JSON.stringify({ version: ping.version, os: ping.os, arch: ping.arch, shell: ping.shell, gpu: ping.gpu, counters: ping.counters });
   await store.put(key, stored, ttl);
@@ -110,11 +114,15 @@ export async function recordPing(store, secret, ping, day) {
   try {
     totals = JSON.parse(await store.get(aggKey)) || {};
   } catch {}
+  const grew = {};
   for (const [name, n] of Object.entries(ping.counters)) {
-    const grew = n - (before[name] || 0);
-    if (grew > 0) totals[name] = (totals[name] || 0) + grew;
+    const more = n - (before[name] || 0);
+    if (more <= 0) continue;
+    grew[name] = more;
+    totals[name] = (totals[name] || 0) + more;
   }
   await store.put(aggKey, JSON.stringify(totals), ttl);
+  return { hash, grew, first: known === null };
 }
 
 /// `count` days ending at `today` ("YYYY-MM-DD"), oldest first.
