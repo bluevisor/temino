@@ -53,8 +53,9 @@ names, model and effort, your plan's name, token counts, an estimated API cost, 
 GitHub count per day, whether CI machines are up and the repositories they are
 busy with, which test runs are going on (the tool, the project and the times),
 and the Mac's CPU, memory, disk, network
-speed, temperature and fans, with an hour of history, and the Wi-Fi network's name if you turn that on. **Never sent:** prompts,
-commands, tool output, full paths or keys.
+speed, temperature and fans, with an hour of history, the Mac's name, and the
+Wi-Fi network's name if you turn that on. **Never sent:** prompts, commands, tool
+output, full paths or keys.
 
 **Test runs:** any of cargo, xcodebuild, swift, go, vitest, jest, playwright, pytest,
 flutter and a few more, started by a session or not. The tools don't say how far they

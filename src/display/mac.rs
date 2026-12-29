@@ -96,6 +96,7 @@ impl Mac {
         }
         let disk = storage(c"/System/Volumes/Data");
         self.now = json!({
+            "name": computer_name(),
             "disk_used": disk.map(|(total, free)| ((1.0 - free as f64 / total as f64) * 100.0).round() as i64),
             "disk_free": disk.map(|(_, free)| free),
             "read": speed.map(|s| s.read), "write": speed.map(|s| s.write),
@@ -109,6 +110,16 @@ impl Mac {
 
     pub fn json(&self) -> Value {
         self.now.clone()
+    }
+}
+
+/// The name in System Settings > General > About, read each time so that a new
+/// one shows at once.
+fn computer_name() -> Option<String> {
+    // SAFETY: both arguments may be null; the copy is ours and released by Owned.
+    unsafe {
+        Owned::new(SCDynamicStoreCopyComputerName(std::ptr::null(), std::ptr::null_mut()))
+            .and_then(|name| string(name.0))
     }
 }
 
@@ -214,6 +225,11 @@ extern "C" {
     fn CFDictionaryGetValue(it: Cf, key: Cf) -> Cf;
     fn CFArrayGetCount(it: Cf) -> isize;
     fn CFArrayGetValueAtIndex(it: Cf, index: isize) -> Cf;
+}
+
+#[link(name = "SystemConfiguration", kind = "framework")]
+unsafe extern "C" {
+    fn SCDynamicStoreCopyComputerName(store: Cf, encoding: *mut u32) -> Cf;
 }
 
 #[link(name = "IOKit", kind = "framework")]
@@ -505,6 +521,11 @@ mod tests {
     fn a_sensor_asleep_is_left_out() {
         assert_eq!(average([80.0, -9199.4, 90.0].into_iter()), Some(85.0));
         assert_eq!(average([-9199.4].into_iter()), None);
+    }
+
+    #[test]
+    fn this_mac_has_a_name() {
+        assert!(computer_name().is_some_and(|name| !name.trim().is_empty()));
     }
 
     #[test]
