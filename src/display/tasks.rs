@@ -15,7 +15,8 @@ use std::ffi::{c_int, c_void};
 use std::path::{Path, PathBuf};
 use std::time::Duration;
 
-/// Shorter ones are over before anybody has read them.
+/// Shorter ones are over before anybody has read them. Not so for tests: how the
+/// quickest one seen went is still news.
 const WORTH: i64 = 5_000;
 /// A finished one stays this long.
 const LINGER: i64 = 20_000;
@@ -77,6 +78,12 @@ struct Known {
     at: i64,
 }
 
+impl Task {
+    fn worth(&self, now: i64) -> bool {
+        self.kind == "test" || now - self.started >= WORTH
+    }
+}
+
 impl Tasks {
     pub fn new() -> Self {
         let old = keep::load(FILE, GOOD_FOR).map(|(v, _)| v).unwrap_or_default();
@@ -135,7 +142,7 @@ impl Tasks {
                 continue;
             }
             let tally = self.tallies.remove(&id);
-            if now - run.started < WORTH {
+            if !run.worth(now) {
                 continue;
             }
             // It broke before the first test: no measure of how long they take.
@@ -148,7 +155,10 @@ impl Tasks {
                 list.push(new);
                 list.drain(..list.len().saturating_sub(TIMES));
             };
-            learn(&mut known.seconds, (now - run.started) / 1000);
+            // Under a second says more of how it was found than of how long it takes.
+            if now - run.started >= 1_000 {
+                learn(&mut known.seconds, (now - run.started) / 1000);
+            }
             if let Some(n) = tally.as_ref().map(Tally::done).filter(|n| *n > 0) {
                 learn(&mut known.tests, n as i64);
             }
@@ -198,14 +208,14 @@ impl Tasks {
     }
 
     pub fn json(&self, now: i64) -> Value {
-        let going = self.running.iter().filter(|(_, r)| now - r.started >= WORTH);
+        let going = self.running.iter().filter(|(_, r)| r.worth(now));
         let going = going.map(|(id, r)| (r, None, id.0, self.tallies.get(id)));
         // Started again, the last time is no news.
         let again = |r: &Task| self.running.values().any(|now| now.same == r.same);
         let ended = self.ended.iter().filter(|(r, ..)| !again(r)).map(|(r, at, t)| (r, Some(*at), 0, t.as_ref()));
         let mut list: Vec<_> = going.chain(ended).collect();
-        // Running ones first, each in the order they started.
-        list.sort_by_key(|(r, ended, pid, _)| (ended.is_some(), r.started, *pid));
+        // Running ones first, in the order they started, then the newest finished.
+        list.sort_by_key(|(r, ended, pid, _)| (ended.is_some(), ended.map_or(r.started, |at| -at), *pid));
         let running = list.iter().filter(|r| r.1.is_none()).count();
         let one = |(r, ended, _, tally): &(&Task, Option<i64>, i32, Option<&Tally>)| {
             json!({
@@ -541,12 +551,27 @@ mod tests {
         // One slow day does not count for much.
         let now = 3_000_000;
         t.update([((8, now), run("temino", now)), ((9, now), run("new", now))].into(), now);
-        assert_eq!(t.json(now)["list"].as_array().unwrap().len(), 0, "too early to show");
         let v = t.json(now + WORTH);
         assert_eq!((&v["list"][0]["typical"], &v["list"][1]["typical"]), (&json!(44), &Value::Null));
-        // Over in a second: neither shown nor learned.
-        assert!(!t.update(HashMap::new(), now + 1_000));
-        assert_eq!(t.json(now + 1_000)["list"].as_array().unwrap().len(), 0);
+    }
+
+    #[test]
+    fn a_quick_test_shows_and_a_quick_build_does_not() {
+        let mut t = Tasks::default();
+        let build = Task { kind: "build", tool: "tsc", ..run("web", 0) };
+        t.update([((7, 0), run("api", 0)), ((8, 0), build)].into(), 200);
+        let shown = |t: &Tasks, now| -> Vec<Value> {
+            t.json(now)["list"].as_array().unwrap().iter().map(|j| j["project"].clone()).collect()
+        };
+        assert_eq!(shown(&t, 400), ["api"]);
+        t.update(HashMap::new(), 600);
+        assert_eq!(shown(&t, 600), ["api"]);
+        assert_eq!(t.json(600)["list"][0]["typical"], Value::Null);
+        t.update([((9, 900), run("new", 900))].into(), 900);
+        t.update(HashMap::new(), 1_200);
+        assert_eq!(shown(&t, 1_200), ["new", "api"], "the newest first");
+        t.update(HashMap::new(), 1_200 + LINGER);
+        assert!(shown(&t, 1_200 + LINGER).is_empty());
     }
 
     #[test]
