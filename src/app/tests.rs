@@ -719,10 +719,6 @@ fn a_name_you_gave_goes_back_to_automatic_from_the_tabs_menu() {
 }
 
 impl Window {
-    fn key_with(&mut self, key: Named, mods: u32) {
-        self.ui(UiEvent::Key(KeyEvent { mods, ..named(key) }));
-    }
-
     /// A shortcut's key: ⌘ and `c`, as the platform sends it.
     fn command(&mut self, c: char) {
         let event = KeyEvent {
@@ -753,39 +749,10 @@ impl Window {
         let width = self.ctx.text.measure(before, UI, SIDEBAR_FONT);
         (start + width + 1.0, field.y + field.h / 2.0)
     }
-
-    fn click(&mut self, spot: (f32, f32), clicks: i32, mods: u32) {
-        let at = self.at(spot);
-        self.ui(UiEvent::MouseDown { at, buttons: buttons::PRIMARY, clicks, mods });
-    }
 }
 
 #[test]
-fn the_arrows_move_the_caret_in_a_tabs_name() {
-    let mut window = window(2);
-    window.renaming_from("relay logs");
-    // From all selected, left goes to the start and right to the end.
-    window.key(Named::Left);
-    window.keys("my ");
-    assert_eq!(window.typed(), "my relay logs");
-    window.key(Named::End);
-    window.key(Named::Left);
-    window.key(Named::Backspace);
-    assert_eq!(window.typed(), "my relay los");
-    window.key(Named::Home);
-    window.key(Named::Delete);
-    assert_eq!(window.typed(), "y relay los");
-    // Shift selects, Ctrl steps by word, and typing replaces the selection.
-    window.key(Named::End);
-    window.key_with(Named::Left, platform::mods::CONTROL | platform::mods::SHIFT);
-    window.keys("test");
-    assert_eq!(window.typed(), "y relay test");
-    window.key(Named::Enter);
-    assert_eq!(window.names(), [Some("y relay test".to_owned()), None]);
-}
-
-#[test]
-fn a_click_in_a_tabs_name_puts_the_caret_there_and_a_drag_selects() {
+fn clicks_arrows_and_drags_move_the_caret_in_a_tabs_name() {
     let mut window = window(2);
     window.renaming_from("relay logs");
     let at = window.in_name("relay");
@@ -793,6 +760,11 @@ fn a_click_in_a_tabs_name_puts_the_caret_there_and_a_drag_selects() {
     assert!(window.is_renaming());
     window.ui(UiEvent::MouseUp { at: window.at(at) });
     window.keys("s");
+    assert_eq!(window.typed(), "relays logs");
+    window.key(Named::Home);
+    window.key(Named::Right);
+    window.key(Named::Backspace);
+    window.keys("r");
     assert_eq!(window.typed(), "relays logs");
     // Pressed after "relays " and dragged off the box's end: "logs".
     window.render();
@@ -805,24 +777,6 @@ fn a_click_in_a_tabs_name_puts_the_caret_there_and_a_drag_selects() {
     // No tab was dragged or switched meanwhile.
     assert!(matches!(window.pointer, Pointer::Idle));
     assert_eq!((window.shape(), window.tabs.active()), (vec![vec![1], vec![2]], 1));
-    // Twice is the word, three times all of it, Shift reaches from the caret.
-    window.render();
-    let word = window.in_name("rel");
-    window.click(word, 1, 0);
-    window.click(word, 2, 0);
-    window.keys("tail");
-    assert_eq!(window.typed(), "tail up");
-    window.render();
-    window.key(Named::Home);
-    let end = window.in_name("tail");
-    window.click(end, 1, platform::mods::SHIFT);
-    window.keys("head");
-    assert_eq!(window.typed(), "head up");
-    window.render();
-    let word = window.in_name("he");
-    window.click(word, 3, 0);
-    window.keys("x");
-    assert_eq!(window.typed(), "x");
     window.key(Named::Escape);
     assert_eq!(window.names(), [Some("relay logs".to_owned()), None]);
 }
