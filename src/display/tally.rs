@@ -42,6 +42,14 @@ impl Tally {
         Some(Tally { tool, file: Some(file), ..Default::default() })
     }
 
+    /// One that heard this.
+    #[cfg(test)]
+    pub fn heard(tool: &'static str, text: &str) -> Tally {
+        let mut t = Tally { tool, ..Default::default() };
+        t.hear(text.as_bytes());
+        t
+    }
+
     /// Reads what is new; with `all`, to the end.
     pub fn read(&mut self, all: bool) {
         loop {
@@ -303,8 +311,7 @@ mod tests {
 
     /// Done, failed and announced, however the text arrives.
     fn count(tool: &'static str, text: &str) -> (usize, usize, usize) {
-        let mut whole = Tally { tool, ..Default::default() };
-        whole.hear(text.as_bytes());
+        let whole = Tally::heard(tool, text);
         let mut bytes = Tally { tool, ..Default::default() };
         text.as_bytes().iter().for_each(|b| bytes.hear(&[*b]));
         let of = |t: &Tally| (t.done(), t.failed(), t.total());

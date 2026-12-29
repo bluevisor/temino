@@ -1,5 +1,6 @@
 //! The machines that build and test: are their runners up, and what are they on.
-//! Repository names go out, job names and logs do not.
+//! Repository, job and
+//! step names go out, logs do not.
 //!
 //! - `display_ci`: the GitHub account (one `gh` is signed in to) whose runners to show.
 //! - `display_ci_boxes`: `NAME=prefix,…`, top to bottom; a runner belongs to the box
@@ -20,6 +21,8 @@ use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
 const EVERY: Duration = Duration::from_secs(60);
+/// While one is at work, whose steps are over sooner.
+const BUSY: Duration = Duration::from_secs(20);
 /// Which repositories have runners changes rarely, and asking is a call for each.
 const FIND: Duration = Duration::from_secs(60 * 60);
 const LOAD_EVERY: Duration = Duration::from_secs(20);
@@ -27,9 +30,9 @@ const LOAD_EVERY: Duration = Duration::from_secs(20);
 const LOAD_GOOD: Duration = Duration::from_secs(90);
 
 /// Linux answers in percent and KB; a Mac with its idle share and page counts. Then
-/// a line per disk of 10 GB or more: KB used, and that plus what is free. No
-/// single quotes: it travels inside them.
-const PROBE: &str = r#"if [ -r /proc/stat ]; then t() { read -r _ a b c d e f g h _ < /proc/stat; echo $((a+b+c+d+e+f+g+h)) $((d+e)); }; set -- $(t); sleep 2; set -- $* $(t); echo cpu $(( 100 - 100 * ($4 - $2) / ($3 - $1) )); while read -r k v _; do case $k in MemTotal:) m=$v;; MemAvailable:) echo ram $((m - v)) $m;; esac; done < /proc/meminfo; else top -l 2 -n 0 -s 2 | sed -n "s/^CPU usage.* \([0-9]*\)[.0-9]*% idle.*/idle \1/p" | tail -1; sysctl hw.memsize hw.pagesize; vm_stat; fi; if [ -d /System/Volumes/Data ]; then df -Pk /System/Volumes/Data; else df -Pk; fi | while read -r f s u a p at; do case $s$u$a in ""|*[!0-9]*) continue;; esac; case $f in /dev/loop*) ;; /dev/*) [ $s -gt 10000000 ] && echo disk $u $((u + a));; esac; done; true"#;
+/// a line per disk of 10 GB or more: KB used, and that plus what is free. Then the
+/// programs of long jobs that run, of a short list. No single quotes: it travels inside them.
+const PROBE: &str = r#"if [ -r /proc/stat ]; then t() { read -r _ a b c d e f g h _ < /proc/stat; echo $((a+b+c+d+e+f+g+h)) $((d+e)); }; set -- $(t); sleep 2; set -- $* $(t); echo cpu $(( 100 - 100 * ($4 - $2) / ($3 - $1) )); while read -r k v _; do case $k in MemTotal:) m=$v;; MemAvailable:) echo ram $((m - v)) $m;; esac; done < /proc/meminfo; else top -l 2 -n 0 -s 2 | sed -n "s/^CPU usage.* \([0-9]*\)[.0-9]*% idle.*/idle \1/p" | tail -1; sysctl hw.memsize hw.pagesize; vm_stat; fi; if [ -d /System/Volumes/Data ]; then df -Pk /System/Volumes/Data; else df -Pk; fi | while read -r f s u a p at; do case $s$u$a in ""|*[!0-9]*) continue;; esac; case $f in /dev/loop*) ;; /dev/*) [ $s -gt 10000000 ] && echo disk $u $((u + a));; esac; done; ps -axo comm= | while read -r c; do case ${c##*/} in ninja|make|cargo|xcodebuild|swift-build|rsync|scp|ffmpeg|blender|Blender) echo doing ${c##*/};; esac; done; true"#;
 
 /// Name on the display and runner name prefix.
 type Boxes = Vec<(String, String)>;
@@ -43,13 +46,15 @@ pub struct Ci {
 }
 
 /// Percent, and GB.
-#[derive(Clone, Copy, Debug, PartialEq)]
+#[derive(Clone, Debug, PartialEq)]
 struct Usage {
     cpu: u64,
     used: f64,
     total: f64,
     /// Percent of the fullest disk, the one that stops a build.
     disk: Option<u64>,
+    /// What it is at besides CI: build, render or copy.
+    doing: Option<&'static str>,
 }
 
 #[derive(Debug, PartialEq)]
@@ -89,11 +94,14 @@ impl Ci {
                         found = Some(Instant::now());
                     }
                 }
+                let mut work = false;
                 if let Some(v) = read(&account, &repos) {
+                    let busy = |b: &Value| b["jobs"].as_array().is_some_and(|jobs| !jobs.is_empty());
+                    work = v["boxes"].as_array().is_some_and(|all| all.iter().any(busy));
                     keep::save("ci.json", &v);
                     *shared.locked() = v;
                 }
-                std::thread::sleep(EVERY);
+                std::thread::sleep(if work { BUSY } else { EVERY });
             }
         });
     }
@@ -123,6 +131,7 @@ impl Ci {
                 b["ram_used"] = json!(l.used);
                 b["ram_total"] = json!(l.total);
                 b["disk"] = json!(l.disk);
+                b["doing"] = json!(l.doing);
             }
         }
         v
@@ -185,7 +194,17 @@ fn usage(out: &str) -> Option<Usage> {
         (all > 0).then(|| (used * 100).div_ceil(all))
     });
     let disk = disks.max();
-    (total > 0).then(|| Usage { cpu: cpu.min(100), used: gb(used), total: gb(total), disk })
+    let runs = |any: &[&str]| out.lines().filter_map(|l| l.strip_prefix("doing ")).any(|p| any.contains(&p.trim()));
+    let doing = if runs(&["ninja", "make", "cargo", "xcodebuild", "swift-build"]) {
+        Some("build")
+    } else if runs(&["ffmpeg", "blender", "Blender"]) {
+        Some("render")
+    } else if runs(&["rsync", "scp"]) {
+        Some("copy")
+    } else {
+        None
+    };
+    (total > 0).then(|| Usage { cpu: cpu.min(100), used: gb(used), total: gb(total), disk, doing })
 }
 
 /// ssh with only that key, and nothing that could ask a person.
@@ -288,13 +307,42 @@ fn read(account: &str, repos: &[String]) -> Option<Value> {
     }
     let token = token(account)?;
     let all: Vec<Runner> = each(repos, |r| runners(&token, account, r))?.into_iter().flatten().collect();
-    let mut boxes = boxes(&known(), &all);
+    let mut boxes = boxes(&known(), &all, &work(&token, account, &all));
     boxes.extend(setting("display_ci_vm").and_then(|s| vm(&s)));
     Some(json!({ "at": super::time::now_ms(), "boxes": boxes }))
 }
 
+/// What busy runners are at, by runner. One that can't be read is left out: that it
+/// is busy is known all the same.
+fn work(token: &str, account: &str, all: &[Runner]) -> HashMap<String, Value> {
+    let mut repos: Vec<String> = all.iter().filter(|r| r.busy).map(|r| r.repo.clone()).collect();
+    repos.sort();
+    repos.dedup();
+    let of = |repo: &str| {
+        let runs = format!("repos/{account}/{repo}/actions/runs?status=in_progress&per_page=10");
+        let ids = run::output(gh().args(["api", &runs, "--jq", ".workflow_runs[].id"]).env("GH_TOKEN", token));
+        let shape = ".jobs[] | select(.status == \"in_progress\") | [.runner_name, .name, .started_at, ([.steps[] | select(.status == \"completed\")] | length), (.steps | length), ([.steps[] | select(.status == \"in_progress\") | .name][0] // \"\")] | @tsv";
+        let jobs = |id: &str| ask(token, &format!("repos/{account}/{repo}/actions/runs/{id}/jobs?per_page=100"), shape);
+        Some(ids.unwrap_or_default().lines().filter_map(jobs).flat_map(|out| at_work(&out)).collect::<Vec<_>>())
+    };
+    each(&repos, of).unwrap_or_default().into_iter().flatten().collect()
+}
+
+fn at_work(out: &str) -> Vec<(String, Value)> {
+    let one = |line: &str| {
+        let [runner, job, started, done, steps, step] = line.split('\t').collect::<Vec<_>>()[..] else { return None };
+        let number = |n: &str| n.parse::<u64>().ok();
+        let v = json!({
+            "job": job, "step": step, "done": number(done)?, "steps": number(steps)?,
+            "started": super::time::parse(started),
+        });
+        Some((runner.to_string(), v))
+    };
+    out.lines().filter_map(one).collect()
+}
+
 /// `state`: up, part (some runners are down), down.
-fn boxes(known: &Boxes, all: &[Runner]) -> Vec<Value> {
+fn boxes(known: &Boxes, all: &[Runner], work: &HashMap<String, Value>) -> Vec<Value> {
     known
         .iter()
         .filter_map(|(b, _)| {
@@ -308,8 +356,15 @@ fn boxes(known: &Boxes, all: &[Runner]) -> Vec<Value> {
                 n if n < here.len() => "part",
                 _ => "up",
             };
-            let jobs: Vec<&str> = here.iter().filter(|r| r.online && r.busy).map(|r| r.repo.as_str()).collect();
-            Some(json!({ "name": b, "state": state, "up": up, "total": here.len(), "jobs": jobs }))
+            let busy = || here.iter().filter(|r| r.online && r.busy);
+            let jobs: Vec<&str> = busy().map(|r| r.repo.as_str()).collect();
+            let at = |r: &&&Runner| {
+                let mut v = work.get(&r.name).cloned().unwrap_or_else(|| json!({}));
+                v["repo"] = r.repo.as_str().into();
+                v
+            };
+            let work: Vec<Value> = busy().map(|r| at(&r)).collect();
+            Some(json!({ "name": b, "state": state, "up": up, "total": here.len(), "jobs": jobs, "work": work }))
         })
         .collect()
 }
@@ -338,12 +393,17 @@ mod tests {
     fn runners_are_grouped_by_the_box_they_are_on() {
         let mut all = parse("one", "big-linux-one\tonline\ttrue\narm-one\tonline\tfalse\nm5-one\toffline\tfalse\n");
         all.extend(parse("two", "big-linux-two\toffline\tfalse\nbig-two\toffline\ttrue\n"));
+        let step = json!({"job": "Linux", "step": "Test", "done": 3, "steps": 9, "started": 1000});
+        let work =
+            at_work("big-linux-one\tLinux\t1970-01-01T00:00:01Z\t3\t9\tTest\nbroken line\n").into_iter().collect();
+        let mut at = step;
+        at["repo"] = "one".into();
         assert_eq!(
-            boxes(&listed("ARM=arm-,BIG=big-, VM = big-linux- ,bad,"), &all),
+            boxes(&listed("ARM=arm-,BIG=big-, VM = big-linux- ,bad,"), &all, &work),
             [
-                json!({"name": "ARM", "state": "up", "up": 1, "total": 1, "jobs": []}),
-                json!({"name": "BIG", "state": "down", "up": 0, "total": 1, "jobs": []}),
-                json!({"name": "VM", "state": "part", "up": 1, "total": 2, "jobs": ["one"]}),
+                json!({"name": "ARM", "state": "up", "up": 1, "total": 1, "jobs": [], "work": []}),
+                json!({"name": "BIG", "state": "down", "up": 0, "total": 1, "jobs": [], "work": []}),
+                json!({"name": "VM", "state": "part", "up": 1, "total": 2, "jobs": ["one"], "work": [at]}),
             ]
         );
     }
@@ -369,11 +429,12 @@ mod tests {
 
     #[test]
     fn usage_from_linux_and_from_a_mac() {
-        let got = usage("cpu 37\nram 4194304 16777216\ndisk 60 100\ndisk 98 100\ndisk 0 0\n").unwrap();
-        assert_eq!(got, Usage { cpu: 37, used: 4.0, total: 16.0, disk: Some(98) });
+        let got = usage("cpu 37\nram 4194304 16777216\ndisk 60 100\ndisk 98 100\ndisk 0 0\ndoing rsync\ndoing ninja\n")
+            .unwrap();
+        assert_eq!(got, Usage { cpu: 37, used: 4.0, total: 16.0, disk: Some(98), doing: Some("build") });
         let mac = "idle 90\nhw.memsize: 8589934592\nhw.pagesize: 4096\nPages wired down:   262144.\n\
             Pages purgeable:  10.\nAnonymous pages: 524298.\nPages occupied by compressor:  262144.\n";
-        assert_eq!(usage(mac).unwrap(), Usage { cpu: 10, used: 4.0, total: 8.0, disk: None });
+        assert_eq!(usage(mac).unwrap(), Usage { cpu: 10, used: 4.0, total: 8.0, disk: None, doing: None });
         assert_eq!(usage(""), None);
         assert_eq!(usage("cpu 5\nram 1 0\n"), None);
         assert!(!PROBE.contains('\''));

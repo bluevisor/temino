@@ -50,12 +50,12 @@ yourself; an address you type in has to be one `ssh` already knows.
 
 **Sent:** session titles, project names, tool names, short descriptions, file
 names, model and effort, your plan's name, token counts, an estimated API cost, plan limits, a
-GitHub count per day, whether CI machines are up and the repositories they are
-busy with, which long jobs are going on (the tool, the project, the times and how many
-tests are done), and the Mac's CPU, memory, disk, network
-speed, temperature and fans, with an hour of history, the Mac's name, and the
-Wi-Fi network's name if you turn that on. **Never sent:** prompts, commands, tool
-output, full paths or keys.
+GitHub count per day, whether CI machines are up, the repositories, jobs and steps
+they are busy with and whether they build, render or copy besides, which long jobs are
+going on (the tool, the project, the times and how many tests are done), and the Mac's
+CPU, memory, disk, network speed, temperature and fans, with an hour of history, the
+Mac's name, and the Wi-Fi network's name if you turn that on. **Never sent:** prompts,
+commands, tool output, full paths or keys.
 
 **Long jobs:** test runs, builds, lint, installs, big copies and renders with the usual
 tools (cargo, xcodebuild, swift, vitest, playwright, next, npm, docker, rsync, ffmpeg and

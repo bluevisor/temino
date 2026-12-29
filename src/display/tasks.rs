@@ -187,7 +187,12 @@ impl Tasks {
             return json!({ "done": null, "failed": 0, "total": before, "passed": false });
         };
         let (done, said) = (t.done(), t.total());
-        let total = if over && said > 0 { said } else { said.max(before) }.max(done);
+        let total = match (said, before) {
+            // The first time, and the tool doesn't say: 0, for nobody knows yet.
+            (0, 0) if !over => 0,
+            (said, _) if over && said > 0 => said.max(done),
+            _ => said.max(before).max(done),
+        };
         let passed = over && said > 0 && done >= said && t.failed() == 0;
         json!({ "done": done, "failed": t.failed(), "total": total, "passed": passed })
     }
@@ -552,6 +557,18 @@ mod tests {
         assert!(!t.update(HashMap::new(), 6_000));
         assert_eq!(t.json(6_000)["list"][0]["typical"], Value::Null);
         assert_eq!(t.json(6_000)["list"][0]["tests"]["passed"], false);
+    }
+
+    #[test]
+    fn a_total_nobody_knows_yet_is_none() {
+        let mut t = Tasks::default();
+        let tally = Tally::heard("xcodebuild test", "Test Case '-[A b]' passed (0.1 seconds).\n");
+        t.update([((7, 0), run("ps", 0))].into(), 0);
+        t.tallies.insert((7, 0), tally);
+        let of = |v: Value| (v["list"][0]["tests"]["done"].clone(), v["list"][0]["tests"]["total"].clone());
+        assert_eq!(of(t.json(6_000)), (json!(1), json!(0)));
+        assert!(t.update(HashMap::new(), 9_000));
+        assert_eq!(of(t.json(9_000)), (json!(1), json!(1)));
     }
 
     #[test]
