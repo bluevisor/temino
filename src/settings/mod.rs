@@ -584,7 +584,7 @@ impl Ui<'_> {
             Row::Updates => ("Check for updates daily", "At launch, from GitHub releases".to_owned()),
             Row::Analytics => (
                 "Share anonymous usage data",
-                "Feature counts, sent through our server to Google Analytics. Never private information, or anything you type in the terminal"
+                "Feature counts, sent through our server to Google Analytics. Never anything you type in the terminal"
                     .to_owned(),
             ),
             Row::CheckForUpdates => ("Check now", "Offers a newer version if there is one".to_owned()),
