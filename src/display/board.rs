@@ -161,6 +161,12 @@ impl Board {
         self.cards.iter().filter_map(by_use).collect()
     }
 
+    /// The process and number of each session shown.
+    pub fn numbers(&self) -> Vec<(i64, usize)> {
+        let pid = |(i, card): (usize, &(PathBuf, Option<Open>))| Some((card.1.as_ref()?.pid, i + 1));
+        self.cards.iter().enumerate().filter_map(pid).collect()
+    }
+
     pub fn json(&self, now: i64) -> Value {
         let Some(focus) = self.focus.as_ref().and_then(|f| self.sessions.get(f)) else {
             return json!({ "v": 1, "session": null });

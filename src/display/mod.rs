@@ -24,6 +24,7 @@ mod plan;
 mod price;
 mod run;
 mod session;
+mod testing;
 mod time;
 mod usage;
 pub mod wifi;
