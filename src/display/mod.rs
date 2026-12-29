@@ -24,7 +24,8 @@ mod plan;
 mod price;
 mod run;
 mod session;
-mod testing;
+mod tally;
+mod tasks;
 mod time;
 mod usage;
 pub mod wifi;
@@ -376,6 +377,11 @@ mod tests {
         let first = only_one();
         assert!(first.is_some() && only_one().is_none());
         drop(first);
-        assert!(only_one().is_some());
+        // A program that another test is just starting has the lock too, for a moment.
+        let free = (0..100).any(|_| {
+            std::thread::sleep(Duration::from_millis(20));
+            only_one().is_some()
+        });
+        assert!(free);
     }
 }
