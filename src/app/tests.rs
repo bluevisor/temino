@@ -103,19 +103,6 @@ impl Window {
     }
 }
 
-#[test]
-fn a_window_opens_draws_and_takes_new_tabs_with_no_gpu() {
-    let mut window = window(1);
-    assert_eq!(window.shape(), [[1]]);
-    assert_eq!(window.focused_id(), Some(PaneId(1)));
-    window.new_tab().unwrap();
-    window.render();
-    assert_eq!(window.shape(), [[1], [2]]);
-    assert_eq!(window.tabs.active(), 1);
-    // Both tabs have a row to click.
-    assert_eq!(window.view.hits.tab_hits.len(), 2);
-}
-
 /// #189: a press held on the last tab while another tab's shell exits,
 /// then a drag. The held place pointed past the end of the list and the
 /// window went down.

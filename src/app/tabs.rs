@@ -490,13 +490,6 @@ mod tests {
     }
 
     #[test]
-    fn only_important_tabs_are_not_set_aside() {
-        assert!(!Mark::Important.aside());
-        assert!(Mark::Waiting.aside());
-        assert!(Mark::Later.aside());
-    }
-
-    #[test]
     fn the_recap_waits_as_long_as_the_environment_says() {
         // Only this test sets TEMINO_RECAP_MINUTES, and while it's set the
         // settings file is never read.

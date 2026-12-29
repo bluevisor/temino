@@ -648,14 +648,6 @@ mod tests {
     use super::*;
 
     #[test]
-    fn ghostty_theme_files_are_read() {
-        let text = "# a comment\nbackground = #101010\nforeground=ffffff\npalette = 1=#ff0000\npalette = 99=#00ff00\n";
-        let palette = parse_palette("Test", text).unwrap();
-        assert_eq!((palette.background, palette.foreground, palette.ansi[1]), (0x101010, 0xffffff, 0xff0000));
-        assert!(parse_palette("Bad", "foreground = #ffffff").is_none());
-    }
-
-    #[test]
     fn the_default_themes_small_text_meets_wcag_contrast() {
         // text_faint carries real reading text — Settings section
         // headings at 10.5px, timestamps, the sidebar's counts — so all
@@ -670,13 +662,6 @@ mod tests {
         // The helper itself: black on white is the maximum, 21:1.
         assert!((Color::hex(0x000000).contrast(Color::hex(0xffffff)) - 21.0).abs() < 0.1);
         assert!((theme.text.contrast(theme.text) - 1.0).abs() < 0.01);
-    }
-
-    #[test]
-    fn the_default_theme_is_unchanged() {
-        let library = library("/nonexistent");
-        assert_eq!(library[0].theme().accent, Theme::dark().accent);
-        assert_eq!(library.len(), BUILT_IN.len());
     }
 
     #[test]

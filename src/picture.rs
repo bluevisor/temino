@@ -405,7 +405,11 @@ mod tests {
 
     #[test]
     fn iterm_needs_inline() {
-        assert!(iterm("File=name=eA==;inline=0:AAAA").show.is_none());
+        // A 1x1 PNG: shown when it says so, else a download, not a picture.
+        let png = "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mNk+M9QDwADhgGAWjR9awAAAABJRU5ErkJggg==";
+        assert!(iterm(&format!("File=name=eA==;inline=1:{png}")).show.is_some());
+        assert!(iterm(&format!("File=name=eA==;inline=0:{png}")).show.is_none());
+        assert!(iterm(&format!("File=name=eA==:{png}")).show.is_none());
     }
 
     #[test]

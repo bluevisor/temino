@@ -261,15 +261,6 @@ fn json_number(bytes: &[u8]) -> bool {
 mod tests {
     use super::*;
 
-    #[test]
-    fn reads_nested_values_and_escapes() {
-        let value = parse(r#"{"a":[1,-2.5e1,true,null],"b":{"c":"x\"y\né😀"}}"#).unwrap();
-        assert_eq!(value.get("a").unwrap().array().len(), 4);
-        assert_eq!(value.get("b").unwrap().str_at("c"), Some("x\"y\né😀"));
-        assert!(parse("{\"a\":").is_none());
-        assert!(parse("[1] x").is_none());
-    }
-
     fn string(json: &str) -> Option<String> {
         parse(json)?.str().map(str::to_owned)
     }

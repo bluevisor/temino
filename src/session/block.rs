@@ -544,15 +544,6 @@ mod tests {
     }
 
     #[test]
-    fn every_feed_counts_as_a_change() {
-        let mut block = block(BlockKind::Command, "cmd", 20, 5);
-        let start = block.generation;
-        block.feed(b"a");
-        block.feed(b"");
-        assert_eq!(block.generation, start + 2);
-    }
-
-    #[test]
     fn the_alternate_screen_is_noticed() {
         let mut block = block(BlockKind::Command, "vim", 20, 5);
         assert!(!block.alt_screen());

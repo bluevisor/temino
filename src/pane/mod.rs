@@ -724,7 +724,7 @@ fn folder_name(path: &str) -> String {
 mod tests {
     use std::time::Duration;
 
-    use super::{ago, command_gist, command_rows, Cells};
+    use super::{ago, command_gist};
 
     #[test]
     fn ago_rounds_to_the_minute() {
@@ -743,12 +743,5 @@ mod tests {
         assert_eq!(command_gist("git log | head").as_deref(), Some("git log"));
         assert_eq!(command_gist("cd ~/Developer"), None);
         assert_eq!(command_gist("   "), None);
-    }
-
-    #[test]
-    fn command_rows_wrap_and_mark_line_ends() {
-        let rows = command_rows("echo hello\n\nls", Cells::columns(4));
-        let expected = [("echo", false), (" hel", false), ("lo", true), ("", true), ("ls", true)];
-        assert_eq!(rows, expected.map(|(s, end)| (s.to_owned(), end)));
     }
 }

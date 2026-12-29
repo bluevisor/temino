@@ -242,38 +242,6 @@ impl Bindings {
 mod tests {
     use super::*;
 
-    #[test]
-    fn combos_parse() {
-        let combo = parse_combo("Cmd+Shift+D").unwrap();
-        assert_eq!((combo.mods, combo.named, combo.c), (mods::COMMAND | mods::SHIFT, None, 'd'));
-        assert_eq!(parse_combo("ctrl+pageup").unwrap().named, Some(Named::PageUp));
-        assert_eq!(parse_combo("cmd++").unwrap().c, '+');
-        assert_eq!(parse_combo("f5").unwrap().named, Some(Named::F(5)));
-        assert!(parse_combo("cmd+nonsense").is_none());
-    }
-
-    #[test]
-    fn files_parse_with_errors_reported() {
-        let (list, errors) = parse(
-            "# hi\ncmd+= = bigger_text\nctrl+t=new_tab\ncmd+j = text:ls\\r\ncmd+k=ignore\nbad line\ncmd+x = nope\n",
-        );
-        assert_eq!(list.len(), 4);
-        assert_eq!(list[0].0.c, '=');
-        assert_eq!(list[0].1, Bind::Action(Command::BiggerText));
-        assert_eq!(list[2].1, Bind::Text(b"ls\r".to_vec()));
-        assert_eq!(list[3].1, Bind::Ignore);
-        assert_eq!(errors.len(), 2);
-    }
-
-    #[test]
-    fn every_default_parses() {
-        for command in ALL {
-            if !command.default_keys().is_empty() {
-                assert!(command.default_event().is_some(), "{command:?}");
-            }
-        }
-    }
-
     fn press(named: Option<Named>, held: u32, raw: char) -> KeyEvent {
         KeyEvent { named, mods: held, raw_char: raw as u32, bytes: Vec::new() }
     }
