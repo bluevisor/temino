@@ -3,7 +3,7 @@
 //! so a line holds session titles, project names, tool names, short descriptions
 //! and file names, and never prompts, commands, tool output or full paths.
 
-use super::{board, ci, github, limits, load, mac, time, usage};
+use super::{board, ci, github, limits, load, mac, testing, time, usage};
 use crate::store::Locked;
 
 use std::io::{IsTerminal, Write};
@@ -43,6 +43,7 @@ pub fn run(once: bool) {
     }
     let mut load = load::Load::new();
     let mut mac = mac::Mac::new();
+    let mut tests = testing::Tests::new();
     let mut last_mac: Option<Instant> = None;
     let wifi = Arc::new(Mutex::new(None));
     if !once {
@@ -78,9 +79,11 @@ pub fn run(once: bool) {
         v["load"] = load.json(now);
         if due(last_mac, 2) {
             mac.sample();
+            tests.sample(&board.numbers(), now);
             last_mac = Some(Instant::now());
         }
         v["mac"] = mac.json();
+        v["tests"] = tests.json(now);
         v["mac"]["wifi"] = wifi.locked().clone().into();
         let body = v.to_string();
         // Send changes at once and a heartbeat every 3 s, so the display can
