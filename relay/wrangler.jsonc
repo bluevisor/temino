@@ -1,6 +1,7 @@
 // Temino's relay. Secrets (wrangler secret put): RELAY_SECRET,
 // GOOGLE_CLIENT_SECRET, APPLE_PRIVATE_KEY, DASHBOARD_EMAILS (who may open
-// the analytics dashboard, comma-separated). Local dev reads .dev.vars.
+// the analytics dashboard, comma-separated), GA_APPS_API_SECRET (copies
+// usage counts to Google Analytics; unset = off). Local dev reads .dev.vars.
 {
   "name": "temino-relay",
   "main": "src/index.js",

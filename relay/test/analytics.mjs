@@ -2,6 +2,7 @@
 // and how stored days add up. Run: node test/analytics.mjs
 import assert from "node:assert/strict";
 import { COUNTERS, dayKey, hashId, lastDays, recordPing, summarize, validCounters, validPing } from "../src/analytics.js";
+import { gaBody, sendToGa } from "../src/ga.js";
 
 const id = "0123456789abcdef0123456789abcdef";
 const ping = { id, version: "0.2.12", os: "macos", arch: "aarch64", shell: "zsh", gpu: "metal", counters: { launches: 1, commands_completed: 42 } };
@@ -106,5 +107,27 @@ assert.deepEqual(await totalsOf(), { launches: 3, commands_completed: 55 });
 // The install's record is stored under its hash, never the raw id.
 assert.equal(kv.has(`analytics:${today}:${id}`), false);
 assert.equal(JSON.parse(kv.get(`analytics:${today}:${hashed}`)).counters.commands_completed, 42);
+
+// The copy for Google Analytics: only what's new, never the raw id, and
+// nothing at all without the secret.
+const again = { ...ping, id: "00112233445566778899aabbccddeeff" };
+const one = await recordPing(store, "secret", again, today);
+assert.deepEqual([one.first, one.grew], [true, { launches: 1, commands_completed: 42 }]);
+const sent = gaBody(again, one.hash, one.grew, one.first, "US", 1_800_000_000_000);
+assert.equal(sent.events[0].params.count_commands_completed, 42);
+assert.deepEqual(sent.user_location, { country_id: "US" });
+assert.ok(!JSON.stringify(sent).includes(again.id));
+const everything = Object.fromEntries(COUNTERS.map((name) => [name, 1]));
+const full = gaBody({ ...again, shell: "zsh" }, one.hash, everything, true, "XX", 0);
+assert.ok(Object.keys(full.events[0].params).length <= 25); // Google's limit
+assert.equal(full.user_location, undefined);
+const replay = await recordPing(store, "secret", again, today);
+assert.equal(gaBody(again, replay.hash, replay.grew, replay.first, "US", 0), null);
+const calls = [];
+const send = async (url) => { calls.push(url); throw new Error("offline"); };
+await sendToGa({}, sent, send);
+assert.equal(calls.length, 0);
+await sendToGa({ GA_APPS_API_SECRET: "s" }, sent, send); // a failure doesn't throw
+assert.equal(calls.length, 1);
 
 console.log("analytics: ok");
