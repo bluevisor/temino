@@ -573,35 +573,39 @@ mod tests {
 
     #[test]
     fn a_link_deep_in_one_huge_wrapped_line_is_found_quickly() {
-        // A megabyte of JSON on one line, as an API prints it.
-        let mut block = block(BlockKind::Command, "curl", 150, 40);
-        let unit = br#"{"DEVICE NUM":"9BE3A9A3CA604D7B","STATE":"DISCONNECTED","SPEED":0.0},"#;
-        let mut output = Vec::new();
-        while output.len() < 500_000 {
-            output.extend_from_slice(unit);
-        }
-        let before = output.len();
-        output.extend_from_slice(b" https://example.com/a/b ");
-        while output.len() < 1_000_000 {
-            output.extend_from_slice(unit);
-        }
-        block.feed(&output);
-        block.finished = Some(Instant::now());
-        let (line, column) = ((before + 5) / 150, (before + 5) % 150);
-        // The best of five: the other tests share the machine, and one try
-        // that had to wait its turn says nothing about the search.
-        let took = (0..5)
-            .map(|_| {
-                let started = Instant::now();
-                let link = block.link_at(line, column).expect("the link under the pointer");
-                let took = started.elapsed();
-                assert_eq!(link.url, "https://example.com/a/b");
-                took
-            })
-            .min()
-            .expect("five tries");
-        assert_eq!(block.link_at(line + 100, 3), None);
-        assert!(took < Duration::from_millis(50), "{took:?}");
+        // JSON on one line, as an API prints it, with a link in the middle.
+        let filled = |size: usize| {
+            let mut block = block(BlockKind::Command, "curl", 150, 40);
+            let unit = br#"{"DEVICE NUM":"9BE3A9A3CA604D7B","STATE":"DISCONNECTED","SPEED":0.0},"#;
+            let mut output = Vec::new();
+            while output.len() < size / 2 {
+                output.extend_from_slice(unit);
+            }
+            let before = output.len();
+            output.extend_from_slice(b" https://example.com/a/b ");
+            while output.len() < size {
+                output.extend_from_slice(unit);
+            }
+            block.feed(&output);
+            block.finished = Some(Instant::now());
+            (block, (before + 5) / 150, (before + 5) % 150)
+        };
+        let time = |(block, line, column): &(Block, usize, usize)| {
+            let started = Instant::now();
+            let link = block.link_at(*line, *column).expect("the link under the pointer");
+            let took = started.elapsed();
+            assert_eq!(link.url, "https://example.com/a/b");
+            took
+        };
+        // Compared with a line a twentieth as long, not with a clock: a slow or
+        // busy machine slows both. The best of five each, taken in turn: one try
+        // that had to wait for the other tests says nothing about the search.
+        let (short, huge) = (filled(50_000), filled(1_000_000));
+        let tries: Vec<_> = (0..5).map(|_| (time(&short), time(&huge))).collect();
+        let in_short = tries.iter().map(|t| t.0).min().expect("five tries");
+        let in_huge = tries.iter().map(|t| t.1).min().expect("five tries");
+        assert_eq!(huge.0.link_at(huge.1 + 100, 3), None);
+        assert!(in_huge < in_short * 4, "{in_huge:?}, and {in_short:?} in a short line");
     }
 
     #[test]
