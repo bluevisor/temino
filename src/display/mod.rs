@@ -29,6 +29,7 @@ mod tasks;
 mod time;
 mod usage;
 pub mod wifi;
+mod window;
 
 pub use discover::{Finder, Finding, Place};
 
