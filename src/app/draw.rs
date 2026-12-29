@@ -340,8 +340,7 @@ impl App {
                     mark: self.tabs[index].mark,
                     editing: self
                         .renaming()
-                        .filter(|rename| rename.tab == self.tabs[index].id && rename.pane.is_none())
-                        .map(|rename| (rename.name.clone(), rename.selected)),
+                        .is_some_and(|rename| rename.tab == self.tabs[index].id && rename.pane.is_none()),
                 }
             })
             .collect();
@@ -371,8 +370,7 @@ impl App {
             Some((AgentState::Done, at)) => now.duration_since(at).as_secs_f32(),
             _ => f32::MAX,
         };
-        let editing = self.renaming().filter(|rename| rename.pane == Some(id));
-        let editing = editing.map(|rename| (rename.name.clone(), rename.selected));
+        let editing = self.renaming().is_some_and(|rename| rename.pane == Some(id));
         PaneRow { id, title, editing, agent: pane.and_then(|pane| pane.agent_now), done_for, line }
     }
     /// What each of `leaves` is doing, a line apiece: an agent's state, turn
@@ -436,7 +434,7 @@ impl App {
             (12.0, 18.0)
         };
         let t = self.ctx.blink_epoch.elapsed().as_secs_f32();
-        let Self { scene, ctx, view: View { hits, .. }, .. } = self;
+        let Self { scene, ctx, modal, view: View { hits, .. }, .. } = self;
         let Hits { tab_hits, close_hits, rename_field, .. } = hits;
         let Ctx { text, theme, .. } = ctx;
         let ascent = text.ui_ascent(font);
@@ -460,7 +458,7 @@ impl App {
         // the smallest widths, and since close hits are checked first a
         // click meant to switch tabs closes one instead. No × there —
         // middle-click and the tab menu still close it.
-        let closable = hovered && tab.editing.is_none() && rect.w >= 48.0;
+        let closable = hovered && !tab.editing && rect.w >= 48.0;
         let mut right = if closable { close.x - 4.0 } else { rect.right() - 8.0 };
         if let Some(label) = badge {
             // A small badge with the pane count.
@@ -480,11 +478,11 @@ impl App {
             text.draw_text(scene, mark.label(), chip.x + 6.0, chip.y + 12.0, UI_BOLD, 10.0, ink);
             right = chip.x - 6.0;
         }
-        if let Some((name, selected)) = &tab.editing {
+        if let Some(field) = modal.name_field().filter(|_| tab.editing) {
             // To `right`, not to the close button: no × is drawn while
             // editing (closable is false), and `right` already stops
             // short of any badge or mark chip on the row.
-            *rename_field = draw_name_field(scene, text, theme, x, right, baseline, font, name, *selected);
+            *rename_field = field.draw(scene, text, theme, x, right, baseline, font);
         } else {
             scene.push_clip(Rect::new(x, rect.y, (right - x).max(0.0), rect.h));
             let color = if tab.mark.is_some_and(Mark::aside) || (header && !current) {
@@ -818,7 +816,7 @@ impl App {
         let idle = matches!(self.pointer, Pointer::Idle) && self.open_menu().is_none();
         let (mx, my) = self.mouse;
         let t = self.ctx.blink_epoch.elapsed().as_secs_f32();
-        let Self { scene, ctx, view: View { hits, .. }, .. } = self;
+        let Self { scene, ctx, modal, view: View { hits, .. }, .. } = self;
         let Hits { pane_hits, rename_field, .. } = hits;
         let Ctx { text, theme, .. } = ctx;
         let mut y = card.y + 2.0;
@@ -844,9 +842,8 @@ impl App {
             let room = (rect.right() - 10.0 - x).max(0.0);
             let baseline = (rect.y + (title_h + text.ui_ascent(SIDEBAR_FONT) * 0.72) / 2.0).round();
             let ink = if lit { theme.text } else { theme.text_dim };
-            if let Some((name, selected)) = &row.editing {
-                *rename_field =
-                    draw_name_field(scene, text, theme, x, x + room, baseline, SIDEBAR_FONT, name, *selected);
+            if let Some(field) = modal.name_field().filter(|_| row.editing) {
+                *rename_field = field.draw(scene, text, theme, x, x + room, baseline, SIDEBAR_FONT);
             } else {
                 let shown = text.elide(&row.title, UI, SIDEBAR_FONT, room);
                 text.draw_text(scene, &shown, x, baseline, UI, SIDEBAR_FONT, ink);
@@ -895,7 +892,7 @@ impl App {
             }
         } else {
             // A group's rows already say what each pane is.
-            if tab.path.is_empty() || tab.path == tab.title || tab.editing.is_some() || !tab.rows.is_empty() {
+            if tab.path.is_empty() || tab.path == tab.title || tab.editing || !tab.rows.is_empty() {
                 return;
             }
             let at = self.view.hover_at + TAB_HINT_DELAY;

@@ -93,7 +93,7 @@ impl App {
     pub(super) fn start_rename(&mut self, index: usize) {
         let Some(tab) = self.tabs.get(index) else { return };
         let name = self.tab_title(index);
-        let rename = Rename { tab: tab.id, pane: None, was: name.clone(), name, selected: true };
+        let rename = Rename { tab: tab.id, pane: None, field: NameField::new(&name), was: name };
         self.open_modal(Modal::Rename(rename));
     }
     /// Renames pane `id` of the tab at `index`, on its row in the sidebar.
@@ -101,7 +101,7 @@ impl App {
     pub(super) fn start_pane_rename(&mut self, index: usize, id: PaneId) {
         let Some(tab) = self.tabs.get(index).map(|tab| tab.id) else { return };
         let Some(name) = self.panes.iter().find(|pane| pane.id == id).map(Pane::row_title) else { return };
-        let rename = Rename { tab, pane: Some(id), was: name.clone(), name, selected: true };
+        let rename = Rename { tab, pane: Some(id), field: NameField::new(&name), was: name };
         self.open_modal(Modal::Rename(rename));
     }
     /// Ends renaming. A name typed is pinned: nothing changes it but you.
@@ -110,7 +110,7 @@ impl App {
     pub(super) fn finish_rename(&mut self) {
         let Modal::Rename(_) = self.modal else { return };
         let Modal::Rename(rename) = std::mem::replace(&mut self.modal, Modal::None) else { return };
-        let name = agent::one_line(&rename.name);
+        let name = agent::one_line(rename.field.text());
         if name == rename.was.trim() {
             return;
         }
@@ -131,37 +131,16 @@ impl App {
     }
     /// A key while renaming a tab; false lets it through.
     pub(super) fn rename_key(&mut self, key: &KeyEvent) -> bool {
-        let Some(rename) = self.renaming_mut() else { return false };
-        if key.cmd() {
-            if key.base_char() == Some('a') {
-                rename.selected = true;
-                return true;
-            }
-            self.finish_rename();
-            return false;
-        }
-        match key.named {
+        let Some(field) = self.modal.name_field() else { return false };
+        match key.named.filter(|_| !key.cmd()) {
             Some(Named::Enter) => self.finish_rename(),
             Some(Named::Escape) => self.modal = Modal::None,
-            Some(Named::Backspace | Named::Delete) if rename.selected => rename.name.clear(),
-            Some(Named::Backspace) => {
-                crate::editor::pop_grapheme(&mut rename.name);
+            _ if field.key(key) => {}
+            // A window shortcut: the name is kept, and the shortcut runs.
+            _ => {
+                self.finish_rename();
+                return false;
             }
-            Some(_) => {}
-            None if !key.ctrl() => {
-                let typed: String = String::from_utf8_lossy(&key.bytes).chars().filter(|c| !c.is_control()).collect();
-                if typed.is_empty() {
-                    return true;
-                }
-                if rename.selected {
-                    rename.name.clear();
-                }
-                rename.name.push_str(&typed);
-            }
-            None => {}
-        }
-        if let Some(rename) = self.renaming_mut() {
-            rename.selected = false;
         }
         true
     }

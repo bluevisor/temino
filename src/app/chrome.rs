@@ -693,33 +693,3 @@ pub(super) fn draw_shell_header(
     }
     link
 }
-
-/// The box a tab's or pane's name is typed in, over the text at `x` on
-/// `baseline`, reaching to `right`: just taller than the text, centered on
-/// it. Returns where it is.
-pub(super) fn draw_name_field(
-    scene: &mut Scene,
-    text: &mut TextSystem,
-    theme: &Theme,
-    x: f32,
-    right: f32,
-    baseline: f32,
-    font: f32,
-    name: &str,
-    selected: bool,
-) -> Rect {
-    let h = (font + 6.0).round();
-    let top = (baseline - text.ui_ascent(font) * 0.36 - h / 2.0).round();
-    let field = Rect::new(x - 3.0, top, (right - x + 3.0).max(0.0), h);
-    scene.quad(Quad::new(field, theme.background).radius(3.0).border(1.0, theme.accent));
-    scene.push_clip(field.inset(1.0, 0.0));
-    let w = text.measure(name, UI, font);
-    if selected && !name.is_empty() {
-        let all = Rect::new(x - 1.0, field.y + 2.0, w + 2.0, field.h - 4.0);
-        scene.quad(Quad::new(all, theme.selection).radius(2.0));
-    }
-    text.draw_text(scene, name, x, baseline, UI, font, theme.text);
-    scene.fill(Rect::new(x + w + 1.0, field.y + 3.0, 1.0, field.h - 6.0), theme.cursor);
-    scene.pop_clip();
-    field
-}

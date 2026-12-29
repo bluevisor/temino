@@ -62,6 +62,11 @@ impl App {
             UiEvent::Text(text) => {
                 self.view.preedit.clear();
                 self.ctx.blink_epoch = Instant::now();
+                if let Some(field) = self.modal.name_field() {
+                    field.insert(&text);
+                    self.dirty = true;
+                    return;
+                }
                 if let Some((field, selected)) = self.field_mut() {
                     if std::mem::take(selected) {
                         field.clear();
@@ -377,6 +382,14 @@ impl App {
         if let Some(offer) = self.update.as_mut().filter(|offer| offer.open && !offer.installing) {
             offer.open = false;
         }
+        // In the box: the caret and the selection. A right click is still the
+        // row's, for its menu.
+        let secondary =
+            pressed & buttons::SECONDARY != 0 || (cfg!(target_os = "macos") && mods & platform::mods::CONTROL != 0);
+        if on_rename && !secondary {
+            self.press_name(x, pressed, clicks, mods);
+            return;
+        }
         // The sidebar's collapse button and the account button: in the
         // title bar on macOS, else at the sidebar's foot.
         if self.view.hits.collapse_hit.contains(x, y) {
@@ -413,9 +426,6 @@ impl App {
             self.dirty = true;
             return;
         }
-        // Control+click is the secondary click on macOS.
-        let secondary =
-            pressed & buttons::SECONDARY != 0 || (cfg!(target_os = "macos") && mods & platform::mods::CONTROL != 0);
         // Hit areas are last frame's: a tab closed since has none of its own
         // any more, and a press on where it was does nothing.
         let pane_hit = self.view.hits.pane_hits.iter().find(|(r, _, _)| r.contains(x, y)).copied();
@@ -435,9 +445,6 @@ impl App {
                 return;
             }
             if self.tab_area().contains(x, y) {
-                if on_rename {
-                    return;
-                }
                 // Twice on a pane's row renames it, as on a tab's.
                 let row = self.lists_panes() && matches!(self.tabs[tab].root, Node::Split { .. });
                 if clicks == 2 && row {
@@ -460,9 +467,9 @@ impl App {
                     self.open_tab_menu(index, x, y + 2.0);
                 } else if pressed & buttons::TERTIARY != 0 {
                     self.close_tab(index);
-                } else if clicks == 2 && !on_rename {
+                } else if clicks == 2 {
                     self.start_rename(index);
-                } else if !on_rename {
+                } else {
                     self.switch_tab(index);
                     self.pointer = Pointer::Tab { tab, x, y, dragging: false };
                 }
@@ -497,8 +504,6 @@ impl App {
         }
         // A right click (Control+click on macOS) opens the pane's menu,
         // unless the program takes the mouse itself.
-        let secondary =
-            pressed & buttons::SECONDARY != 0 || (cfg!(target_os = "macos") && mods & platform::mods::CONTROL != 0);
         let reports = self.panes.iter().find(|p| p.id == id).is_some_and(|p| p.reports_mouse());
         if secondary && !(reports && mods & platform::mods::SHIFT == 0) {
             self.finish_rename();
@@ -588,6 +593,13 @@ impl App {
                 return;
             }
         }
+        if matches!(self.pointer, Pointer::Name) {
+            if pressed != 0 && self.is_renaming() {
+                self.drag_name(x);
+                return;
+            }
+            self.pointer = Pointer::Idle;
+        }
         if matches!(self.pointer, Pointer::Header(_)) {
             if pressed != 0 {
                 self.header_dragged(x, y);
@@ -653,7 +665,8 @@ impl App {
             return;
         }
         if self.tab_area().contains(x, y) {
-            self.set_cursor(Cursor::Arrow);
+            let on_name = self.is_renaming() && self.view.hits.rename_field.contains(x, y);
+            self.set_cursor(if on_name { Cursor::IBeam } else { Cursor::Arrow });
             // The collapse button and compact rows' titles follow the pointer.
             self.dirty = true;
             return;

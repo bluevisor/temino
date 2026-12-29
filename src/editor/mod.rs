@@ -29,8 +29,8 @@ pub struct Editor {
 
 /// Removes the last whole character — an emoji sequence, a flag, an
 /// accented letter — from the end of `text`. The small one-line inputs
-/// outside the editor (find, tab rename, Settings fields, the agent
-/// typing tracker) delete with this, so their Backspace never leaves
+/// outside the editor (find, Settings fields, the agent typing tracker)
+/// delete with this, so their Backspace never leaves
 /// half a character behind the way `String::pop` would.
 pub fn pop_grapheme(text: &mut String) {
     if !text.is_empty() {
