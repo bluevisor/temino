@@ -172,6 +172,8 @@ impl Board {
             return json!({ "v": 1, "session": null });
         };
         let mut v = focus.json(now);
+        let windows = self.plan.windows();
+        v["session"]["context_max"] = focus.window(windows).into();
         let open = self.cards.iter().find(|c| Some(&c.0) == self.focus.as_ref()).and_then(|c| c.1.as_ref());
         v["session"]["ultracode"] = focus.ultracode(open.map_or(0, |o| o.started)).into();
         // Who pays for it; a session that has ended doesn't say.
@@ -191,6 +193,7 @@ impl Board {
                 card["status"] = "DELEGATING".into();
             }
             card["api"] = (self.by_use(s, open.as_ref()) == Some(true)).into();
+            card["context_max"] = s.window(windows).into();
             card["n"] = n.into();
             card["agents"] = a.running.into();
             card["focus"] = (self.focus.as_ref() == Some(path)).into();

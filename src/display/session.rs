@@ -3,13 +3,13 @@
 use super::activity::{Activity, HOUR};
 use super::open::Open;
 use super::time;
+use super::window::Windows;
 use serde_json::{json, Value};
 use std::collections::{HashMap, VecDeque};
 use std::fs::File;
 use std::io::{BufReader, Seek, SeekFrom};
 use std::path::PathBuf;
 
-const CONTEXT_MAX: u64 = 1_000_000;
 /// How much of a long transcript is enough for a card and its last hour.
 const TAIL: u64 = 12 << 20;
 
@@ -44,6 +44,7 @@ pub struct Session {
     /// Per message: input, output, cache write, cache read. One message spans
     /// several lines that repeat its usage, so later lines replace earlier ones.
     messages: HashMap<String, [u64; 4]>,
+    /// What the newest request sent, as Claude Code counts it: not the reply.
     context: u64,
     /// The context after each reply, for the trend line.
     trend: Vec<u64>,
@@ -90,7 +91,6 @@ impl Session {
             "detail": detail,
             "since": since,
             "context": self.context,
-            "context_max": CONTEXT_MAX,
             "act": self.act.last_hour(now),
             "add": add,
             "del": del,
@@ -111,6 +111,11 @@ impl Session {
 
     pub fn last_event(&self) -> i64 {
         self.last_event
+    }
+
+    /// The tokens it holds before Claude Code compacts it.
+    pub fn window(&self, windows: &Windows) -> u64 {
+        windows.of(&self.model, self.context)
     }
 
     pub fn gateway(&self) -> bool {
@@ -306,7 +311,8 @@ impl Session {
 
     fn count(&mut self, m: &Value) {
         let Some(u) = usage_of(m) else { return };
-        let context = u.iter().sum();
+        let [input, _, write, read] = u;
+        let context = input + write + read;
         if context != self.context {
             self.trend.push(context);
         }
@@ -361,7 +367,6 @@ impl Session {
                 "cache_read": read,
                 "cache_hit": if prompt > 0 { read as f64 / prompt as f64 } else { 0.0 },
                 "context": self.context,
-                "context_max": CONTEXT_MAX,
                 "trend": thin(&self.trend, 60),
                 "wait_last": self.waits.back(),
                 "wait_p50": pct(50),
@@ -670,7 +675,7 @@ mod tests {
         let v = feed(&[l.clone(), l]).json(0);
         assert_eq!(v["session"]["in"], 100);
         assert_eq!(v["session"]["out"], 10);
-        assert_eq!(v["session"]["context"], 110);
+        assert_eq!(v["session"]["context"], 100);
     }
 
     #[test]

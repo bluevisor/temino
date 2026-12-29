@@ -2,6 +2,7 @@
 //! Code itself shows. From its own settings file, which holds much else: only
 //! the fields named here are looked at, and only the plan's name goes on.
 
+use super::window::Windows;
 use serde_json::Value;
 use std::path::{Path, PathBuf};
 use std::time::{Duration, Instant, SystemTime};
@@ -22,6 +23,7 @@ pub struct Plan {
     looked: Option<Instant>,
     read: Option<(PathBuf, SystemTime, u64)>,
     account: Account,
+    windows: Windows,
 }
 
 impl Plan {
@@ -30,6 +32,7 @@ impl Plan {
             return;
         }
         self.looked = Some(Instant::now());
+        self.settings(&claude.join("settings.json"));
         // `~/.claude` and `~/.claude.json`.
         let path = claude.with_extension("json");
         let Ok(meta) = std::fs::metadata(&path) else { return };
@@ -42,12 +45,30 @@ impl Plan {
         let text = crate::limits::read_file(&stamp.0, crate::limits::CLAUDE_CONFIG);
         if let Some(all) = text.ok().and_then(|text| serde_json::from_slice::<Value>(&text).ok()) {
             self.account = account(&all["oauthAccount"]);
+            self.windows.read_table(&all);
             self.read = Some(stamp);
+        }
+    }
+
+    /// No such file is no settings; one that can't be read changes nothing.
+    fn settings(&mut self, path: &Path) {
+        match crate::limits::read_file(path, crate::limits::SMALL_FILE) {
+            Ok(text) => {
+                if let Ok(v) = serde_json::from_slice(&text) {
+                    self.windows.read_settings(&v);
+                }
+            }
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => self.windows.read_settings(&Value::Null),
+            Err(_) => {}
         }
     }
 
     pub fn account(&self) -> &Account {
         &self.account
+    }
+
+    pub fn windows(&self) -> &Windows {
+        &self.windows
     }
 }
 

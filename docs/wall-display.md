@@ -70,6 +70,13 @@ without a plan counts as billed by use. Before a session's first request, a key 
 cloud provider's switch in its environment decides. When it can't be told, nothing
 is claimed. Use paid for beyond the plan's limits still shows as the plan.
 
+**Context:** the percentage is of the size at which Claude Code compacts the
+conversation, the same as in its own status line: 400K on current models unless you
+set another with `/autocompact`, not the 1M they can hold. A size given for one launch
+(`--autocompact`, `CLAUDE_CODE_AUTO_COMPACT_WINDOW`) or in a project's own settings is
+not seen. The sizes per model come from a table Claude Code keeps in `~/.claude.json`
+(`window.rs`).
+
 **How it works:** `src/display/mod.rs` watches the setting and starts
 `temino display-feed` (`feed.rs`) and ssh; a dropped connection is tried again
 after 10 seconds, and `display.lock` keeps a second Temino from sending too.
