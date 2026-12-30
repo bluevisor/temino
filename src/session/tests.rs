@@ -202,3 +202,20 @@ fn a_prompt_redrawn_after_a_line_is_sent_does_not_end_it() {
     assert_eq!((block.command.as_str(), block.exit), ("false", Some(3)));
     assert_eq!(session.phase(), Phase::Ready);
 }
+
+#[test]
+fn a_character_cut_by_a_read_loses_nothing_after_it() {
+    // A read may end anywhere, also inside a character. vte 0.15.0 then
+    // dropped the next one: "é П" came out as "éП".
+    let theme = Theme::dark();
+    let text = "é П │x│ é 终端 🚀 ñ";
+    for cut in 1..text.len() {
+        let mut session = Session::new(GridSize { columns: 80, lines: 24 });
+        session.feed(b"\x1b]133;A\x07$ \x1b]133;B\x07", &theme);
+        session.submit("echo");
+        session.feed(b"\x1b]133;C\x07", &theme);
+        session.feed(&text.as_bytes()[..cut], &theme);
+        session.feed(&text.as_bytes()[cut..], &theme);
+        assert_eq!(session.blocks.last_mut().unwrap().output_text().trim_end(), text, "cut at byte {cut}");
+    }
+}
