@@ -61,6 +61,9 @@ debug = "line-tables-only"
 # (the last contour is never closed upstream).
 [patch.crates-io]
 ttf-parser = { git = "https://github.com/bluevisor/ttf-parser", rev = "0d3fe68aa270b5eba1d816123e4d07b6a57d0152" }
+# vte 0.15.0 drops the character after one that a read cut in half (alacritty/vte#174,
+# merged but unreleased). Remove once a vte release has it.
+vte = { git = "https://github.com/alacritty/vte", rev = "80d98771184e0c159f47cd899e4ba15896d3bbd0" }
 
 # Reading fonts is most of a debug build's start-up (5 s of it unoptimized).
 [profile.dev.package.fontdue]

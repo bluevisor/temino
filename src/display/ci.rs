@@ -10,7 +10,8 @@
 //! - `display_ci_load`, optional: `NAME=key file,user@host,command;…`, where to ask how
 //!   busy a box is. The command, if any, goes in front of the question, to reach a VM
 //!   through its host.
-//!   A machine named here that has no runner is shown by whether it answers.
+//!   A machine named here that has no runner is shown by whether it answers,
+//!   and as `login` when it does but will not let us in without a person.
 
 use super::{github::gh, keep, run};
 use crate::store::Locked;
@@ -40,7 +41,7 @@ type Boxes = Vec<(String, String)>;
 #[derive(Clone, Default)]
 pub struct Ci {
     boxes: Arc<Mutex<Value>>,
-    loads: Arc<Mutex<HashMap<String, (Usage, Instant)>>>,
+    loads: Arc<Mutex<HashMap<String, (Answer, Instant)>>>,
     /// The machines asked how busy they are, in the order they are listed.
     asked: Arc<Mutex<Vec<String>>>,
 }
@@ -55,6 +56,14 @@ struct Usage {
     disk: Option<u64>,
     /// What it is at besides CI: build, render or copy.
     doing: Option<&'static str>,
+}
+
+/// What a machine said when asked. No answer at all is None.
+#[derive(Clone, Debug, PartialEq)]
+enum Answer {
+    Busy(Usage),
+    /// It is there, but the login waits for a person or was refused.
+    Login,
 }
 
 #[derive(Debug, PartialEq)]
@@ -121,12 +130,12 @@ impl Ci {
         let mut v = self.boxes.locked().clone();
         let loads = self.loads.locked();
         if let Some(boxes) = v["boxes"].as_array_mut() {
-            let answers = |n: &str| loads.get(n).map(|(_, at)| at.elapsed() < LOAD_GOOD);
+            let answers = |n: &str| loads.get(n).map(|(a, at)| (at.elapsed() < LOAD_GOOD).then_some(a));
             add_others(boxes, &self.asked.locked(), answers);
         }
         for b in v["boxes"].as_array_mut().into_iter().flatten() {
             let load = b["name"].as_str().and_then(|n| loads.get(n));
-            if let Some((l, _)) = load.filter(|(_, at)| at.elapsed() < LOAD_GOOD) {
+            if let Some((Answer::Busy(l), _)) = load.filter(|(_, at)| at.elapsed() < LOAD_GOOD) {
                 b["cpu"] = json!(l.cpu);
                 b["ram_used"] = json!(l.used);
                 b["ram_total"] = json!(l.total);
@@ -139,15 +148,17 @@ impl Ci {
 }
 
 /// Adds the machines without a runner, each after the one listed before it: on
-/// while it answers, down when it stopped, unknown when it never did.
-fn add_others(boxes: &mut Vec<Value>, asked: &[String], answers: impl Fn(&str) -> Option<bool>) {
+/// while it answers, login when it answers but lets nobody in, down when it stopped,
+/// unknown when it never did.
+fn add_others<'a>(boxes: &mut Vec<Value>, asked: &[String], answers: impl Fn(&str) -> Option<Option<&'a Answer>>) {
     for (i, name) in asked.iter().enumerate() {
         if boxes.iter().any(|b| b["name"] == **name) {
             continue;
         }
         let state = match answers(name) {
-            Some(true) => "on",
-            Some(false) => "down",
+            Some(Some(Answer::Busy(_))) => "on",
+            Some(Some(Answer::Login)) => "login",
+            Some(None) => "down",
             None => "unknown",
         };
         let before = asked[..i].iter().rev().find_map(|n| boxes.iter().position(|b| b["name"] == **n));
@@ -162,11 +173,20 @@ fn asked() -> Vec<(String, String)> {
     all.split(';').filter_map(pair).collect()
 }
 
-fn load(at: &str) -> Option<Usage> {
+fn load(at: &str) -> Option<Answer> {
     let mut parts = at.splitn(3, ',');
     let (key, host) = (parts.next()?, parts.next()?);
     let first = parts.next().unwrap_or("");
-    usage(&run::output(ssh(key, host).arg(format!("{first} sh -c '{PROBE}'")))?)
+    match run::outcome(ssh(key, host).arg(format!("{first} sh -c '{PROBE}'"))) {
+        Ok(out) => usage(&out).map(Answer::Busy),
+        Err(said) => wants_login(&said).then_some(Answer::Login),
+    }
+}
+
+/// Whether ssh failed at the login: these words come from the machine itself, so it is
+/// up. Tailscale waits for its check in a browser until we give up; a key is refused.
+fn wants_login(said: &str) -> bool {
+    said.contains("Tailscale SSH requires an additional check") || said.contains("Permission denied (")
 }
 
 fn usage(out: &str) -> Option<Usage> {
@@ -411,13 +431,27 @@ mod tests {
     #[test]
     fn a_machine_without_runners_is_shown_by_whether_it_answers() {
         let mut boxes = vec![json!({"name": "ARM", "state": "up"}), json!({"name": "VM", "state": "off"})];
-        let asked = ["ARM", "MAC", "OLD", "NEW"].map(String::from);
+        let asked = ["ARM", "MAC", "LOCKED", "OLD", "NEW"].map(String::from);
+        let busy = Answer::Busy(usage("cpu 1\nram 1 2\n").unwrap());
         add_others(&mut boxes, &asked, |n| match n {
             "NEW" => None,
-            n => Some(n != "OLD"),
+            "OLD" => Some(None),
+            "LOCKED" => Some(Some(&Answer::Login)),
+            _ => Some(Some(&busy)),
         });
         let got: Vec<_> = boxes.iter().map(|b| (b["name"].as_str().unwrap(), b["state"].as_str().unwrap())).collect();
-        assert_eq!(got, [("ARM", "up"), ("MAC", "on"), ("OLD", "down"), ("NEW", "unknown"), ("VM", "off")]);
+        let want =
+            [("ARM", "up"), ("MAC", "on"), ("LOCKED", "login"), ("OLD", "down"), ("NEW", "unknown"), ("VM", "off")];
+        assert_eq!(got, want);
+    }
+
+    #[test]
+    fn a_login_that_waits_for_a_person_is_not_a_machine_that_is_down() {
+        assert!(wants_login("# Tailscale SSH requires an additional check.\n# To authenticate, visit: https://x\n"));
+        assert!(wants_login("me@box: Permission denied (publickey,password).\n"));
+        assert!(!wants_login("ssh: connect to host box port 22: Operation timed out\n"));
+        assert!(!wants_login("sh: /x: Permission denied\n"));
+        assert!(!wants_login(""));
     }
 
     #[test]
