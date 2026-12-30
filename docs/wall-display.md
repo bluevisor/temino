@@ -46,7 +46,7 @@ yourself; an address you type in has to be one `ssh` already knows.
 | `display_ci` | a GitHub account whose self-hosted runners to show, asked every minute |
 | `display_ci_boxes` | `NAME=prefix,…`: the machines, by how their runners' names start |
 | `display_ci_vm` | `NAME=key file,user@host,port`: a machine that is on when that port is open |
-| `display_ci_load` | `NAME=key file,user@host,command;…`: how to ask those machines for their CPU, memory and disk. One without a runner is shown too, by whether it answers |
+| `display_ci_load` | `NAME=key file,user@host,command;…`: how to ask those machines for their CPU, memory and disk. One without a runner is shown too, by whether it answers; one that answers but wants a person to log in (a Tailscale check, a refused key) says NEEDS LOGIN, not DOWN |
 
 **Sent:** session titles, project names, tool names, short descriptions, file
 names, model and effort, your plan's name, token counts, an estimated API cost, plan limits, a
