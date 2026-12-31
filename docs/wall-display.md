@@ -1,8 +1,8 @@
 # The wall display
 
 Settings ▸ Wall Display, `temino display user@host`, or `display=user@host` in
-the settings file sends the state of this Mac's Claude Code sessions to another machine over ssh, for a
-screen on the wall. macOS only, off unless set, and only while Temino runs.
+the settings file sends the state of this Mac's Claude Code, Codex and OpenCode sessions
+to another machine over ssh, for a screen on the wall. macOS only, off unless set, and only while Temino runs.
 `temino display off` stops it.
 
 On the other side, ssh runs a program called `temino-display`, which you provide:
@@ -57,6 +57,19 @@ CPU, memory, disk, network speed, temperature and fans, with an hour of history,
 Mac's name, and the Wi-Fi network's name if you turn that on. **Never sent:** prompts,
 commands, tool output, full paths or keys.
 
+**Which sessions:** every open one, up to 12, the newest prompt first; over that,
+working ones are kept, then the newest. `active` counts those at work or done within
+the hour. One that finished longer ago says IDLE instead of YOUR TURN.
+
+**Codex and OpenCode:** each keeps its own records, and none says which window shows
+what. `codex.rs` finds a window's transcript (`~/.codex/sessions`) by the process that
+holds it open: the window, or the server that windows share, and then by folder.
+`opencode.rs` reads OpenCode 2's database with `/usr/bin/sqlite3`, read-only, and takes
+the session last looked at in the window's folder; two windows in one folder can so be
+swapped. If the database can't be read, the window still gets a row. Their subagents
+have no boxes, and their tokens are not in the usage panel, which is about the Claude
+plan. Codex names its plan; who pays for OpenCode is not claimed.
+
 **Long jobs:** test runs, builds, lint, installs, big copies and renders with the usual
 tools (cargo, xcodebuild, swift, vitest, playwright, next, npm, docker, rsync, ffmpeg and
 more), started by a session or not; nothing that serves or watches. Few tools say how far
@@ -80,5 +93,5 @@ not seen. The sizes per model come from a table Claude Code keeps in `~/.claude.
 **How it works:** `src/display/mod.rs` watches the setting and starts
 `temino display-feed` (`feed.rs`) and ssh; a dropped connection is tried again
 after 10 seconds, and `display.lock` keeps a second Temino from sending too.
-Transcripts are read from `~/.claude/projects`, only what was appended.
+Claude Code's transcripts are read from `~/.claude/projects`, only what was appended.
 API prices are in `price.rs`: update them when they change.

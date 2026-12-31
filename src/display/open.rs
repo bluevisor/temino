@@ -4,11 +4,33 @@
 use serde_json::Value;
 use std::path::Path;
 
-/// A finished session stays on the screen this long after its last activity.
+/// Finished longer ago than this, a session is idle and no longer waiting for you.
 const RECENT: i64 = 60 * 60_000;
+
+/// The program a session is of.
+#[derive(Clone, Copy, Default, PartialEq, Debug)]
+pub enum Agent {
+    #[default]
+    Claude,
+    Codex,
+    OpenCode,
+}
+
+impl Agent {
+    pub fn name(self) -> &'static str {
+        match self {
+            Agent::Claude => "claude",
+            Agent::Codex => "codex",
+            Agent::OpenCode => "opencode",
+        }
+    }
+}
 
 #[derive(Clone, Default)]
 pub struct Open {
+    pub agent: Agent,
+    /// Its transcript, or a name in place of one; Claude Code's are looked up by id.
+    pub path: Option<std::path::PathBuf>,
     pub id: String,
     pub name: String,
     pub project: String,
@@ -32,6 +54,7 @@ impl Open {
             prompted: v["promptedAt"].as_i64().unwrap_or(0),
             pid: v["pid"].as_i64().unwrap_or(0),
             started: v["startedAt"].as_i64().unwrap_or(0),
+            ..Default::default()
         })
     }
 
@@ -93,12 +116,12 @@ pub fn alive(pid: i64) -> bool {
     i32::try_from(pid).is_ok_and(|p| p > 0 && unsafe { kill(p, 0) } == 0)
 }
 
-/// The active ones, newest prompt first so that cards hold their places while
-/// work starts and stops. Over the cap, working ones are kept. The one you are
-/// in (`here`, a process) is always among them.
-pub fn active(mut all: Vec<Open>, now: i64, cap: usize, here: Option<i64>) -> (Vec<Open>, usize) {
-    all.retain(|o| o.active(now) || Some(o.pid) == here);
-    let count = all.len();
+/// All of them, newest prompt first so that cards hold their places while
+/// work starts and stops, and how many are active. Over the cap, working ones
+/// are kept, then the newest. The one you are in (`here`, a process) is always
+/// among them.
+pub fn order(mut all: Vec<Open>, now: i64, cap: usize, here: Option<i64>) -> (Vec<Open>, usize) {
+    let count = all.iter().filter(|o| o.active(now)).count();
     all.sort_by_key(|o| (Some(o.pid) != here, !o.working(), -o.prompted.max(o.since)));
     all.truncate(cap);
     all.sort_by(|a, b| (b.prompted, &b.id).cmp(&(a.prompted, &a.id)));
@@ -161,7 +184,7 @@ mod tests {
     }
 
     #[test]
-    fn working_always_and_finished_for_an_hour() {
+    fn every_open_one_is_shown_and_working_ones_first_when_there_are_too_many() {
         let now = 100 * RECENT;
         let all = vec![
             open("long-run", "busy", now - 9 * RECENT, now - 9 * RECENT),
@@ -169,13 +192,13 @@ mod tests {
             open("just-done", "idle", now - 60_000, now - 120_000),
         ];
         let ids = |v: &[Open]| v.iter().map(|o| o.id.clone()).collect::<Vec<_>>();
-        let (shown, n) = active(all.clone(), now, 6, None);
-        assert_eq!((ids(&shown), n), (vec!["just-done".into(), "long-run".into()], 2));
-        let (shown, n) = active(all.clone(), now, 1, None);
+        let (shown, n) = order(all.clone(), now, 6, None);
+        assert_eq!((ids(&shown), n), (vec!["just-done".into(), "long-run".into(), "days-old".into()], 2));
+        let (shown, n) = order(all.clone(), now, 1, None);
         assert_eq!((ids(&shown), n), (vec!["long-run".into()], 2));
         let mut old = open("looked-at", "idle", now - 50 * RECENT, 0);
         old.pid = 7;
-        let (shown, n) = active([all, vec![old]].concat(), now, 1, Some(7));
-        assert_eq!((ids(&shown), n), (vec!["looked-at".into()], 3));
+        let (shown, n) = order([all, vec![old]].concat(), now, 1, Some(7));
+        assert_eq!((ids(&shown), n), (vec!["looked-at".into()], 2));
     }
 }

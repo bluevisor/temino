@@ -1,13 +1,15 @@
-//! Every active session, side by side. The model panel is about the one whose
+//! Every open session, side by side. The model panel is about the one whose
 //! pane you are in; its totals need the whole transcript. The others are read near
 //! the end first and whole when there is time, so that a switch shows at once.
 
 use super::agents::Agents;
 use super::focus::{self, Focus};
-use super::open::{self, Open};
+use super::open::{self, Agent, Open};
+use super::opencode::OpenCode;
 use super::pick;
 use super::plan::Plan;
 use super::session::Session;
+use super::{codex, tasks};
 use serde_json::{json, Value};
 use std::collections::{HashMap, HashSet};
 use std::path::{Path, PathBuf};
@@ -28,6 +30,9 @@ pub struct Board {
     procs: HashMap<i64, Proc>,
     here: Focus,
     plan: Plan,
+    opencode: OpenCode,
+    /// Codex's and OpenCode's sessions as last seen.
+    others: Vec<Open>,
     /// The process whose pane has the focus, or had it last.
     pane: Option<i64>,
     /// A transcript being read from the start, off to the side: some are hundreds
@@ -49,19 +54,22 @@ impl Board {
         let mut open = open::list(claude);
         // A session without a transcript has not been used yet.
         open.retain(|o| files.contains_key(&o.id));
+        self.others(claude, now);
+        open.extend(self.others.iter().cloned());
         self.open = open.len();
         self.procs.retain(|pid, _| open.iter().any(|o| o.pid == *pid));
         for o in &open {
             let p = self.procs.entry(o.pid).or_insert_with(|| Proc { api: None, tty: focus::tty(o.pid) });
-            if p.api.is_none() {
+            if p.api.is_none() && o.agent == Agent::Claude {
                 p.api = open::by_key(o.pid);
             }
         }
         self.plan.refresh(claude);
         self.moved(now);
-        let (shown, active) = open::active(open, now, CARDS, self.pane);
+        let (shown, active) = open::order(open, now, CARDS, self.pane);
         self.active = active;
-        self.cards = shown.into_iter().map(|o| (files[&o.id].1.clone(), Some(o))).collect();
+        let path = |o: &Open| o.path.clone().or_else(|| Some(files.get(&o.id)?.1.clone()));
+        self.cards = shown.into_iter().filter_map(|o| Some((path(&o)?, Some(o)))).collect();
 
         // No terminal to go by (another kind of front end): the last one typed in.
         let typed = self
@@ -77,9 +85,38 @@ impl Board {
             self.cards.push((f.clone(), None));
         }
 
-        let keep: HashSet<&PathBuf> = self.cards.iter().map(|c| &c.0).collect();
+        let others = self.others.iter().filter_map(|o| o.path.as_ref());
+        let keep: HashSet<&PathBuf> = self.cards.iter().map(|c| &c.0).chain(others).collect();
         self.sessions.retain(|p, _| keep.contains(p));
         self.agents.retain(|p, _| keep.contains(p));
+    }
+
+    /// Looks for the sessions of other agents, which keep no list of open ones.
+    fn others(&mut self, claude: &Path, now: i64) {
+        let all = tasks::processes();
+        let Some(home) = claude.parent().filter(|_| !all.is_empty()) else {
+            // Could not look, which is not the same as nothing there.
+            return;
+        };
+        let mut found = codex::list(&all);
+        for o in &mut found {
+            let Some(path) = o.path.clone() else { continue };
+            let s = self.sessions.entry(path.clone()).or_default();
+            s.follow(path, false);
+            s.poll();
+            (o.prompted, o.since) = s.turn();
+            o.status = if s.own_status(now).0 == "YOUR TURN" { "idle" } else { "busy" }.into();
+        }
+        for o in self.opencode.list(home, &all, now) {
+            let Some(path) = o.path.clone() else { continue };
+            if let Some(s) = self.opencode.take(&o.id) {
+                self.sessions.insert(path.clone(), s.told(path));
+            } else {
+                self.sessions.entry(path.clone()).or_insert_with(|| Session::default().told(path));
+            }
+            found.push(o);
+        }
+        self.others = found;
     }
 
     /// Whether the focus went to another session's pane, or a session ended, since
@@ -97,7 +134,10 @@ impl Board {
     /// What is new in them. With `wait`, everything there is.
     pub fn poll(&mut self, wait: bool) {
         self.load(wait);
-        for (path, _) in &self.cards {
+        for (path, open) in &self.cards {
+            if open.as_ref().is_some_and(|o| o.agent == Agent::OpenCode) {
+                continue; // It has no transcript; see `others`.
+            }
             let s = self.sessions.entry(path.clone()).or_default();
             s.follow(path.clone(), wait);
             s.poll();
@@ -139,6 +179,11 @@ impl Board {
     /// says so; before there is one, a key it was started with does. None when that can't be told, which must
     /// not read as "the plan covers it".
     fn by_use(&self, s: &Session, open: Option<&Open>) -> Option<bool> {
+        match open?.agent {
+            Agent::Claude => {}
+            Agent::Codex => return (!s.plan.is_empty()).then_some(false),
+            Agent::OpenCode => return None,
+        }
         let p = self.procs.get(&open?.pid)?;
         let own = match s.login() {
             Some(login) => !login,
@@ -179,7 +224,8 @@ impl Board {
         // Who pays for it; a session that has ended doesn't say.
         if let Some(api) = self.by_use(focus, open) {
             v["session"]["api"] = api.into();
-            v["session"]["plan"] = if api { "" } else { &self.plan.account().plan }.into();
+            let plan = if focus.plan.is_empty() { &self.plan.account().plan } else { &focus.plan };
+            v["session"]["plan"] = if api { "" } else { plan }.into();
         }
         let (mut cards, mut agents) = (Vec::new(), Vec::new());
         let (mut running, mut total) = (0, 0);
@@ -192,13 +238,17 @@ impl Board {
             if a.running > 0 && card["status"] == "THINKING" {
                 card["status"] = "DELEGATING".into();
             }
+            // Finished a while ago, it isn't waiting for you any more.
+            if card["status"] == "YOUR TURN" && open.as_ref().is_some_and(|o| !o.active(now)) {
+                card["status"] = "IDLE".into();
+            }
             card["api"] = (self.by_use(s, open.as_ref()) == Some(true)).into();
             card["context_max"] = s.window(windows).into();
             card["n"] = n.into();
             card["agents"] = a.running.into();
             card["focus"] = (self.focus.as_ref() == Some(path)).into();
             if self.focus.as_ref() == Some(path) {
-                for k in ["status", "detail", "since"] {
+                for k in ["id", "title", "project", "status", "detail", "since"] {
                     v["session"][k] = card[k].clone();
                 }
             }

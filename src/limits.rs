@@ -75,6 +75,9 @@ pub const DOWNLOAD: u64 = 512 << 20;
 pub const GIT_STATUS: usize = 16 << 20;
 /// A server's error text (curl's stderr), as much as is shown.
 pub const ERROR_TEXT: usize = 64 << 10;
+/// What a helper program run for the wall display prints: an hour of an
+/// agent's work is about 100 KB.
+pub const HELPER_OUTPUT: usize = 4 << 20;
 /// A small file another program writes and this app reads for a fact or
 /// two: a git HEAD, an agent's session record.
 pub const SMALL_FILE: usize = 1 << 20;
