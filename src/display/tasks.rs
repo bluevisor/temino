@@ -30,12 +30,12 @@ const FILE: &str = "tasks.json";
 const GOOD_FOR: Duration = Duration::from_secs(90 * 24 * 3600);
 
 #[derive(Clone, Debug)]
-struct Proc {
-    pid: i32,
-    parent: i32,
-    started: i64,
-    name: String,
-    terminal: bool,
+pub struct Proc {
+    pub pid: i32,
+    pub parent: i32,
+    pub started: i64,
+    pub name: String,
+    pub terminal: bool,
 }
 
 type Id = (i32, i64);
@@ -398,7 +398,7 @@ fn project(dir: &Path) -> String {
 }
 
 /// Every process of yours.
-fn processes() -> Vec<Proc> {
+pub fn processes() -> Vec<Proc> {
     let mut pids = vec![0i32; 8192];
     let room = (pids.len() * size_of::<i32>()) as c_int;
     // SAFETY: told how much room there is.
@@ -420,7 +420,7 @@ fn process(pid: i32) -> Option<Proc> {
 }
 
 /// The folder it works in.
-fn folder(pid: i32) -> Option<PathBuf> {
+pub fn folder(pid: i32) -> Option<PathBuf> {
     let info: libc::proc_vnodepathinfo = ask(pid, libc::PROC_PIDVNODEPATHINFO)?;
     let path: Vec<u8> = info.pvi_cdir.vip_path.iter().flatten().take_while(|c| **c != 0).map(|c| *c as u8).collect();
     (!path.is_empty()).then(|| PathBuf::from(String::from_utf8_lossy(&path).into_owned()))

@@ -1,7 +1,7 @@
 //! Follows one transcript and keeps what the dashboard shows about it.
 
 use super::activity::{Activity, HOUR};
-use super::open::Open;
+use super::open::{Agent, Open};
 use super::time;
 use super::window::Windows;
 use serde_json::{json, Value};
@@ -16,16 +16,21 @@ const TAIL: u64 = 12 << 20;
 #[derive(Default)]
 pub struct Session {
     path: Option<PathBuf>,
+    /// Codex's transcript, not Claude Code's.
+    codex: bool,
     /// A subagent's transcript, where every line is marked as a side chain.
     side: bool,
     /// Read from the first line, so the totals are right.
     whole: bool,
     offset: u64,
     title: String,
-    cwd: String,
-    branch: String,
-    model: String,
-    effort: String,
+    pub(super) cwd: String,
+    pub(super) branch: String,
+    pub(super) model: String,
+    pub(super) effort: String,
+    /// What pays for it, and the tokens it holds, where the session itself says so.
+    pub(super) plan: String,
+    pub(super) window: u64,
     /// When ultracode was switched on, or 0. It ends with the process.
     ultracode: i64,
     /// The newest reply came through an API gateway: Anthropic's own service
@@ -37,15 +42,20 @@ pub struct Session {
     started: i64,
     last_event: i64,
     /// Tools running now: id, name, detail, start.
-    running: Vec<(String, String, String, i64)>,
-    tools: u64,
+    pub(super) running: Vec<(String, String, String, i64)>,
+    pub(super) tools: u64,
     turn_over: bool,
+    /// When the last turn began and ended, where the transcript tells.
+    begun: i64,
+    ended: i64,
     act: Activity,
     /// Per message: input, output, cache write, cache read. One message spans
     /// several lines that repeat its usage, so later lines replace earlier ones.
-    messages: HashMap<String, [u64; 4]>,
+    pub(super) messages: HashMap<String, [u64; 4]>,
+    /// How many there were, when they are not all in `messages`.
+    pub(super) requests: usize,
     /// What the newest request sent, as Claude Code counts it: not the reply.
-    context: u64,
+    pub(super) context: u64,
     /// The context after each reply, for the trend line.
     trend: Vec<u64>,
     asked: Option<i64>,
@@ -60,8 +70,14 @@ impl Session {
             let len = std::fs::metadata(&path).map_or(0, |m| m.len());
             // The first line after a jump is cut off and fails to parse.
             let offset = if whole { 0 } else { len.saturating_sub(TAIL) };
-            *self = Session { path: Some(path), offset, whole: offset == 0, ..Default::default() };
+            let codex = super::codex::id(&path).is_some();
+            *self = Session { path: Some(path), codex, offset, whole: offset == 0, ..Default::default() };
         }
+    }
+
+    /// One that was put together from elsewhere, under a name of its own.
+    pub fn told(self, name: PathBuf) -> Session {
+        Session { path: Some(name), whole: true, ..self }
     }
 
     pub fn is_whole(&self) -> bool {
@@ -82,7 +98,8 @@ impl Session {
         let project = open.map_or("", |o| &o.project);
         let (add, del) = self.act.lines(now - HOUR);
         json!({
-            "id": self.path.as_ref().and_then(|p| p.file_stem()?.to_str()?.get(..8).map(String::from)),
+            "id": self.short_id(open),
+            "agent": open.map_or("claude", |o| o.agent.name()),
             "title": if self.title.is_empty() { name } else { &self.title },
             "project": if project.is_empty() { self.cwd.rsplit('/').next().unwrap_or("") } else { project },
             "model": format!("{family} {version}").trim(),
@@ -100,6 +117,14 @@ impl Session {
     /// Claude Code knows whether it is working; the transcript knows on what.
     fn status_with(&self, now: i64, open: Option<&Open>) -> (&'static str, String, i64) {
         let Some(o) = open else { return self.status(now) };
+        if o.agent != Agent::Claude {
+            // Nothing could be read of it: only that it is there.
+            return match o.working() {
+                _ if self.last_event > 0 => self.own_status(now),
+                true => ("THINKING", String::new(), o.prompted),
+                false => ("YOUR TURN", String::new(), o.since),
+            };
+        }
         match o.status.as_str() {
             "busy" if self.running.is_empty() => ("THINKING", String::new(), self.last_event.max(o.prompted)),
             "busy" => self.status(now),
@@ -109,12 +134,69 @@ impl Session {
         }
     }
 
+    /// For those that note where a turn begins and ends.
+    pub fn own_status(&self, now: i64) -> (&'static str, String, i64) {
+        if self.turn_over {
+            return ("YOUR TURN", String::new(), self.ended);
+        }
+        match self.status(now) {
+            // It was cut off in the middle.
+            ("IDLE", _, since) => ("YOUR TURN", String::new(), since),
+            status => status,
+        }
+    }
+
+    pub fn begin(&mut self, ts: i64) {
+        self.running.clear();
+        (self.begun, self.turn_over) = (ts, false);
+    }
+
+    pub fn end(&mut self, ts: i64) {
+        self.running.clear();
+        (self.ended, self.turn_over) = (ts, true);
+    }
+
+    /// When its last turn began, and when it ended.
+    pub fn turn(&self) -> (i64, i64) {
+        (self.begun, self.ended)
+    }
+
+    /// A tool was used.
+    pub fn did(&mut self, ts: i64, kind: char, failed: bool) {
+        self.tools += 1;
+        self.act.call(ts, kind);
+        if failed {
+            self.act.fail(ts);
+        }
+    }
+
+    pub fn edited(&mut self, ts: i64, add: u64, del: u64) {
+        self.act.changed(ts, add, del);
+    }
+
+    /// The first word of a reply took this long.
+    pub fn waited(&mut self, ms: i64) {
+        self.waits.push_back(ms);
+        if self.waits.len() > 100 {
+            self.waits.pop_front();
+        }
+    }
+
+    /// The first letters of its id, which are enough to know it by.
+    fn short_id(&self, open: Option<&Open>) -> Option<String> {
+        let own = || self.path.as_ref()?.file_stem()?.to_str();
+        open.map(|o| o.id.as_str()).filter(|id| !id.is_empty()).or_else(own)?.get(..8).map(String::from)
+    }
+
     pub fn last_event(&self) -> i64 {
         self.last_event
     }
 
     /// The tokens it holds before Claude Code compacts it.
     pub fn window(&self, windows: &Windows) -> u64 {
+        if self.window > 0 {
+            return self.window;
+        }
         windows.of(&self.model, self.context)
     }
 
@@ -152,7 +234,8 @@ impl Session {
         let Ok(file) = File::open(&path) else { return };
         let len = file.metadata().map_or(0, |m| m.len());
         if len < self.offset {
-            *self = Session { path: Some(path), side: self.side, whole: true, ..Default::default() };
+            let (codex, side) = (self.codex, self.side);
+            *self = Session { path: Some(path), codex, side, whole: true, ..Default::default() };
         }
         let mut r = BufReader::with_capacity(1 << 20, file);
         if r.seek(SeekFrom::Start(self.offset)).is_err() {
@@ -163,8 +246,10 @@ impl Session {
             match crate::limits::read_whole_line(&mut r, &mut line, crate::limits::TRANSCRIPT_LINE) {
                 Ok(n) if n > 0 => {
                     self.offset += n as u64;
-                    if let Ok(v) = serde_json::from_slice::<Value>(&line) {
-                        self.event(&v);
+                    match serde_json::from_slice::<Value>(&line) {
+                        Ok(v) if self.codex => super::codex::event(self, &v),
+                        Ok(v) => self.event(&v),
+                        Err(_) => {}
                     }
                 }
                 _ => break,
@@ -203,10 +288,7 @@ impl Session {
                 }
                 if let Some(t0) = self.asked.take() {
                     if ts > t0 {
-                        self.waits.push_back(ts - t0);
-                        if self.waits.len() > 100 {
-                            self.waits.pop_front();
-                        }
+                        self.waited(ts - t0);
                     }
                 }
                 self.turn_over = m["stop_reason"].as_str() == Some("end_turn");
@@ -291,7 +373,7 @@ impl Session {
         self.ultracode > started
     }
 
-    fn seen(&mut self, ts: i64) {
+    pub fn seen(&mut self, ts: i64) {
         if ts > 0 {
             if self.started == 0 {
                 self.started = ts;
@@ -311,13 +393,17 @@ impl Session {
 
     fn count(&mut self, m: &Value) {
         let Some(u) = usage_of(m) else { return };
+        self.add(m["id"].as_str().unwrap_or("").to_string(), u);
+    }
+
+    /// A reply's tokens: input, output, cache write, cache read.
+    pub fn add(&mut self, id: String, u: [u64; 4]) {
         let [input, _, write, read] = u;
         let context = input + write + read;
         if context != self.context {
             self.trend.push(context);
         }
         self.context = context;
-        let id = m["id"].as_str().unwrap_or("").to_string();
         self.messages.insert(id, u);
     }
 
@@ -360,7 +446,7 @@ impl Session {
                 "detail": detail,
                 "since": since,
                 "started": self.started,
-                "requests": self.messages.len(),
+                "requests": self.requests.max(self.messages.len()),
                 "tools": self.tools,
                 "in": prompt,
                 "out": output,
@@ -396,7 +482,7 @@ fn verb(tool: &str) -> &'static str {
 }
 
 /// The same groups as a letter, for the charts.
-fn kind(tool: &str) -> char {
+pub fn kind(tool: &str) -> char {
     match verb(tool) {
         "EXECUTING" => 'x',
         "READING" => 'r',
@@ -409,7 +495,7 @@ fn kind(tool: &str) -> char {
 
 /// What a tool is doing, in words that are fine to show in a room: the written
 /// description of a command (never the command) or a bare file name.
-fn describe(tool: &str, input: &Value) -> String {
+pub fn describe(tool: &str, input: &Value) -> String {
     let s = |k: &str| input[k].as_str().unwrap_or("");
     let text = match tool {
         "Bash" | "Monitor" if s("description").is_empty() => programs(s("command")),
