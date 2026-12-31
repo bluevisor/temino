@@ -48,6 +48,10 @@ impl Activity {
         if hunks.is_empty() && result["type"] == "create" {
             add = result["content"].as_str().map_or(0, |c| c.lines().count() as u64);
         }
+        self.changed(ts, add, del);
+    }
+
+    pub fn changed(&mut self, ts: i64, add: u64, del: u64) {
         if add + del > 0 {
             push(&mut self.edits, (ts, add, del));
         }

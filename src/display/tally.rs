@@ -283,6 +283,26 @@ fn dots(line: &str, marks: &str) -> Option<(usize, usize)> {
 /// The file a process writes its output to, and whether it adds to what is there.
 /// None for a pipe or a terminal.
 fn output(pid: i32) -> Option<(PathBuf, bool)> {
+    let (path, flags) = file(pid, 1)?;
+    (!path.starts_with("/dev")).then_some((path, flags & libc::O_APPEND as u32 != 0))
+}
+
+/// The files a process has open.
+pub fn files(pid: i32) -> Vec<PathBuf> {
+    // Far more than a program has open; what is past it is left out.
+    let mut all: Vec<libc::proc_fdinfo> = Vec::with_capacity(4096);
+    let room = (all.capacity() * size_of::<libc::proc_fdinfo>()) as c_int;
+    // SAFETY: told how much room there is, and says how much of it was filled.
+    unsafe {
+        let got = libc::proc_pidinfo(pid, libc::PROC_PIDLISTFDS, 0, all.as_mut_ptr().cast(), room);
+        all.set_len(usize::try_from(got).unwrap_or(0) / size_of::<libc::proc_fdinfo>());
+    }
+    let kind = libc::PROX_FDTYPE_VNODE as u32;
+    all.iter().filter(|f| f.proc_fdtype == kind).filter_map(|f| Some(file(pid, f.proc_fd)?.0)).collect()
+}
+
+/// What an open file is called, and how it was opened. None if it is no file.
+fn file(pid: i32, number: c_int) -> Option<(PathBuf, u32)> {
     #[repr(C)]
     struct Info {
         flags: u32,
@@ -297,12 +317,12 @@ fn output(pid: i32) -> Option<(PathBuf, bool)> {
     // SAFETY: plain numbers and text, valid as zeros; used only when all was filled.
     let info = unsafe {
         let mut info: Info = std::mem::zeroed();
-        let got = libc::proc_pidfdinfo(pid, 1, PATH, (&raw mut info).cast::<c_void>(), size);
+        let got = libc::proc_pidfdinfo(pid, number, PATH, (&raw mut info).cast::<c_void>(), size);
         (got == size).then_some(info)?
     };
     let path: Vec<u8> = info.file.vip_path.iter().flatten().take_while(|c| **c != 0).map(|c| *c as u8).collect();
     let path = PathBuf::from(String::from_utf8(path).ok()?);
-    (path.is_absolute() && !path.starts_with("/dev")).then_some((path, info.flags & libc::O_APPEND as u32 != 0))
+    path.is_absolute().then_some((path, info.flags))
 }
 
 #[cfg(test)]
